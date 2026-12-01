@@ -291,6 +291,8 @@ struct Printer<'module> {
     notation: Arc<NotationScope>,
     /// Source of the module, where its comments are
     source: &'module SourceFile,
+    /// Whether the module stays in its own surface, where the source's line breaks are kept
+    mode: Mode,
 }
 
 pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
@@ -313,6 +315,7 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         reserved: &reserved,
         notation: module.notation.clone(),
         source: &module.source,
+        mode,
     };
     print_module(
         module,
@@ -787,9 +790,13 @@ impl Printer<'_> {
     }
 
     /// Whether the source put part of an expression on a later line than its start: the last
-    /// `else` of an `if` chain, or the `|` clauses of a lambda.  Such an expression stays broken
-    /// across lines.
+    /// `else` of an `if` chain, or the `|` clauses of a lambda.  When formatting, such an
+    /// expression stays broken across lines.  A conversion breaks lines by width alone, since
+    /// the other surface breaks its lines by rules of its own.
     fn broken_in_source(&self, expression: &Expression) -> bool {
+        if self.mode != Mode::Format {
+            return false;
+        }
         let line = |span: Option<&Span>| {
             start_in(self.source, span).map(|start| self.source.location(start).line)
         };
@@ -900,15 +907,16 @@ impl Printer<'_> {
             })
             .collect::<Outcome<Vec<_>>>()?;
         let flat = format!("type {header} = {}", constructors.join(" "));
-        // Constructors written on lines of their own stay there
+        // When formatting, constructors written on lines of their own stay there
         let line = |span: Option<&Span>| {
             start_in(self.source, span).map(|start| self.source.location(start).line)
         };
-        let broken = line(data.span.as_ref()).is_some_and(|start| {
-            data.constructors.iter().any(|constructor| {
-                line(constructor.name.span.as_ref()).is_some_and(|at| at > start)
-            })
-        });
+        let broken = self.mode == Mode::Format
+            && line(data.span.as_ref()).is_some_and(|start| {
+                data.constructors.iter().any(|constructor| {
+                    line(constructor.name.span.as_ref()).is_some_and(|at| at > start)
+                })
+            });
         Ok(if indent + flat.len() <= WIDTH && !broken {
             flat
         } else {
