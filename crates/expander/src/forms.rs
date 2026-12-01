@@ -1438,12 +1438,19 @@ impl Module<'_> {
                         span.as_ref(),
                     )
                 })?;
-                Ok((
+                // A block that binds nothing, such as a right side on a line of its own, is
+                // the expression it ends with
+                let expression = if steps.fragments.is_empty() {
+                    body
+                } else {
                     Expression::Let {
                         fragments: steps.fragments.into(),
                         body: Arc::new(body),
                         span,
-                    },
+                    }
+                };
+                Ok((
+                    expression,
                     State {
                         notation: state.notation,
                         ..after
