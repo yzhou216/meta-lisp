@@ -1,0 +1,279 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Types, rows and type schemes.
+
+use std::{collections::HashMap, fmt, sync::Arc};
+
+use imbl::OrdMap;
+use meta_lisp_kernel::TypeId;
+use meta_lisp_tree::Symbol;
+
+/// A unification variable.  Row variables share the numbering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TypeVariable(pub u32);
+
+/// A variable of a signature while the definition it belongs to is checked: it stands for
+/// every type at once, so it unifies only with itself.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Rigid {
+    pub id: u32,
+    pub name: Symbol,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Constant {
+    Integer,
+    Float,
+    String,
+    List,
+    Tree,
+    Data(TypeId, Symbol),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Type {
+    Variable(TypeVariable),
+    Rigid(Rigid),
+    Constant(Constant, Arc<[Type]>),
+    Arrow(Arc<Type>, Arc<Type>),
+    Lazy(Arc<Type>),
+    Record(Arc<Row>),
+}
+
+/// The fields of a record type, and the variable that stands for the rest when the record is
+/// open.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub fields: OrdMap<Symbol, Type>,
+    pub rest: Option<TypeVariable>,
+}
+
+impl Type {
+    pub fn constant(constant: Constant) -> Self {
+        Type::Constant(constant, Arc::from([]))
+    }
+
+    pub fn integer() -> Self {
+        Type::constant(Constant::Integer)
+    }
+
+    pub fn float() -> Self {
+        Type::constant(Constant::Float)
+    }
+
+    pub fn string() -> Self {
+        Type::constant(Constant::String)
+    }
+
+    pub fn tree() -> Self {
+        Type::constant(Constant::Tree)
+    }
+
+    pub fn list(element: Type) -> Self {
+        Type::Constant(Constant::List, Arc::from([element]))
+    }
+
+    pub fn arrow(parameter: Type, result: Type) -> Self {
+        Type::Arrow(Arc::new(parameter), Arc::new(result))
+    }
+
+    /// A curried function type from its parameters and result.
+    pub fn function(
+        parameters: impl IntoIterator<Item = Type, IntoIter: DoubleEndedIterator>,
+        result: Type,
+    ) -> Self {
+        parameters
+            .into_iter()
+            .rev()
+            .fold(result, |result, parameter| Type::arrow(parameter, result))
+    }
+
+    pub fn record(
+        fields: impl IntoIterator<Item = (Symbol, Type)>,
+        rest: Option<TypeVariable>,
+    ) -> Self {
+        Type::Record(Arc::new(Row {
+            fields: fields.into_iter().collect(),
+            rest,
+        }))
+    }
+}
+
+/// A type with some variables quantified.  A quantified variable marked `true` admits only
+/// types whose values can be compared, as Standard ML's equality type variables do.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scheme {
+    pub quantified: Arc<[(TypeVariable, bool)]>,
+    pub body: Type,
+}
+
+impl Scheme {
+    pub fn monomorphic(body: Type) -> Self {
+        Self {
+            quantified: Arc::from([]),
+            body,
+        }
+    }
+}
+
+/// Names for the variables of a type, in order of appearance, for printing.
+struct Names(HashMap<TypeVariable, String>);
+
+impl Names {
+    fn of(types: &[&Type]) -> Self {
+        let order = types
+            .iter()
+            .fold(Vec::new(), |order, type_| appearances(type_, order));
+        Self(
+            order
+                .into_iter()
+                .enumerate()
+                .map(|(index, variable)| (variable, variable_name(index)))
+                .collect(),
+        )
+    }
+}
+
+/// The variables of a type added to `found` in order of first appearance.
+fn appearances(type_: &Type, found: Vec<TypeVariable>) -> Vec<TypeVariable> {
+    let noted = |found: Vec<TypeVariable>, variable: TypeVariable| {
+        if found.contains(&variable) {
+            found
+        } else {
+            found.into_iter().chain([variable]).collect()
+        }
+    };
+    match type_ {
+        Type::Variable(variable) => noted(found, *variable),
+        Type::Rigid(_) => found,
+        Type::Constant(_, arguments) => arguments
+            .iter()
+            .fold(found, |found, argument| appearances(argument, found)),
+        Type::Arrow(parameter, result) => appearances(result, appearances(parameter, found)),
+        Type::Lazy(inner) => appearances(inner, found),
+        Type::Record(row) => {
+            let found = row
+                .fields
+                .values()
+                .fold(found, |found, field| appearances(field, found));
+            match row.rest {
+                Some(rest) => noted(found, rest),
+                None => found,
+            }
+        }
+    }
+}
+
+fn variable_name(index: usize) -> String {
+    let letter = char::from(b'a' + u8::try_from(index % 26).unwrap_or(0));
+    match index / 26 {
+        0 => letter.to_string(),
+        round => format!("{letter}{round}"),
+    }
+}
+
+fn constant_name(constant: &Constant) -> &str {
+    match constant {
+        Constant::Integer => "Integer",
+        Constant::Float => "Float",
+        Constant::String => "String",
+        Constant::List => "List",
+        Constant::Tree => "Syntax",
+        Constant::Data(_, name) => name,
+    }
+}
+
+fn written(type_: &Type, names: &Names, nested: bool) -> String {
+    let wrap = |text: String| if nested { format!("({text})") } else { text };
+    match type_ {
+        Type::Variable(variable) => names
+            .0
+            .get(variable)
+            .cloned()
+            .unwrap_or_else(|| format!("t{}", variable.0)),
+        Type::Rigid(rigid) => rigid.name.to_string(),
+        Type::Constant(Constant::Data(_, name), arguments)
+            if &**name == "_,_" || &**name == "Pair" && arguments.len() == 2 =>
+        {
+            format!(
+                "({}, {})",
+                written(&arguments[0], names, false),
+                written(&arguments[1], names, false)
+            )
+        }
+        Type::Constant(constant, arguments) if arguments.is_empty() => {
+            constant_name(constant).to_owned()
+        }
+        Type::Constant(constant, arguments) => wrap(
+            std::iter::once(constant_name(constant).to_owned())
+                .chain(
+                    arguments
+                        .iter()
+                        .map(|argument| written(argument, names, true)),
+                )
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+        Type::Arrow(parameter, result) => wrap(format!(
+            "{} -> {}",
+            written(parameter, names, matches!(**parameter, Type::Arrow(..))),
+            written(result, names, false)
+        )),
+        Type::Lazy(inner) => wrap(format!("Lazy {}", written(inner, names, true))),
+        Type::Record(row) if row.fields.is_empty() && row.rest.is_none() => "{}".to_owned(),
+        Type::Record(row) => {
+            let fields = row
+                .fields
+                .iter()
+                .map(|(label, field)| format!("{label} : {}", written(field, names, false)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            match row.rest {
+                Some(rest) => format!(
+                    "{{ {fields} | {} }}",
+                    names
+                        .0
+                        .get(&rest)
+                        .cloned()
+                        .unwrap_or_else(|| format!("t{}", rest.0))
+                ),
+                None => format!("{{ {fields} }}"),
+            }
+        }
+    }
+}
+
+/// Two types written with one naming of their variables, as an error message needs them.
+pub fn written_pair(first: &Type, second: &Type) -> (String, String) {
+    let names = Names::of(&[first, second]);
+    (
+        written(first, &names, false),
+        written(second, &names, false),
+    )
+}
+
+impl fmt::Display for Type {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&written(self, &Names::of(&[self]), false))
+    }
+}
+
+impl fmt::Display for Scheme {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = Names::of(&[&self.body]);
+        let equality: Vec<String> = self
+            .quantified
+            .iter()
+            .filter(|(_, admits)| *admits)
+            .filter_map(|(variable, _)| names.0.get(variable).cloned())
+            .collect();
+        let body = written(&self.body, &names, false);
+        if equality.is_empty() {
+            formatter.write_str(&body)
+        } else {
+            write!(formatter, "Equatable {} => {body}", equality.join(" "))
+        }
+    }
+}

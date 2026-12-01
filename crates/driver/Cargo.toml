@@ -20,6 +20,7 @@ meta-lisp-kernel.workspace = true
 meta-lisp-patterns.workspace = true
 meta-lisp-resolver.workspace = true
 meta-lisp-tree.workspace = true
+meta-lisp-types.workspace = true
 rayon.workspace = true
 serde.workspace = true
 toml.workspace = true

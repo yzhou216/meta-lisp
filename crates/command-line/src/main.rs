@@ -43,6 +43,11 @@ enum Command {
         /// The file to expand
         file: PathBuf,
     },
+    /// Print the inferred type of everything a file exports
+    Types {
+        /// The file to check
+        file: PathBuf,
+    },
 }
 
 /// Exit statuses: success, errors in the program, an aborted evaluation, and a failure of the
@@ -145,6 +150,23 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 .into_iter()
                 .find(|status| *status != ExitCode::SUCCESS)
                 .unwrap_or(ExitCode::SUCCESS))
+        }
+        Command::Types { file } => {
+            let file = absolute(&file)?;
+            let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
+            let (root, manifest) = find_manifest(&start)?;
+            let session = Session::new(root, manifest, &FileSystem);
+            Ok(match session.compile_file(&file) {
+                Ok(compiled) => {
+                    compiled
+                        .types
+                        .record
+                        .iter()
+                        .for_each(|(name, scheme)| println!("{name} : {scheme}"));
+                    ExitCode::SUCCESS
+                }
+                Err(diagnostic) => report(&diagnostic),
+            })
         }
         Command::Expand { file } => {
             let file = absolute(&file)?;

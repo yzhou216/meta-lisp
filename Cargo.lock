@@ -494,6 +494,7 @@ dependencies = [
  "meta-lisp-patterns",
  "meta-lisp-resolver",
  "meta-lisp-tree",
+ "meta-lisp-types",
  "rayon",
  "serde",
  "toml",
@@ -579,6 +580,17 @@ dependencies = [
  "imbl",
  "malachite",
  "meta-lisp-diagnostics",
+]
+
+[[package]]
+name = "meta-lisp-types"
+version = "0.1.0"
+dependencies = [
+ "imbl",
+ "meta-lisp-diagnostics",
+ "meta-lisp-kernel",
+ "meta-lisp-resolver",
+ "meta-lisp-tree",
 ]
 
 [[package]]

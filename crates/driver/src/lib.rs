@@ -27,6 +27,9 @@ use meta_lisp_kernel::ModuleId;
 use meta_lisp_patterns::{Universe, check_module, module_data};
 use meta_lisp_resolver::{LazyTable, ResolvedModule, resolve_module};
 use meta_lisp_tree::Symbol;
+use meta_lisp_types::{
+    Environment as TypeEnvironment, ModuleTypes, check_module as check_types, kernel_environment,
+};
 use rayon::prelude::*;
 
 pub use manifest::{Manifest, PreludeChoice};
@@ -62,6 +65,7 @@ fn bundled(name: &str) -> Option<&'static str> {
 pub struct CompiledModule {
     pub expanded: ExpandedModule,
     pub resolved: ResolvedModule,
+    pub types: ModuleTypes,
     pub exports: Arc<ModuleExports>,
     pub value: Value,
 }
@@ -88,6 +92,8 @@ pub struct Session<'sources> {
     lazy: Mutex<LazyTable>,
     /// Constructors of every data type compiled so far
     universe: Mutex<Universe>,
+    /// Types of everything compiled so far
+    types: Mutex<TypeEnvironment>,
 }
 
 fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
@@ -130,6 +136,7 @@ impl<'sources> Session<'sources> {
             runtime: Mutex::new(Context::default()),
             lazy: Mutex::new(LazyTable::new()),
             universe: Mutex::new(Universe::kernel()),
+            types: Mutex::new(kernel_environment()),
         }
     }
 
@@ -291,6 +298,14 @@ impl<'sources> Session<'sources> {
             let mut lazy = lock(&self.lazy);
             *lazy = lazy.clone().union(resolved.lazy.clone());
         }
+        let known_types = lock(&self.types).clone();
+        let types = check_types(&resolved, &expanded.exports.values, &known_types)?;
+        {
+            let mut environment = lock(&self.types);
+            *environment = environment
+                .union(&types.environment)
+                .with_module(id.clone(), types.record.clone());
+        }
         let universe = lock(&self.universe).with_data(&module_data(&resolved));
         if let Some(problem) = check_module(&resolved, &universe)
             .into_iter()
@@ -313,6 +328,7 @@ impl<'sources> Session<'sources> {
         Ok(Arc::new(CompiledModule {
             expanded,
             resolved,
+            types,
             exports,
             value,
         }))

@@ -180,8 +180,18 @@ pub(crate) fn single_pattern(pattern: &RawPattern, bindings: &BindingTable) -> O
                     span.as_ref(),
                 ));
             }
+            // Every alternative binds the first alternative's variables, so the body sees one
+            // variable for each name whichever alternative matched
+            let ids: Vec<(Symbol, VariableId)> = alternatives[0]
+                .variables()
+                .into_iter()
+                .map(|(name, id)| (name.name, id))
+                .collect();
             Ok(Pattern::Or {
-                alternatives: alternatives.into(),
+                alternatives: alternatives
+                    .iter()
+                    .map(|alternative| renamed(alternative, &ids))
+                    .collect(),
                 span: span.clone(),
             })
         }
@@ -197,5 +207,52 @@ pub(crate) fn single_pattern(pattern: &RawPattern, bindings: &BindingTable) -> O
                 .collect::<Outcome<_>>()?,
             span: span.clone(),
         }),
+    }
+}
+
+/// A pattern whose variables take the identities given for their names.
+fn renamed(pattern: &Pattern, ids: &[(Symbol, VariableId)]) -> Pattern {
+    let id_of = |name: &Identifier, current: VariableId| {
+        ids.iter()
+            .find(|(named, _)| *named == name.name)
+            .map_or(current, |(_, id)| *id)
+    };
+    match pattern {
+        Pattern::Variable { id, name } => Pattern::Variable {
+            id: id_of(name, *id),
+            name: name.clone(),
+        },
+        Pattern::As { id, name, pattern } => Pattern::As {
+            id: id_of(name, *id),
+            name: name.clone(),
+            pattern: Arc::new(renamed(pattern, ids)),
+        },
+        Pattern::Constructor {
+            info,
+            arguments,
+            span,
+        } => Pattern::Constructor {
+            info: info.clone(),
+            arguments: arguments
+                .iter()
+                .map(|argument| renamed(argument, ids))
+                .collect(),
+            span: span.clone(),
+        },
+        Pattern::Or { alternatives, span } => Pattern::Or {
+            alternatives: alternatives
+                .iter()
+                .map(|alternative| renamed(alternative, ids))
+                .collect(),
+            span: span.clone(),
+        },
+        Pattern::Annotated {
+            pattern,
+            annotation,
+        } => Pattern::Annotated {
+            pattern: Arc::new(renamed(pattern, ids)),
+            annotation: annotation.clone(),
+        },
+        Pattern::Wildcard(_) | Pattern::Literal(..) => pattern.clone(),
     }
 }

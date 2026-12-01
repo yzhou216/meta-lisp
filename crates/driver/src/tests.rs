@@ -134,8 +134,8 @@ fn records_project_and_update() {
 #[test]
 fn lists_and_shown_values() {
     let program = "(%data Option (a) None (Some a))
-(%define main (%list (Some 1) None (Some (Some 2))))";
-    assert_eq!(value(program), "[Some 1, None, Some (Some 2)]");
+(%define main (%list (Some (Some 1)) None (Some None)))";
+    assert_eq!(value(program), "[Some (Some 1), None, Some None]");
     assert_eq!(value("(%define main (%show (%list 1 2)))"), "\"[1, 2]\"");
 }
 
@@ -459,4 +459,48 @@ fn the_missing_case_and_the_misspelling_are_named() {
     )
     .expect_err("a clause is unreachable");
     assert!(error.contains("did you mean `None`?"), "{error}");
+}
+
+#[test]
+fn type_errors_are_reported() {
+    assert_eq!(standard_error("main = 1 + \"two\""), "type-mismatch");
+    assert_eq!(
+        standard_error("main = (x => x) == (y => y)"),
+        "compare-functions"
+    );
+    assert_eq!(
+        standard_error(
+            "type Box = | Box (Integer -> Integer)\nmain = Box (x => x) == Box (x => x)"
+        ),
+        "compare-functions"
+    );
+    assert_eq!(
+        standard_error("selfApply x = x x\nmain = 1"),
+        "infinite-type"
+    );
+    assert_eq!(standard_error("main = { a = 1 }.b"), "record-fields");
+    assert_eq!(
+        standard_error("broken : a -> a\nbroken x = x + 1\nmain = broken 1"),
+        "type-mismatch"
+    );
+    assert_eq!(standard_error("main = if 1 then 2 else 3"), "type-mismatch");
+}
+
+#[test]
+fn polymorphism_rows_and_signatures() {
+    let program = "getName person = person.name
+pair = (getName { name = \"Ada\", age = 36 }, getName { name = \"Grace\" })
+identity2 : a -> a
+identity2 x = x
+main = (pair, identity2 1, identity2 \"one\", map identity2 [True])";
+    assert_eq!(
+        standard(program),
+        "((\"Ada\", \"Grace\"), (1, (\"one\", [True])))"
+    );
+    let polymorphic_recursion = "type Nested a = | Flat a | Deeper (Nested (List a))
+depth : Nested a -> Integer
+depth (Flat _) = 0
+depth (Deeper inner) = 1 + depth inner
+main = depth (Deeper (Deeper (Flat [[1]])))";
+    assert_eq!(standard(polymorphic_recursion), "2");
 }
