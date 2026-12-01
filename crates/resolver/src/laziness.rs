@@ -4,7 +4,7 @@
 
 //! Which parameters a signature declares lazy.  A parameter is lazy when its type is
 //! `%lazy t`, possibly through aliases such as the prelude's `Lazy a`; arrows are found the same
-//! way, through aliases such as `_->_`.
+//! way, through aliases such as `_->_` and the first part `->` that stands for it.
 
 use std::sync::Arc;
 
@@ -75,7 +75,13 @@ fn view(annotation: &TypeSyntax, bindings: &BindingTable, depth: usize) -> View 
         },
         TypeSyntax::Record { .. } => return View::Other,
     };
-    match bindings.resolve_type(head) {
+    // An unbound head is read by its first part, as the type checker reads it, so that the
+    // Lisp surface's `->` is the arrow
+    let resolution = match bindings.resolve_type(head) {
+        Resolution::Unbound => bindings.resolve_type_by_first_part(head),
+        other => other,
+    };
+    match resolution {
         Resolution::Found(binding) => match (&binding.target, arguments.as_slice()) {
             (TypeTarget::Kernel(KernelType::Arrow), [parameter, result]) => {
                 View::Arrow(Box::new(parameter.clone()), Box::new(result.clone()))
