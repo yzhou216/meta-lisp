@@ -900,7 +900,16 @@ impl Printer<'_> {
             })
             .collect::<Outcome<Vec<_>>>()?;
         let flat = format!("type {header} = {}", constructors.join(" "));
-        Ok(if indent + flat.len() <= WIDTH {
+        // Constructors written on lines of their own stay there
+        let line = |span: Option<&Span>| {
+            start_in(self.source, span).map(|start| self.source.location(start).line)
+        };
+        let broken = line(data.span.as_ref()).is_some_and(|start| {
+            data.constructors.iter().any(|constructor| {
+                line(constructor.name.span.as_ref()).is_some_and(|at| at > start)
+            })
+        });
+        Ok(if indent + flat.len() <= WIDTH && !broken {
             flat
         } else {
             let inner = indentation(indent + 2);

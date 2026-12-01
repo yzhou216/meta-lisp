@@ -1101,3 +1101,11 @@ fn formatting_writes_lf_line_endings() {
         "-- Squares\nsquare x = x * x -- the square\n\nmain = square 3\n"
     );
 }
+
+#[test]
+fn data_declarations_keep_their_lines() {
+    let broken = "type Shape =\n  | Circle Integer\n  | Square Integer\n\nmain = Circle 1\n";
+    assert_eq!(assert_formats(Surface::Standard, broken), broken);
+    let flat = "type Shape = | Circle Integer | Square Integer\n\nmain = Circle 1\n";
+    assert_eq!(assert_formats(Surface::Standard, flat), flat);
+}
