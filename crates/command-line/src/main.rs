@@ -10,15 +10,16 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use meta_lisp_diagnostics::Diagnostic;
 use meta_lisp_driver::{Manifest, Session, Sources, kernel_terms, main_value};
+use meta_lisp_printer::{Surface, convert};
 
 #[derive(Parser)]
 #[command(
     name = "mlisp",
     version,
-    about = "Runs, checks and expands Meta Lisp programs"
+    about = "Runs, checks, expands and converts Meta Lisp programs"
 )]
 struct Arguments {
     #[command(subcommand)]
@@ -48,6 +49,30 @@ enum Command {
         /// The file to check
         file: PathBuf,
     },
+    /// Print a file in another surface, for a project whose prelude reads that surface
+    Convert {
+        /// The surface to write
+        #[arg(long)]
+        to: SurfaceName,
+        /// The file to convert
+        file: PathBuf,
+    },
+}
+
+/// The surfaces a file can be converted to.
+#[derive(Clone, Copy, ValueEnum)]
+enum SurfaceName {
+    Standard,
+    Lisp,
+}
+
+impl From<SurfaceName> for Surface {
+    fn from(name: SurfaceName) -> Self {
+        match name {
+            SurfaceName::Standard => Surface::Standard,
+            SurfaceName::Lisp => Surface::Lisp,
+        }
+    }
 }
 
 /// Exit statuses: success, errors in the program, an aborted evaluation, and a failure of the
@@ -168,14 +193,32 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 Err(diagnostic) => report(&diagnostic),
             })
         }
+        Command::Convert { to, file } => {
+            let file = absolute(&file)?;
+            let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
+            let (root, manifest) = find_manifest(&start)?;
+            let session = Session::new(root, manifest, &FileSystem);
+            Ok(
+                match session
+                    .expand_file(&file)
+                    .and_then(|expanded| convert(&expanded, to.into()))
+                {
+                    Ok(text) => {
+                        print!("{text}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(diagnostic) => report(&diagnostic),
+                },
+            )
+        }
         Command::Expand { file } => {
             let file = absolute(&file)?;
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
             let session = Session::new(root, manifest, &FileSystem);
-            Ok(match session.compile_file(&file) {
-                Ok(compiled) => {
-                    println!("{}", kernel_terms(&compiled.expanded));
+            Ok(match session.expand_file(&file) {
+                Ok(expanded) => {
+                    println!("{}", kernel_terms(&expanded));
                     ExitCode::SUCCESS
                 }
                 Err(diagnostic) => report(&diagnostic),

@@ -8,7 +8,7 @@
 use std::{fmt, sync::Arc};
 
 use meta_lisp_diagnostics::Span;
-use meta_lisp_tree::{Integer, ScopeSet, Symbol, Syntax};
+use meta_lisp_tree::{Integer, NotationScope, ScopeSet, Symbol, Syntax};
 
 use crate::bindings::{ConstructorInfo, ModuleId, TypeId};
 
@@ -89,6 +89,8 @@ pub enum Expression {
     },
     Import {
         module: ModuleId,
+        /// The path as written, which surface conversion prints back
+        path: Symbol,
         span: Option<Span>,
     },
     /// A constructor the expander names directly, such as the `%cons` of a list literal
@@ -195,8 +197,18 @@ pub enum Fragment {
     Data(Arc<DataDeclaration>),
     /// A fragment that is a step of its own and binds no value directly, such as `%open`, a
     /// fixity declaration or a syntax rule.  The expander has already applied its effect.
+    /// `syntax` keeps the form and `notation` the notation in effect after the step, for
+    /// surface conversion.
     Step {
         form: Symbol,
+        syntax: Syntax,
+        notation: Arc<NotationScope>,
+        span: Option<Span>,
+    },
+    /// A name bound to an imported module, which binds no runtime value of its own
+    Module {
+        name: Identifier,
+        path: Symbol,
         span: Option<Span>,
     },
 }
@@ -210,7 +222,8 @@ impl Fragment {
         match self {
             Fragment::Define { span, .. }
             | Fragment::Signature { span, .. }
-            | Fragment::Step { span, .. } => span.as_ref(),
+            | Fragment::Step { span, .. }
+            | Fragment::Module { span, .. } => span.as_ref(),
             Fragment::Data(data) => data.span.as_ref(),
         }
     }

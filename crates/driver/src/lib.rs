@@ -154,6 +154,18 @@ impl<'sources> Session<'sources> {
         self.module(&module_id(&path), Origin::File(path), None, None)
     }
 
+    /// Expands the module in a file without checking or evaluating it, as `mlisp expand` and
+    /// surface conversion need.  The modules it imports are compiled as usual, since reading
+    /// it needs their notation and their macros.
+    pub fn expand_file(&self, path: &Path) -> Outcome<ExpandedModule> {
+        let path = normalized(&self.root.join(path));
+        let id = module_id(&path);
+        let origin = Origin::File(path);
+        let source = self.read(&origin, None)?;
+        let starting = self.starting_for(&id, &origin)?;
+        expand_module(id, source, &starting, self)
+    }
+
     /// Compiles several files in parallel.  The prelude is compiled once, before them.
     pub fn compile_files(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Compiled)> {
         match self.user_starting() {
@@ -206,10 +218,19 @@ impl<'sources> Session<'sources> {
             (PreludeChoice::Lisp, _) => {
                 let standard = self.bundled_module("standard/prelude")?;
                 let lisp = self.bundled_module("lisp/notation")?;
+                // The standard notation comes first, as when a standard-surface file opens
+                // the Lisp layer: the layer hides its tokens and rules, and its fixities stay
+                // with their spellings for surface conversion
                 Ok(Starting::Prelude(Arc::new(combined(
                     "lisp/prelude",
                     &[&standard.exports, &lisp.exports],
-                    lisp.exports.notation.clone(),
+                    standard
+                        .exports
+                        .notation
+                        .iter()
+                        .chain(&lisp.exports.notation)
+                        .cloned()
+                        .collect(),
                 ))))
             }
             (_, Some((id, origin))) => self
@@ -294,6 +315,14 @@ impl<'sources> Session<'sources> {
     }
 
     fn read_and_compile(&self, id: &ModuleId, origin: &Origin, span: Option<Span>) -> Compiled {
+        let source = self.read(origin, span)?;
+        let starting = self.starting_for(id, origin)?;
+        self.compile(id.clone(), source, &starting)
+    }
+
+    /// A module's source text, which `span`, the import that names the module, is blamed for
+    /// when it cannot be read.
+    fn read(&self, origin: &Origin, span: Option<Span>) -> Outcome<Arc<SourceFile>> {
         let (display, text) = match origin {
             Origin::Bundled(name) => (
                 format!("<library>/{name}.mlisp"),
@@ -307,8 +336,7 @@ impl<'sources> Session<'sources> {
                     .at_optional(span),
             )
         })?;
-        let starting = self.starting_for(id, origin)?;
-        self.compile(id.clone(), SourceFile::new(display, text), &starting)
+        Ok(SourceFile::new(display, text))
     }
 
     fn compile(&self, id: ModuleId, source: Arc<SourceFile>, starting: &Starting) -> Compiled {

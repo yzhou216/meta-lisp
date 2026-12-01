@@ -72,6 +72,10 @@ pub struct ExpandedModule {
     pub body: Expression,
     pub exports: ModuleExports,
     pub imports: Vec<ModuleId>,
+    /// Whether the file ends in a binding, so that its value is the record the expander built
+    pub ends_in_binding: bool,
+    /// The notation the module starts in, which surface conversion reads fixities from
+    pub notation: Arc<NotationScope>,
 }
 
 /// A position in the program, hashed, which names the scopes and variables made there.  The
@@ -213,12 +217,15 @@ pub fn expand_module(
         source: source.clone(),
         loader,
     };
-    let (body, exports, state) = module.file(root_scopes, state)?;
+    let notation = state.notation.clone();
+    let (body, exports, ends_in_binding, state) = module.file(root_scopes, state)?;
     Ok(ExpandedModule {
         id,
         source,
         body,
         exports,
         imports: state.imports.into_iter().collect(),
+        ends_in_binding,
+        notation,
     })
 }

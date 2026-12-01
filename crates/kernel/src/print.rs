@@ -73,8 +73,8 @@ impl fmt::Display for Expression {
                 ..
             } => write!(formatter, "(%annotate {expression} {annotation})"),
             Expression::Quote { template, .. } => write!(formatter, "(%quote {template})"),
-            Expression::Import { module, .. } => {
-                write!(formatter, "(%import {})", text_literal(module))
+            Expression::Import { path, .. } => {
+                write!(formatter, "(%import {})", text_literal(path))
             }
             Expression::Constructor(info, _) => formatter.write_str(&info.name),
         }
@@ -173,7 +173,15 @@ impl fmt::Display for Fragment {
                     }
                 }))
             ),
-            Fragment::Step { form, .. } => write!(formatter, "({form} ...)"),
+            Fragment::Step { syntax, .. } => write!(formatter, "{syntax}"),
+            Fragment::Module { name, path, .. } => {
+                write!(
+                    formatter,
+                    "(%define {} (%import {}))",
+                    name.name,
+                    text_literal(path)
+                )
+            }
         }
     }
 }

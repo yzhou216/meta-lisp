@@ -171,7 +171,15 @@ impl BindingTable {
         first_part_in(&self.types, identifier)
     }
 
-    /// Every value binding of a name, for diagnostics that suggest one.
+    /// Every binding of a value name, in any scope.
+    pub fn value_bindings(&self, name: &Symbol) -> impl Iterator<Item = &Binding<Target>> {
+        self.values
+            .get(name)
+            .into_iter()
+            .flat_map(|bindings| bindings.iter())
+    }
+
+    /// Every name with a value binding, for diagnostics that suggest one.
     pub fn value_names(&self) -> impl Iterator<Item = &Symbol> {
         self.values.keys()
     }

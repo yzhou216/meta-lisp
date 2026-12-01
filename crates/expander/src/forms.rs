@@ -109,6 +109,16 @@ fn group_items(syntax: &Syntax) -> Vec<Syntax> {
     }
 }
 
+/// The path an `(%import "path")` form names, as written, which surface conversion prints
+/// back; the module's id when the form names none.
+fn import_path(syntax: &Syntax, module: &ModuleId) -> Symbol {
+    group_items(syntax)
+        .get(1)
+        .and_then(text_of)
+        .map(Symbol::from)
+        .unwrap_or_else(|| module.clone())
+}
+
 fn pushed<T>(items: Vec<T>, item: T) -> Vec<T> {
     let mut items = items;
     items.push(item);
@@ -125,7 +135,7 @@ impl Module<'_> {
         &self,
         root: ScopeSet,
         state: State,
-    ) -> Outcome<(Expression, ModuleExports, State)> {
+    ) -> Outcome<(Expression, ModuleExports, bool, State)> {
         let path = Path::named(("file", &*self.id));
         let (steps, state) = self.steps(
             vec![Source::of_file(&self.source, root.clone())],
@@ -182,6 +192,7 @@ impl Module<'_> {
                 }
             })
             .collect();
+        let ends_in_binding = steps.body.is_none();
         let body = steps.body.unwrap_or_else(|| Expression::Record {
             // Kernel forms have no value, so the record leaves them out; opening the module still brings
             // them in
@@ -209,7 +220,7 @@ impl Module<'_> {
             bindings: state.bindings.clone(),
             final_scopes: final_scopes.clone(),
         };
-        Ok((expression, exports, state))
+        Ok((expression, exports, ends_in_binding, state))
     }
 
     /// Expands the lines of a block, one step at a time.
@@ -285,6 +296,8 @@ impl Module<'_> {
                         fragments.extend(outcome.fragment);
                         fragments.push(Fragment::Step {
                             form: Symbol::from(form.name()),
+                            syntax: line.syntax.clone(),
+                            notation: state.notation.clone(),
                             span: line.span.clone(),
                         });
                     }
@@ -646,8 +659,14 @@ impl Module<'_> {
         if self.head_form(value, &state) == Some(KernelForm::Import) {
             let (exports, state) = self.static_module(value, state)?;
             let state = self.bind_value(state, &name, Target::Module(exports.id.clone()));
+            let path = import_path(value, &exports.id);
             return Ok(FragmentOutcome {
                 defined: vec![Defined::Value(name.name.clone())],
+                fragment: Some(Fragment::Module {
+                    name,
+                    path,
+                    span: span.cloned(),
+                }),
                 ..FragmentOutcome::of(state)
             });
         }
@@ -1601,6 +1620,7 @@ impl Module<'_> {
                 Ok((
                     Expression::Import {
                         module: exports.id.clone(),
+                        path: import_path(syntax, &exports.id),
                         span,
                     },
                     state,

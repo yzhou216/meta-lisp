@@ -7,8 +7,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Implementation status
 
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
-[implementation](implementation.md#milestones), the Lisp surface and mixing from M4, and a
-first form of the procedural macros of M5. This page lists what works and every place where
+[implementation](implementation.md#milestones), the Lisp surface, mixing and surface conversion
+from M4, and a first form of the procedural macros of M5. This page lists what works and every place where
 the code departs from the design documents. Where it departs, the documents describe the
 target, and the entries below say what the code does today.
 
@@ -26,7 +26,8 @@ target, and the entries below say what the code does today.
 | Modules | `import`, `open`, notation export, cycle detection, and parallel compilation of independent files |
 | Macros | `macro` definitions, `quote` and `unquote`, syntax trees as values that keep their scopes |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
-| Tooling | `mlisp run`, `check`, `expand` and `types` |
+| Conversion | `mlisp convert --to standard` and `--to lisp`, with parentheses only where the fixities in scope need them |
+| Tooling | `mlisp run`, `check`, `expand`, `types` and `convert` |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
@@ -37,7 +38,7 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
 
 - **Templates produce kernel terms.** The shared form tree and the `Form` module from
   [surfaces](surfaces.md#the-shared-form-tree) do not exist yet. Templates build kernel forms
-  directly, which is also why surface conversion and the formatter are missing.
+  directly, so surface conversion works on kernel terms (see below), and there is no formatter.
 - **`%list` is a form.** `(%list a b c)` builds a list in expressions and patterns. The design
   has `Form.list`.
 - **`%define` has a function shape.** `(%define (name pattern ...) [guard] body)` defines a
@@ -50,6 +51,9 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
   surface's notation.
 - **Quote placeholders.** The expander replaces each `(%unquote e)` with `(%splice n)` and
   evaluates the splices when the quote is evaluated.
+- **Steps keep their notation.** Each step in the expanded module records the notation in effect
+  after it, and the module records the notation it starts in, so that conversion knows the
+  fixities at every point.
 
 ### Notation
 
@@ -94,14 +98,50 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
 - **No compile-time `Context` and no expansion step limit.** Expansion depth is limited to a
   thousand nested expansions.
 
+### Surface conversion
+
+The converter in `crates/printer` prints the kernel terms of an expanded module in the target
+surface, where [surfaces](surfaces.md#converting-between-surfaces) has it print the shared form
+tree. The test suite converts programs to the other surface and back, checks that every version
+computes the same `main`, and checks that a second conversion gives the same text.
+
+- **Kernel shapes, not source rules.** The printers recognize the shapes that the standard
+  rules produce: clause definitions, `if` chains, `match`, blocks, `where`, records, lists and
+  tuples. A form that a rule expanded is printed as its expansion, so a Lisp `cond` becomes a
+  lambda with guarded clauses applied to `{}` in the standard surface.
+- **No comments.** Comments and blank lines are lost, because kernel terms do not hold them.
+- **No fallback.** A construct the target surface cannot write is reported with the
+  `unconvertible` error instead of being kept in a local open of the source notation. This
+  covers syntax and token rules, macro definitions, quotations, as and or patterns in the
+  standard surface, steps such as `open` inside a block and record types in the Lisp surface,
+  and anonymous functions of several clauses and several parameters in the Lisp surface.
+- **Clashing names are parenthesized, not renamed.** A name spelled like a literal of the
+  standard rules or a part of an operator is written `(then)`. In the Lisp surface, an
+  operator is written by its first part, such as `+`, unless that spelling means something else
+  where it is used; a program that defines its own `pair` gets `_,_` for the pair operator.
+- **Names follow their meaning.** An alias that only the source surface has, such as the Lisp
+  layer's `pair`, `negate`, `-` and `otherwise`, is printed as the operator or constructor it
+  stands for. An operator without a fixity is printed as a function, as in `_<=>_ a b`.
+- **Line breaking is minimal.** Long `if` chains put each `else` on its own line, a long
+  application that ends in `|` clauses puts each clause on its own line, and long data
+  declarations put each constructor on its own line. Other long lines stay long.
+- **One surface per output.** The output is meant for a project whose prelude reads the target
+  surface. Opening `lisp/notation` in a standard-surface file is dropped from the output, so a
+  mixed file converts to one surface.
+- **No checking.** `mlisp convert` and `mlisp expand` only expand the file, so they do not run
+  it, and they convert a program with a type error as it is.
+
 ### Lisp surface
 
-- **`cond` aborts when no clause applies.** `otherwise` is a value that is always `True`, and a
+- **`cond` aborts when no clause applies.** `otherwise` is another name for `True`, and a
   `cond` without it aborts if every condition is false.
+- **The standard fixities stay in scope.** With `prelude = "lisp"`, the standard prelude's
+  fixities are part of the starting notation, as when a standard-surface file opens the Lisp
+  layer. Mixfix is off, so they do not change how Lisp text is read; conversion uses them.
 - **No variadic operators.** `(+ a b c)` is not supported; write `(+ (+ a b) c)`.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair` means `_,_`.
 
 ## Not started
 
-The formatter and the surface converter (M4), a native backend through LLVM (M6), the Lean
-kernel model, the language server, and effects.
+The formatter (M4), a native backend through LLVM (M6), the Lean kernel model, the language
+server, and effects.

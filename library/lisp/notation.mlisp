@@ -22,8 +22,9 @@
 (%syntax binding ("(" "define" name:name value:expression ")") (%define name value))
 (%syntax binding ("(" "define" header:group body:expression ")") (%define header body))
 (%syntax binding
-  ("(" "define" name:name clauses:("(" "[" patterns:pattern* "]" body:expression ")")+ ")")
-  (%define name (%lambda (%each clauses (%clause (patterns) body)))))
+  ("(" "define" name:name
+    clauses:("(" "[" patterns:pattern* "]" guard:("(" "when" condition:expression ")")? body:expression ")")+ ")")
+  (%define name (%lambda (%each clauses (%clause (patterns) (%each guard (%when condition True)) body)))))
 
 (%syntax binding ("(" "signature" subject:name annotation:type ")") (%signature subject annotation))
 
@@ -38,9 +39,8 @@
     clauses:("(" pattern:pattern guard:("(" "when" condition:expression ")")? body:expression ")")+ ")")
   (match subject (%lambda (%each clauses (%clause (pattern) (%each guard (%when condition True)) body)))))
 
-; Conditions: the first clause whose condition holds, with otherwise as a condition that always
-; does
-(%define otherwise True)
+; Conditions: the first clause whose condition holds, with otherwise as another name for True
+(%alias otherwise True)
 (%syntax expression
   ("(" "cond" clauses:("(" condition:expression result:expression ")")+ ")")
   ((%lambda
@@ -72,6 +72,11 @@
   ("(" "type" "(" name:name parameters:name* ")" constructors:group+ ")")
   (%data name (parameters) constructors))
 (%syntax binding ("(" "type-alias" header:group aliased:type ")") (%alias header aliased))
+
+; Fixity of mixfix names, which other modules that read them with mixfix on use
+(%syntax binding
+  ("(" "fixity" associativity:name level:integer operators:name+ ")")
+  (%fixity associativity level operators))
 
 ; Modules and bindings
 (%syntax binding ("(" "open" module:expression ")") (%open module))

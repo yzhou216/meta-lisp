@@ -1,0 +1,570 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Lisp surface printer.  Kernel terms become s-expressions in the forms of
+//! `library/lisp/notation.mlisp`, laid out on one line when they fit.
+
+use meta_lisp_diagnostics::{Outcome, Span};
+use meta_lisp_expander::ExpandedModule;
+use meta_lisp_kernel::{
+    BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
+    KernelConstructor, Literal, Pattern, Resolution, TypeSyntax,
+};
+use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
+
+use crate::{
+    WIDTH, canonical, grouped, joined, opens_lisp_notation, operator, parts, target, unconvertible,
+    without_empty_blocks,
+};
+
+/// S-expression to lay out
+enum Sexp {
+    Atom(String),
+    List(Vec<Sexp>),
+    Bracket(Vec<Sexp>),
+}
+
+fn atom(text: impl Into<String>) -> Sexp {
+    Sexp::Atom(text.into())
+}
+
+fn list(items: impl IntoIterator<Item = Sexp>) -> Sexp {
+    Sexp::List(items.into_iter().collect())
+}
+
+impl Sexp {
+    fn flat(&self) -> String {
+        let joined = |items: &[Sexp]| items.iter().map(Sexp::flat).collect::<Vec<_>>().join(" ");
+        match self {
+            Sexp::Atom(text) => text.clone(),
+            Sexp::List(items) => format!("({})", joined(items)),
+            Sexp::Bracket(items) => format!("[{}]", joined(items)),
+        }
+    }
+
+    /// The expression on one line when it fits.  Otherwise its head stays on the first line,
+    /// with the item after it when the head is a name and that item fits, and each further
+    /// item goes on a line of its own, indented under the head.
+    fn layout(&self, indent: usize) -> String {
+        let flat = self.flat();
+        match self {
+            Sexp::List(items) if indent + flat.len() > WIDTH && items.len() > 1 => {
+                let inner = indent + 2;
+                let leading = match &items[..] {
+                    [Sexp::Atom(head), second, _, ..]
+                        if indent + head.len() + 2 + second.flat().len() <= WIDTH =>
+                    {
+                        2
+                    }
+                    _ => 1,
+                };
+                let head = items[..leading]
+                    .iter()
+                    .map(|item| item.layout(indent + 1))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let rest = items[leading..]
+                    .iter()
+                    .map(|item| format!("\n{}{}", " ".repeat(inner), item.layout(inner)))
+                    .collect::<String>();
+                format!("({head}{rest})")
+            }
+            _ => flat,
+        }
+    }
+}
+
+/// Names that the Lisp layer binds with an alias, because its first-part rule cannot
+const LAYER_ALIASES: &[&str] = &["-", "negate", "pair"];
+
+/// Atoms that start a form of the Lisp layer
+const FORMS: &[&str] = &[
+    "define",
+    "signature",
+    "lambda",
+    "match-lambda",
+    "match",
+    "cond",
+    "let",
+    "list",
+    "record",
+    "update",
+    "annotate",
+    "as",
+    "or",
+    "when",
+    "type",
+    "type-alias",
+    "fixity",
+    "open",
+    "alias",
+];
+
+/// How the Lisp surface spells a mixfix name: by its first part, as the Lisp layer's
+/// first-part rule reads it, except the names the layer settles with an alias.
+fn lisp_spelling(spelling: &str) -> String {
+    match spelling {
+        "-_" => "negate".to_owned(),
+        "_-_" => "-".to_owned(),
+        "_,_" => "pair".to_owned(),
+        _ => operator(spelling)
+            .and_then(|elements| {
+                elements.iter().find_map(|element| match element {
+                    MixfixElement::Part(part) => Some(part.to_string()),
+                    MixfixElement::Hole => None,
+                })
+            })
+            .unwrap_or_else(|| spelling.to_owned()),
+    }
+}
+
+fn literal(literal: &Literal) -> Sexp {
+    atom(literal.to_string())
+}
+
+/// The elements of a list that a chain of `%cons` ending in `%nil` builds.
+fn list_elements(expression: &Expression) -> Option<Vec<&Expression>> {
+    match without_empty_blocks(expression) {
+        Expression::Constructor(info, _)
+            if info.id == ConstructorId::Kernel(KernelConstructor::Nil) =>
+        {
+            Some(Vec::new())
+        }
+        Expression::Apply {
+            function,
+            arguments,
+            ..
+        } => match (&**function, &arguments[..]) {
+            (Expression::Constructor(info, _), [head, tail])
+                if info.id == ConstructorId::Kernel(KernelConstructor::Cons) =>
+            {
+                list_elements(tail).map(|rest| std::iter::once(head).chain(rest).collect())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+struct Printer<'module> {
+    bindings: &'module BindingTable,
+}
+
+pub(crate) fn module(module: &ExpandedModule) -> Outcome<String> {
+    let printer = Printer {
+        bindings: &module.exports.bindings,
+    };
+    let (fragments, body) = parts(module);
+    let items = fragments
+        .iter()
+        .map(|fragment| {
+            Ok(printer
+                .fragment(fragment)?
+                .map(|sexp| (Some(fragment), sexp.layout(0))))
+        })
+        .chain(
+            body.iter()
+                .map(|body| Ok(Some((None, printer.expression(body)?.layout(0))))),
+        )
+        .collect::<Outcome<Vec<_>>>()?;
+    Ok(joined(&items.into_iter().flatten().collect::<Vec<_>>()))
+}
+
+impl Printer<'_> {
+    /// A name in the Lisp spelling of what it refers to.  The short spelling of an operator,
+    /// such as `+` for `_+_`, is kept only where it cannot mean anything else: where it is
+    /// bound to the operator itself, or unbound and settled by the first-part rule or by one of
+    /// the Lisp layer's aliases.  Elsewhere, as where a program defines its own `pair`, the
+    /// operator keeps its mixfix name.
+    fn name(&self, identifier: &Identifier) -> Sexp {
+        let spelling = canonical(self.bindings, identifier);
+        let short = lisp_spelling(&spelling);
+        if *short == *spelling {
+            return atom(short);
+        }
+        let meaning = target(
+            self.bindings,
+            &Identifier::new(spelling.clone(), identifier.scopes.clone(), None),
+        );
+        let at = Identifier::new(short.as_str(), identifier.scopes.clone(), None);
+        let settled = match self.bindings.resolve(&at) {
+            Resolution::Found(binding) => Some(&binding.target) == meaning.as_ref(),
+            Resolution::Ambiguous(_) => false,
+            Resolution::Unbound => {
+                LAYER_ALIASES.contains(&short.as_str())
+                    || matches!(
+                        self.bindings.resolve_by_first_part(&at),
+                        Resolution::Found(binding) if Some(&binding.target) == meaning.as_ref()
+                    )
+            }
+        };
+        atom(if settled { short } else { spelling.to_string() })
+    }
+
+    /// A group led by an atom, which must not be one of the Lisp layer's forms, since the layer
+    /// would read the group as that form.
+    fn led_by(&self, head: Sexp, rest: Vec<Sexp>, span: Option<&Span>) -> Outcome<Sexp> {
+        match &head {
+            Sexp::Atom(text) if FORMS.contains(&text.as_str()) => Err(unconvertible(
+                &format!(
+                    "an application of a value named `{text}`, which the Lisp surface reads as its own form"
+                ),
+                span,
+            )),
+            _ => Ok(list(std::iter::once(head).chain(rest))),
+        }
+    }
+
+    fn guard(&self, clause: &Clause) -> Outcome<Option<Sexp>> {
+        match &clause.guard {
+            None => Ok(None),
+            Some(guard) if matches!(&guard.pattern, Pattern::Name(name) if &*name.name == "True") => {
+                Ok(Some(list([
+                    atom("when"),
+                    self.expression(&guard.expression)?,
+                ])))
+            }
+            Some(_) => Err(unconvertible(
+                "a guard that matches a pattern other than True",
+                clause.span.as_ref(),
+            )),
+        }
+    }
+
+    fn patterns(&self, clause: &Clause) -> Outcome<Vec<Sexp>> {
+        clause
+            .patterns
+            .iter()
+            .map(|pattern| self.pattern(pattern))
+            .collect()
+    }
+
+    /// A top-level binding, or nothing for a step that only the source surface needs.
+    fn fragment(&self, fragment: &Fragment) -> Outcome<Option<Sexp>> {
+        match fragment {
+            Fragment::Define { name, value, .. } => self.definition(name, value).map(Some),
+            Fragment::Signature {
+                name, annotation, ..
+            } => Ok(Some(list([
+                atom("signature"),
+                atom(&*name.name),
+                self.type_syntax(annotation)?,
+            ]))),
+            Fragment::Data(data) => self.data(data).map(Some),
+            Fragment::Module { name, path, .. } => Ok(Some(list([
+                atom("define"),
+                atom(&*name.name),
+                list([atom("import"), atom(text_literal(path))]),
+            ]))),
+            Fragment::Step {
+                form, syntax, span, ..
+            } => step(form, syntax, span.as_ref()),
+        }
+    }
+
+    fn definition(&self, name: &Identifier, value: &Expression) -> Outcome<Sexp> {
+        let spelled = atom(&*name.name);
+        match without_empty_blocks(value) {
+            Expression::Lambda { clauses, .. }
+                if clauses.len() == 1 && clauses[0].guard.is_none() =>
+            {
+                let clause = &clauses[0];
+                let header = list(std::iter::once(spelled).chain(self.patterns(clause)?));
+                Ok(list([
+                    atom("define"),
+                    header,
+                    self.expression(&clause.body)?,
+                ]))
+            }
+            Expression::Lambda { clauses, .. } => {
+                let clauses = clauses
+                    .iter()
+                    .map(|clause| {
+                        Ok(list(
+                            std::iter::once(Sexp::Bracket(self.patterns(clause)?))
+                                .chain(self.guard(clause)?)
+                                .chain([self.expression(&clause.body)?]),
+                        ))
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(list([atom("define"), spelled].into_iter().chain(clauses)))
+            }
+            other => Ok(list([atom("define"), spelled, self.expression(other)?])),
+        }
+    }
+
+    fn data(&self, data: &DataDeclaration) -> Outcome<Sexp> {
+        let header = if data.parameters.is_empty() {
+            atom(&*data.name.name)
+        } else {
+            list(
+                std::iter::once(atom(&*data.name.name)).chain(
+                    data.parameters
+                        .iter()
+                        .map(|parameter| atom(&*parameter.name)),
+                ),
+            )
+        };
+        let constructors = data
+            .constructors
+            .iter()
+            .map(|constructor| {
+                if constructor.fields.is_empty() {
+                    Ok(atom(&*constructor.name.name))
+                } else {
+                    Ok(list(
+                        std::iter::once(Ok(atom(&*constructor.name.name)))
+                            .chain(
+                                constructor
+                                    .fields
+                                    .iter()
+                                    .map(|field| self.type_syntax(field)),
+                            )
+                            .collect::<Outcome<Vec<_>>>()?,
+                    ))
+                }
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        Ok(list([atom("type"), header].into_iter().chain(constructors)))
+    }
+
+    fn expression(&self, expression: &Expression) -> Outcome<Sexp> {
+        if let Some(elements) = list_elements(expression) {
+            return Ok(list(
+                std::iter::once(Ok(atom("list")))
+                    .chain(elements.into_iter().map(|element| self.expression(element)))
+                    .collect::<Outcome<Vec<_>>>()?,
+            ));
+        }
+        match without_empty_blocks(expression) {
+            Expression::Name(name) => Ok(self.name(name)),
+            Expression::Literal(value, _) => Ok(literal(value)),
+            Expression::Apply {
+                function,
+                arguments,
+                span,
+            } => match (self.match_function(function), &arguments[..]) {
+                (true, [subject, Expression::Lambda { clauses, span }]) => Ok(list(
+                    [Ok(atom("match")), self.expression(subject)]
+                        .into_iter()
+                        .chain(self.single_pattern_clauses(clauses, span.as_ref())?)
+                        .collect::<Outcome<Vec<_>>>()?,
+                )),
+                _ => self.led_by(
+                    self.expression(function)?,
+                    arguments
+                        .iter()
+                        .map(|argument| self.expression(argument))
+                        .collect::<Outcome<Vec<_>>>()?,
+                    span.as_ref(),
+                ),
+            },
+            Expression::Lambda { clauses, span } => self.lambda(clauses, span.as_ref()),
+            Expression::Let {
+                fragments,
+                body,
+                span,
+            } => {
+                let bindings = fragments
+                    .iter()
+                    .map(|fragment| match fragment {
+                        Fragment::Define { name, value, .. } => {
+                            Ok(list([atom(&*name.name), self.expression(value)?]))
+                        }
+                        _ => Err(unconvertible(
+                            "a local binding other than a definition",
+                            span.as_ref(),
+                        )),
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(list([atom("let"), list(bindings), self.expression(body)?]))
+            }
+            Expression::Record { fields, .. } => Ok(list(
+                std::iter::once(Ok(atom("record")))
+                    .chain(self.fields(fields))
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+            Expression::Field { record, label, .. } => Ok(atom(format!(
+                "{}.{}",
+                self.expression(record)?.flat(),
+                label.name
+            ))),
+            Expression::Update { record, fields, .. } => Ok(list(
+                [Ok(atom("update")), self.expression(record)]
+                    .into_iter()
+                    .chain(self.fields(fields))
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+            Expression::Annotate {
+                expression: inner,
+                annotation,
+                ..
+            } => Ok(list([
+                atom("annotate"),
+                self.expression(inner)?,
+                self.type_syntax(annotation)?,
+            ])),
+            Expression::Import { path, .. } => Ok(list([atom("import"), atom(text_literal(path))])),
+            Expression::Constructor(info, _) => Ok(atom(match info.id {
+                ConstructorId::Kernel(KernelConstructor::Nil) => "Nil".to_owned(),
+                ConstructorId::Kernel(KernelConstructor::Cons) => "::".to_owned(),
+                _ => info.name.to_string(),
+            })),
+            Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
+        }
+    }
+
+    fn fields<'term>(
+        &'term self,
+        fields: &'term [(Identifier, Expression)],
+    ) -> impl Iterator<Item = Outcome<Sexp>> + 'term {
+        fields
+            .iter()
+            .map(|(label, value)| Ok(list([atom(&*label.name), self.expression(value)?])))
+    }
+
+    fn lambda(&self, clauses: &[Clause], span: Option<&Span>) -> Outcome<Sexp> {
+        match clauses {
+            [clause] if clause.guard.is_none() => Ok(list([
+                atom("lambda"),
+                list(self.patterns(clause)?),
+                self.expression(&clause.body)?,
+            ])),
+            clauses => Ok(list(
+                std::iter::once(Ok(atom("match-lambda")))
+                    .chain(self.single_pattern_clauses(clauses, span)?)
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+        }
+    }
+
+    /// The clauses of a function of one parameter, as `match` and `match-lambda` hold them.
+    fn single_pattern_clauses(
+        &self,
+        clauses: &[Clause],
+        span: Option<&Span>,
+    ) -> Outcome<Vec<Outcome<Sexp>>> {
+        clauses
+            .iter()
+            .map(
+                |clause| match grouped(self.bindings, &clause.patterns).as_deref() {
+                    Some([pattern]) => Ok(Ok(list(
+                        std::iter::once(self.pattern(pattern)?)
+                            .chain(self.guard(clause)?)
+                            .chain([self.expression(&clause.body)?]),
+                    ))),
+                    _ => Err(unconvertible(
+                        "an anonymous function of several clauses and several parameters",
+                        span,
+                    )),
+                },
+            )
+            .collect()
+    }
+
+    /// Whether an expression names the prelude's `match`, which the Lisp layer's `match` form
+    /// applies.  It is taken to be so when every binding of `match` in the program, the
+    /// prelude's and its imports into each module, refers to the same thing.
+    fn match_function(&self, function: &Expression) -> bool {
+        let spelling = Symbol::from("match");
+        let mut targets = self
+            .bindings
+            .value_bindings(&spelling)
+            .map(|binding| &binding.target);
+        matches!(function, Expression::Name(name) if name.name == spelling)
+            && targets
+                .next()
+                .is_some_and(|first| targets.all(|target| target == first))
+    }
+
+    fn pattern(&self, pattern: &Pattern) -> Outcome<Sexp> {
+        match pattern {
+            Pattern::Name(name) => Ok(self.name(name)),
+            Pattern::Wildcard(_) => Ok(atom("_")),
+            Pattern::Literal(value, _) => Ok(literal(value)),
+            Pattern::Group(items, span) => match items.split_first() {
+                Some((head, rest)) => self.led_by(
+                    self.pattern(head)?,
+                    rest.iter()
+                        .map(|item| self.pattern(item))
+                        .collect::<Outcome<Vec<_>>>()?,
+                    span.as_ref(),
+                ),
+                None => Ok(list([])),
+            },
+            Pattern::As(name, inner) => {
+                Ok(list([atom("as"), atom(&*name.name), self.pattern(inner)?]))
+            }
+            Pattern::Or(alternatives, _) => Ok(list(
+                std::iter::once(Ok(atom("or")))
+                    .chain(
+                        alternatives
+                            .iter()
+                            .map(|alternative| self.pattern(alternative)),
+                    )
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+            Pattern::Annotated(_, annotation) => {
+                Err(unconvertible("an annotated pattern", annotation.span()))
+            }
+            Pattern::Constructor(info, arguments, _) => match (info.id, &arguments[..]) {
+                (ConstructorId::Kernel(KernelConstructor::Nil), _) => Ok(atom("Nil")),
+                (ConstructorId::Kernel(KernelConstructor::Cons), [head, tail]) => {
+                    Ok(list([atom("::"), self.pattern(head)?, self.pattern(tail)?]))
+                }
+                _ => Ok(list(
+                    std::iter::once(Ok(atom(&*info.name)))
+                        .chain(arguments.iter().map(|argument| self.pattern(argument)))
+                        .collect::<Outcome<Vec<_>>>()?,
+                )),
+            },
+        }
+    }
+
+    fn type_syntax(&self, syntax: &TypeSyntax) -> Outcome<Sexp> {
+        match syntax {
+            TypeSyntax::Name(name) => Ok(atom(lisp_spelling(&name.name))),
+            TypeSyntax::Apply(head, arguments, _) => Ok(list(
+                std::iter::once(self.type_syntax(head))
+                    .chain(arguments.iter().map(|argument| self.type_syntax(argument)))
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+            TypeSyntax::Record { span, .. } => Err(unconvertible("a record type", span.as_ref())),
+        }
+    }
+}
+
+/// A step in the Lisp surface's spelling.  Opening the Lisp notation is left out, since the
+/// whole file is now written in it.
+fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Sexp>> {
+    let items = syntax.as_group().unwrap_or_default();
+    match (form, items) {
+        ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
+        ("%open", [_, module]) => Ok(Some(list([atom("open"), raw(module)]))),
+        ("%fixity", [_, associativity, level, names @ ..]) => Ok(Some(list(
+            [atom("fixity"), raw(associativity), raw(level)]
+                .into_iter()
+                .chain(names.iter().map(raw)),
+        ))),
+        ("%alias", [_, new, existing])
+            if new.as_name().is_some() && existing.as_name().is_some() =>
+        {
+            Ok(Some(list([atom("alias"), raw(new), raw(existing)])))
+        }
+        ("%alias", [_, new, existing]) => {
+            Ok(Some(list([atom("type-alias"), raw(new), raw(existing)])))
+        }
+        _ => Err(unconvertible(&format!("the `{form}` line"), span)),
+    }
+}
+
+/// A tree as written in raw form, as the kernel reads module names and spellings.
+fn raw(syntax: &Syntax) -> Sexp {
+    match &syntax.kind {
+        SyntaxKind::Name(spelling) if &**spelling == "%import" => atom("import"),
+        SyntaxKind::Name(spelling) => atom(&**spelling),
+        SyntaxKind::Group(items) => list(items.iter().map(raw)),
+        _ => atom(syntax.to_string()),
+    }
+}

@@ -475,6 +475,7 @@ dependencies = [
  "clap",
  "meta-lisp-diagnostics",
  "meta-lisp-driver",
+ "meta-lisp-printer",
 ]
 
 [[package]]
@@ -492,6 +493,7 @@ dependencies = [
  "meta-lisp-expander",
  "meta-lisp-kernel",
  "meta-lisp-patterns",
+ "meta-lisp-printer",
  "meta-lisp-resolver",
  "meta-lisp-tree",
  "meta-lisp-types",
@@ -551,6 +553,16 @@ dependencies = [
  "meta-lisp-kernel",
  "meta-lisp-resolver",
  "rayon",
+]
+
+[[package]]
+name = "meta-lisp-printer"
+version = "0.1.0"
+dependencies = [
+ "meta-lisp-diagnostics",
+ "meta-lisp-expander",
+ "meta-lisp-kernel",
+ "meta-lisp-tree",
 ]
 
 [[package]]

@@ -18,4 +18,5 @@ The design documentation is in [doc](doc/README.md), starting with the
 ```sh
 nix develop
 cargo run --bin mlisp -- run program.mlisp
+cargo run --bin mlisp -- convert --to lisp program.mlisp
 ```

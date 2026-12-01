@@ -1,0 +1,1186 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The standard surface printer.  Definitions are written clause by clause, operators in their
+//! mixfix form, and blocks as indented lines.
+//!
+//! Operators are parenthesized as the parser needs: the printer knows the fixities in effect
+//! at each point, from the notation the module starts in and the notation after each of its
+//! steps, and leaves out parentheses only where the parser would read the same tree without
+//! them.  An operator without a fixity is written as a function, as in `_<=>_ a b`.
+
+use std::{collections::HashSet, sync::Arc};
+
+use meta_lisp_diagnostics::{Outcome, Span};
+use meta_lisp_expander::ExpandedModule;
+use meta_lisp_kernel::{
+    BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
+    KernelConstructor, Pattern, Target, TypeSyntax,
+};
+use meta_lisp_tree::{
+    Associativity, Fixity, MixfixElement, NotationScope, Symbol, Syntax, SyntaxKind, text_literal,
+};
+
+use crate::{
+    WIDTH, canonical, hole_count, is_arrow, joined, opens_lisp_notation, operator, parts, target,
+    unconvertible, without_empty_blocks,
+};
+
+/// How strongly an operator holds its operands, as the parser compares operators.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Strength {
+    level: u32,
+    associativity: Associativity,
+}
+
+impl Strength {
+    fn of(fixity: &Fixity) -> Self {
+        Self {
+            level: fixity.level,
+            associativity: fixity.associativity,
+        }
+    }
+
+    /// The weakest level that the operator's last hole reads: an operator of at least this
+    /// level after the hole continues inside it.
+    fn minimum(self) -> u32 {
+        match self.associativity {
+            Associativity::Left | Associativity::None => self.level + 1,
+            Associativity::Right | Associativity::Prefix | Associativity::Postfix => self.level,
+        }
+    }
+}
+
+/// What `where` is to the expression before it: a rule of level 0 that continues any
+/// expression, and so the last hole of an operator whose minimum is 0 reads it.
+const WHERE: Strength = Strength {
+    level: 0,
+    associativity: Associativity::Left,
+};
+
+/// The operators next to an operand that could read part of it as their own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Neighbors {
+    /// Operator whose last hole the operand starts in
+    before: Option<Strength>,
+    /// Operator or rule that follows the operand
+    after: Option<Strength>,
+    /// Whether the operand is the last hole of `_,_`, where a pair continues a tuple
+    in_tuple: bool,
+}
+
+/// Where a printed term stands, which decides whether it needs parentheses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Position {
+    /// On a line of its own: a right side or the last line of a block
+    Line,
+    /// Delimited on both sides, as inside brackets or between two parts of an operator
+    Delimited,
+    /// Body of a clause of a multi-clause lambda, which ends at the next `|`
+    Clause,
+    /// Operand of an operator, next to the operators that could read part of it
+    Operand(Neighbors),
+    /// Argument of an application, or the function applied
+    Argument,
+}
+
+/// Whether an operator application can stand without parentheses between its neighbors.
+fn fits(elements: &[MixfixElement], strength: Strength, neighbors: Neighbors) -> bool {
+    let hole_led = matches!(elements.first(), Some(MixfixElement::Hole));
+    let hole_ended = matches!(elements.last(), Some(MixfixElement::Hole));
+    // An operator that starts with a hole continues the operator before it only when that
+    // operator's last hole reads it, and same-level operators must agree on associativity
+    let before = !hole_led
+        || neighbors.before.is_none_or(|before| {
+            strength.level >= before.minimum()
+                && !(strength.level == before.level
+                    && strength.associativity != before.associativity)
+        });
+    // The operator after the application must not be read by its last hole, and must be able
+    // to take the application as its left operand
+    let after = neighbors.after.is_none_or(|after| {
+        if hole_ended {
+            after.level < strength.minimum()
+                && !(after.level == strength.level && after.associativity != Associativity::Left)
+        } else {
+            !(after.level == strength.level
+                && matches!(
+                    after.associativity,
+                    Associativity::Right | Associativity::None
+                ))
+        }
+    });
+    before && after
+}
+
+/// The position of each hole of an operator application printed between `neighbors`.
+fn hole_positions(
+    elements: &[MixfixElement],
+    strength: Strength,
+    spelling: &str,
+    neighbors: Neighbors,
+) -> Vec<Position> {
+    let last = elements.len().saturating_sub(1);
+    elements
+        .iter()
+        .enumerate()
+        .filter(|(_, element)| matches!(element, MixfixElement::Hole))
+        .map(|(index, _)| match index {
+            0 => Position::Operand(Neighbors {
+                before: neighbors.before,
+                after: Some(strength),
+                in_tuple: false,
+            }),
+            index if index == last => Position::Operand(Neighbors {
+                before: Some(strength),
+                after: neighbors.after,
+                in_tuple: spelling == "_,_",
+            }),
+            _ => Position::Delimited,
+        })
+        .collect()
+}
+
+/// An operator applied in its mixfix form, such as `a + b` or `if c then a else b`, from
+/// operands already printed for their holes.  A comma follows its operand directly.
+fn mixfix(elements: &[MixfixElement], operands: Vec<String>) -> String {
+    elements
+        .iter()
+        .scan(operands.into_iter(), |operands, element| {
+            Some(match element {
+                MixfixElement::Hole => (false, operands.next().unwrap_or_default()),
+                MixfixElement::Part(part) => (&**part == ",", part.to_string()),
+            })
+        })
+        .enumerate()
+        .fold(String::new(), |text, (index, (attached, word))| {
+            match (index, attached) {
+                (0, _) | (_, true) => text + &word,
+                _ => text + " " + &word,
+            }
+        })
+}
+
+fn wrapped(text: String, needs: bool) -> String {
+    if needs { format!("({text})") } else { text }
+}
+
+fn spaced(words: impl IntoIterator<Item = String>) -> String {
+    words.into_iter().collect::<Vec<_>>().join(" ")
+}
+
+fn indentation(indent: usize) -> String {
+    " ".repeat(indent)
+}
+
+/// Whether an expression can refer to a name, judged by spelling alone and so erring towards
+/// yes.
+fn mentions(expression: &Expression, name: &Symbol) -> bool {
+    match expression {
+        Expression::Name(identifier) => &identifier.name == name,
+        Expression::Literal(..) | Expression::Import { .. } | Expression::Constructor(..) => false,
+        Expression::Apply {
+            function,
+            arguments,
+            ..
+        } => mentions(function, name) || arguments.iter().any(|argument| mentions(argument, name)),
+        Expression::Lambda { clauses, .. } => clauses.iter().any(|clause| {
+            mentions(&clause.body, name)
+                || clause
+                    .guard
+                    .as_ref()
+                    .is_some_and(|guard| mentions(&guard.expression, name))
+        }),
+        Expression::Let {
+            fragments, body, ..
+        } => {
+            mentions(body, name)
+                || fragments.iter().any(|fragment| match fragment {
+                    Fragment::Define { value, .. } => mentions(value, name),
+                    _ => false,
+                })
+        }
+        Expression::Record { fields, .. } => fields.iter().any(|(_, value)| mentions(value, name)),
+        Expression::Field { record, .. } => mentions(record, name),
+        Expression::Update { record, fields, .. } => {
+            mentions(record, name) || fields.iter().any(|(_, value)| mentions(value, name))
+        }
+        Expression::Annotate { expression, .. } => mentions(expression, name),
+        Expression::Quote { .. } => true,
+    }
+}
+
+/// The elements of a list that a chain of `%cons` ending in `%nil` builds.
+fn list_elements(expression: &Expression) -> Option<Vec<&Expression>> {
+    match without_empty_blocks(expression) {
+        Expression::Constructor(info, _)
+            if info.id == ConstructorId::Kernel(KernelConstructor::Nil) =>
+        {
+            Some(Vec::new())
+        }
+        Expression::Apply {
+            function,
+            arguments,
+            ..
+        } => match (&**function, &arguments[..]) {
+            (Expression::Constructor(info, _), [head, tail])
+                if info.id == ConstructorId::Kernel(KernelConstructor::Cons) =>
+            {
+                list_elements(tail).map(|rest| std::iter::once(head).chain(rest).collect())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The elements of a list pattern that a chain of `%cons` ending in `%nil` matches.
+fn list_patterns(pattern: &Pattern) -> Option<Vec<&Pattern>> {
+    match pattern {
+        Pattern::Constructor(info, _, _)
+            if info.id == ConstructorId::Kernel(KernelConstructor::Nil) =>
+        {
+            Some(Vec::new())
+        }
+        Pattern::Constructor(info, arguments, _)
+            if info.id == ConstructorId::Kernel(KernelConstructor::Cons) =>
+        {
+            match &arguments[..] {
+                [head, tail] => {
+                    list_patterns(tail).map(|rest| std::iter::once(head).chain(rest).collect())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether a lambda is written with `|` clauses, which can end a line without parentheses.
+fn has_clauses(expression: &Expression) -> bool {
+    matches!(
+        without_empty_blocks(expression),
+        Expression::Lambda { clauses, .. }
+            if clauses.len() > 1 || clauses.iter().any(|clause| clause.guard.is_some())
+    )
+}
+
+/// Literals of the standard prelude's rules that a name with the same spelling would be read
+/// as, where the rule can start or go on.
+const KEYWORDS: &[&str] = &[
+    "where", "with", "when", "=>", "|", "=", ":", "quote", "unquote", "type", "open", "hide",
+    "alias", "infix", "prefix", "postfix", "syntax", "token", "macro",
+];
+
+#[derive(Clone)]
+struct Printer<'module> {
+    bindings: &'module BindingTable,
+    /// Spellings that a name must be parenthesized to be read as: the keywords, and every part
+    /// of an operator the module can see
+    reserved: &'module HashSet<Symbol>,
+    /// Notation in effect where the printer is, for its fixities
+    notation: Arc<NotationScope>,
+}
+
+pub(crate) fn module(module: &ExpandedModule) -> Outcome<String> {
+    let bindings = &module.exports.bindings;
+    let parts_of_operators = bindings
+        .value_names()
+        .filter_map(|name| operator(name))
+        .flatten()
+        .filter_map(|element| match element {
+            MixfixElement::Part(part) => Some(part),
+            MixfixElement::Hole => None,
+        });
+    let reserved = KEYWORDS
+        .iter()
+        .map(|keyword| Symbol::from(*keyword))
+        .chain(parts_of_operators)
+        .collect::<HashSet<_>>();
+    let printer = Printer {
+        bindings,
+        reserved: &reserved,
+        notation: module.notation.clone(),
+    };
+    let (fragments, body) = parts(module);
+    let (printer, items) = fragments.iter().try_fold(
+        (printer, Vec::new()),
+        |(printer, items), fragment| -> Outcome<_> {
+            let printed = printer.fragment(fragment, 0)?;
+            Ok((
+                printer.after(fragment),
+                items
+                    .into_iter()
+                    .chain(printed.map(|text| (Some(fragment), text)))
+                    .collect::<Vec<_>>(),
+            ))
+        },
+    )?;
+    let last = body
+        .iter()
+        .map(|body| Ok((None, printer.lines(body, 0)?.join("\n"))))
+        .collect::<Outcome<Vec<_>>>()?;
+    Ok(joined(&items.into_iter().chain(last).collect::<Vec<_>>()))
+}
+
+impl Printer<'_> {
+    /// The printer for what follows a fragment, which a step's notation changes.
+    fn after(&self, fragment: &Fragment) -> Self {
+        match fragment {
+            Fragment::Step { notation, .. } => Self {
+                notation: notation.clone(),
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
+
+    fn spelling(&self, identifier: &Identifier) -> Symbol {
+        canonical(self.bindings, identifier)
+    }
+
+    /// A name as an expression or a pattern, in parentheses when its spelling is also a
+    /// literal, as `(then)` is.
+    fn name(&self, identifier: &Identifier) -> String {
+        let spelling = self.spelling(identifier);
+        wrapped(spelling.to_string(), self.reserved.contains(&spelling))
+    }
+
+    /// The fixity an operator name has here, with its elements, when it can be written in
+    /// mixfix form with this many operands.
+    fn fixity(&self, spelling: &str, operands: usize) -> Option<(&Fixity, Vec<MixfixElement>)> {
+        let elements = operator(spelling).filter(|elements| hole_count(elements) == operands)?;
+        self.notation
+            .fixities
+            .get(spelling)
+            .map(|fixity| (fixity, elements))
+    }
+
+    /// One binding of a block or a module, on as many lines as it needs, the first of them
+    /// without its indentation.  A step that only the source surface needs is left out.
+    fn fragment(&self, fragment: &Fragment, indent: usize) -> Outcome<Option<String>> {
+        match fragment {
+            Fragment::Define { name, value, .. } => self.definition(name, value, indent).map(Some),
+            Fragment::Signature {
+                name, annotation, ..
+            } => Ok(Some(format!(
+                "{} : {}",
+                name.name,
+                self.type_syntax(annotation, Position::Line)?
+            ))),
+            Fragment::Data(data) => self.data(data, indent).map(Some),
+            Fragment::Module { name, path, .. } => Ok(Some(format!(
+                "{} = import {}",
+                name.name,
+                text_literal(path)
+            ))),
+            Fragment::Step {
+                form, syntax, span, ..
+            } => step(form, syntax, span.as_ref()),
+        }
+    }
+
+    fn definition(&self, name: &Identifier, value: &Expression, indent: usize) -> Outcome<String> {
+        match without_empty_blocks(value) {
+            Expression::Lambda { clauses, .. } => Ok(clauses
+                .iter()
+                .map(|clause| self.clause_definition(name, clause, indent))
+                .collect::<Outcome<Vec<_>>>()?
+                .join(&format!("\n{}", indentation(indent)))),
+            other => {
+                let header = format!("{} =", name.name);
+                Ok(format!(
+                    "{header}{}",
+                    self.right_side(other, indent, header.len())?
+                ))
+            }
+        }
+    }
+
+    /// One clause of a definition: in mixfix form for an operator, as in `x |> f = f x`, and
+    /// otherwise the name followed by its patterns.
+    fn clause_definition(
+        &self,
+        name: &Identifier,
+        clause: &Clause,
+        indent: usize,
+    ) -> Outcome<String> {
+        let left = match self.fixity(&name.name, clause.patterns.len()) {
+            Some((fixity, elements)) => {
+                let operands = clause
+                    .patterns
+                    .iter()
+                    .zip(hole_positions(
+                        &elements,
+                        Strength::of(fixity),
+                        &name.name,
+                        Neighbors::default(),
+                    ))
+                    .map(|(pattern, position)| self.pattern(pattern, position))
+                    .collect::<Outcome<Vec<_>>>()?;
+                mixfix(&elements, operands)
+            }
+            None => spaced(
+                std::iter::once(Ok(name.name.to_string()))
+                    .chain(
+                        clause
+                            .patterns
+                            .iter()
+                            .map(|pattern| self.pattern(pattern, Position::Argument)),
+                    )
+                    .collect::<Outcome<Vec<_>>>()?,
+            ),
+        };
+        let header = format!("{left}{} =", self.guard(clause, indent)?);
+        Ok(format!(
+            "{header}{}",
+            self.right_side(&clause.body, indent, header.len())?
+        ))
+    }
+
+    fn guard(&self, clause: &Clause, indent: usize) -> Outcome<String> {
+        match &clause.guard {
+            None => Ok(String::new()),
+            Some(guard) if matches!(&guard.pattern, Pattern::Name(name) if &*name.name == "True") => {
+                Ok(format!(
+                    " when {}",
+                    self.expression(&guard.expression, Position::Delimited, indent)?
+                ))
+            }
+            Some(_) => Err(unconvertible(
+                "a guard that matches a pattern other than True",
+                clause.span.as_ref(),
+            )),
+        }
+    }
+
+    /// A definition's right side: on the line of its left side when it fits, and otherwise as
+    /// lines of their own under it.  An application that ends in `|` clauses keeps its head
+    /// on the line of the left side, with a clause on each line under it.
+    fn right_side(&self, value: &Expression, indent: usize, header: usize) -> Outcome<String> {
+        let inner = indent + 2;
+        let under = |lines: Vec<String>, at: usize| {
+            lines
+                .iter()
+                .map(|line| format!("\n{}{line}", indentation(at)))
+                .collect::<String>()
+        };
+        match without_empty_blocks(value) {
+            Expression::Let {
+                fragments, body, ..
+            } => Ok(under(self.block(fragments, body, inner)?, inner)),
+            other => {
+                let flat = self.expression(other, Position::Line, inner)?;
+                if indent + header + 1 + flat.len() <= WIDTH {
+                    return Ok(format!(" {flat}"));
+                }
+                if self.trailing_clauses(other) {
+                    let lines = self.lines(other, indent + header + 1)?;
+                    if let Some((head, clauses)) = lines.split_first() {
+                        return Ok(format!(" {head}{}", under(clauses.to_vec(), indent)));
+                    }
+                }
+                Ok(under(self.lines(other, inner)?, inner))
+            }
+        }
+    }
+
+    /// The lines of a block: its bindings, then the expression it ends with.  A step changes
+    /// the notation for the lines after it.
+    fn block(
+        &self,
+        fragments: &[Fragment],
+        body: &Expression,
+        indent: usize,
+    ) -> Outcome<Vec<String>> {
+        let (printer, lines) = fragments.iter().try_fold(
+            (self.clone(), Vec::new()),
+            |(printer, lines), fragment| -> Outcome<_> {
+                let printed = printer.fragment(fragment, indent)?;
+                Ok((
+                    printer.after(fragment),
+                    lines.into_iter().chain(printed).collect::<Vec<_>>(),
+                ))
+            },
+        )?;
+        Ok(lines
+            .into_iter()
+            .chain(printer.lines(body, indent)?)
+            .collect())
+    }
+
+    /// An expression that stands on lines of its own, the first without indentation and the
+    /// others indented relative to it.  One too long for a line is broken where the parser
+    /// reads a line as continuing the one above it: an `if` chain puts each `else` at the
+    /// start of a line, and an application that ends in `|` clauses puts each clause on a
+    /// line further in.
+    fn lines(&self, expression: &Expression, indent: usize) -> Outcome<Vec<String>> {
+        let flat = self.expression(expression, Position::Line, indent)?;
+        if indent + flat.len() <= WIDTH {
+            return Ok(vec![flat]);
+        }
+        if let Some((branches, otherwise, strength)) = self.if_chain(expression) {
+            return branches
+                .iter()
+                .enumerate()
+                .map(|(index, (condition, result))| {
+                    Ok(format!(
+                        "{}if {} then {}",
+                        if index == 0 { "" } else { "else " },
+                        self.expression(condition, Position::Delimited, indent)?,
+                        self.expression(result, Position::Delimited, indent)?
+                    ))
+                })
+                .chain(std::iter::once(
+                    self.expression(
+                        otherwise,
+                        Position::Operand(Neighbors {
+                            before: Some(strength),
+                            ..Neighbors::default()
+                        }),
+                        indent,
+                    )
+                    .map(|text| format!("else {text}")),
+                ))
+                .collect();
+        }
+        match without_empty_blocks(expression) {
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } if self.trailing_clauses(expression) => {
+                let (lambda, leading) = arguments
+                    .split_last()
+                    .expect("an application has arguments");
+                let head = self.plain_application(function, leading, Position::Line, indent)?;
+                let clauses = match without_empty_blocks(lambda) {
+                    Expression::Lambda { clauses, span } => {
+                        self.clauses(clauses, span.as_ref(), indent)?
+                    }
+                    _ => Vec::new(),
+                };
+                Ok(std::iter::once(head)
+                    .chain(clauses.into_iter().map(|clause| format!("  {clause}")))
+                    .collect())
+            }
+            _ => Ok(vec![flat]),
+        }
+    }
+
+    /// Whether an expression is an application, not in operator form, whose last argument is
+    /// a lambda with `|` clauses, as `match shape | Circle r => ...` is.
+    fn trailing_clauses(&self, expression: &Expression) -> bool {
+        match without_empty_blocks(expression) {
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } => {
+                arguments.last().is_some_and(has_clauses)
+                    && self.operator_head(function, arguments.len()).is_none()
+            }
+            _ => false,
+        }
+    }
+
+    /// The conditions and results of an `if` chain, its last `else`, and the strength of
+    /// `if_then_else_`.
+    #[allow(clippy::type_complexity)]
+    fn if_chain<'term>(
+        &self,
+        expression: &'term Expression,
+    ) -> Option<(
+        Vec<(&'term Expression, &'term Expression)>,
+        &'term Expression,
+        Strength,
+    )> {
+        match without_empty_blocks(expression) {
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } => match (&**function, &arguments[..]) {
+                (Expression::Name(name), [condition, result, otherwise])
+                    if &*self.spelling(name) == "if_then_else_" =>
+                {
+                    let (fixity, _) = self.fixity("if_then_else_", 3)?;
+                    let (rest, last) = self
+                        .if_chain(otherwise)
+                        .map(|(rest, last, _)| (rest, last))
+                        .unwrap_or_else(|| (Vec::new(), otherwise));
+                    Some((
+                        std::iter::once((condition, result)).chain(rest).collect(),
+                        last,
+                        Strength::of(fixity),
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn data(&self, data: &DataDeclaration, indent: usize) -> Outcome<String> {
+        let header = spaced(
+            std::iter::once(data.name.name.to_string()).chain(
+                data.parameters
+                    .iter()
+                    .map(|parameter| parameter.name.to_string()),
+            ),
+        );
+        let constructors = data
+            .constructors
+            .iter()
+            .map(|constructor| {
+                Ok(spaced(
+                    std::iter::once(Ok(format!("| {}", constructor.name.name)))
+                        .chain(
+                            constructor
+                                .fields
+                                .iter()
+                                .map(|field| self.type_syntax(field, Position::Argument)),
+                        )
+                        .collect::<Outcome<Vec<_>>>()?,
+                ))
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        let flat = format!("type {header} = {}", constructors.join(" "));
+        Ok(if indent + flat.len() <= WIDTH {
+            flat
+        } else {
+            let inner = indentation(indent + 2);
+            format!(
+                "type {header} ={}",
+                constructors
+                    .iter()
+                    .map(|constructor| format!("\n{inner}{constructor}"))
+                    .collect::<String>()
+            )
+        })
+    }
+
+    fn expression(
+        &self,
+        expression: &Expression,
+        position: Position,
+        indent: usize,
+    ) -> Outcome<String> {
+        if let Some(elements) = list_elements(expression) {
+            let elements = elements
+                .into_iter()
+                .map(|element| self.expression(element, Position::Delimited, indent))
+                .collect::<Outcome<Vec<_>>>()?;
+            return Ok(format!("[{}]", elements.join(", ")));
+        }
+        match without_empty_blocks(expression) {
+            Expression::Name(name) => Ok(self.name(name)),
+            Expression::Literal(literal, _) => Ok(literal.to_string()),
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } => self.application(function, arguments, position, indent),
+            Expression::Lambda { clauses, span } => {
+                let text = match &clauses[..] {
+                    [clause] if clause.guard.is_none() => format!(
+                        "{} => {}",
+                        self.parameters(clause, span.as_ref())?,
+                        self.expression(&clause.body, Position::Line, indent)?
+                    ),
+                    clauses => self.clauses(clauses, span.as_ref(), indent)?.join(" "),
+                };
+                // A lambda's body runs as far right as it can, so only a line of its own
+                // leaves it bare
+                Ok(wrapped(text, position != Position::Line))
+            }
+            Expression::Let {
+                fragments,
+                body,
+                span,
+            } => self.where_form(fragments, body, span.as_ref(), indent),
+            Expression::Record { fields, .. } if fields.is_empty() => Ok("{}".to_owned()),
+            Expression::Record { fields, .. } => {
+                Ok(format!("{{ {} }}", self.fields(fields, indent)?))
+            }
+            Expression::Field { record, label, .. } => Ok(format!(
+                "{}.{}",
+                self.expression(record, Position::Argument, indent)?,
+                label.name
+            )),
+            Expression::Update { record, fields, .. } => Ok(format!(
+                "{{ {} with {} }}",
+                self.expression(record, Position::Delimited, indent)?,
+                self.fields(fields, indent)?
+            )),
+            Expression::Annotate {
+                expression: inner,
+                annotation,
+                ..
+            } => Ok(format!(
+                "({} : {})",
+                self.expression(inner, Position::Delimited, indent)?,
+                self.type_syntax(annotation, Position::Line)?
+            )),
+            Expression::Import { path, .. } => Ok(wrapped(
+                format!("import {}", text_literal(path)),
+                position == Position::Argument,
+            )),
+            Expression::Constructor(info, _) => Ok(match info.id {
+                ConstructorId::Kernel(KernelConstructor::Nil) => "Nil".to_owned(),
+                ConstructorId::Kernel(KernelConstructor::Cons) => "_::_".to_owned(),
+                _ => info.name.to_string(),
+            }),
+            Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
+        }
+    }
+
+    /// Record fields, with `label` for `label = label`.
+    fn fields(&self, fields: &[(Identifier, Expression)], indent: usize) -> Outcome<String> {
+        Ok(fields
+            .iter()
+            .map(|(label, value)| match value {
+                Expression::Name(name) if self.spelling(name) == label.name => {
+                    Ok(label.name.to_string())
+                }
+                _ => Ok(format!(
+                    "{} = {}",
+                    label.name,
+                    self.expression(value, Position::Delimited, indent)?
+                )),
+            })
+            .collect::<Outcome<Vec<_>>>()?
+            .join(", "))
+    }
+
+    /// The operator an application's head names, when the application can be written in
+    /// mixfix form.
+    fn operator_head(
+        &self,
+        function: &Expression,
+        operands: usize,
+    ) -> Option<(Symbol, &Fixity, Vec<MixfixElement>)> {
+        let spelling = match function {
+            Expression::Name(name) => self.spelling(name),
+            Expression::Constructor(info, _)
+                if info.id == ConstructorId::Kernel(KernelConstructor::Cons) =>
+            {
+                Symbol::from("_::_")
+            }
+            _ => return None,
+        };
+        let (fixity, elements) = self.fixity(&spelling, operands)?;
+        Some((spelling.clone(), fixity, elements))
+    }
+
+    fn application(
+        &self,
+        function: &Expression,
+        arguments: &[Expression],
+        position: Position,
+        indent: usize,
+    ) -> Outcome<String> {
+        match self.operator_head(function, arguments.len()) {
+            Some((spelling, fixity, elements)) => {
+                let strength = Strength::of(fixity);
+                let neighbors = match position {
+                    Position::Operand(neighbors) => neighbors,
+                    _ => Neighbors::default(),
+                };
+                let needs = match position {
+                    Position::Line | Position::Delimited | Position::Clause => &*spelling == "_,_",
+                    Position::Argument => true,
+                    Position::Operand(neighbors) => {
+                        (&*spelling == "_,_" && !neighbors.in_tuple)
+                            || !fits(&elements, strength, neighbors)
+                    }
+                };
+                let inside = if needs {
+                    Neighbors::default()
+                } else {
+                    neighbors
+                };
+                let operands = arguments
+                    .iter()
+                    .zip(hole_positions(&elements, strength, &spelling, inside))
+                    .map(|(argument, position)| self.expression(argument, position, indent))
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(wrapped(mixfix(&elements, operands), needs))
+            }
+            None => self.plain_application(function, arguments, position, indent),
+        }
+    }
+
+    /// A function followed by its arguments.  On a line of its own, a last argument with `|`
+    /// clauses needs no parentheses.
+    fn plain_application(
+        &self,
+        function: &Expression,
+        arguments: &[Expression],
+        position: Position,
+        indent: usize,
+    ) -> Outcome<String> {
+        let last = arguments.len().saturating_sub(1);
+        let words = std::iter::once(self.expression(function, Position::Argument, indent))
+            .chain(arguments.iter().enumerate().map(|(index, argument)| {
+                let bare = position == Position::Line && index == last && has_clauses(argument);
+                self.expression(
+                    argument,
+                    if bare {
+                        Position::Line
+                    } else {
+                        Position::Argument
+                    },
+                    indent,
+                )
+            }))
+            .collect::<Outcome<Vec<_>>>()?;
+        Ok(wrapped(spaced(words), position == Position::Argument))
+    }
+
+    /// The parameters of one clause of a lambda.  A clause of one parameter that is a
+    /// constructor applied to patterns is written without parentheses, as in
+    /// `| Circle radius =>`, since the patterns of a clause are grouped by constructor arity.
+    fn parameters(&self, clause: &Clause, span: Option<&Span>) -> Outcome<String> {
+        let patterns = match &clause.patterns[..] {
+            [] => return Err(unconvertible("a function of no parameters", span)),
+            [Pattern::Group(items, _)] => match items.split_first() {
+                Some((Pattern::Name(head), arguments))
+                    if matches!(
+                        target(self.bindings, head),
+                        Some(Target::Constructor(info)) if info.arity == arguments.len()
+                    ) && !arguments.is_empty() =>
+                {
+                    items.to_vec()
+                }
+                _ => clause.patterns.to_vec(),
+            },
+            patterns => patterns.to_vec(),
+        };
+        Ok(spaced(
+            patterns
+                .iter()
+                .map(|pattern| self.pattern(pattern, Position::Argument))
+                .collect::<Outcome<Vec<_>>>()?,
+        ))
+    }
+
+    /// The `|` clauses of a lambda, one string each.
+    fn clauses(
+        &self,
+        clauses: &[Clause],
+        span: Option<&Span>,
+        indent: usize,
+    ) -> Outcome<Vec<String>> {
+        clauses
+            .iter()
+            .map(|clause| {
+                Ok(format!(
+                    "| {}{} => {}",
+                    self.parameters(clause, span)?,
+                    self.guard(clause, indent)?,
+                    self.expression(&clause.body, Position::Clause, indent)?
+                ))
+            })
+            .collect()
+    }
+
+    /// A block inside an expression, as one `where` for each binding.  Each binding sees the
+    /// ones before it, so the first binding is the outermost `where`.  A binding that refers to
+    /// a later one cannot be written this way.
+    fn where_form(
+        &self,
+        fragments: &[Fragment],
+        body: &Expression,
+        span: Option<&Span>,
+        indent: usize,
+    ) -> Outcome<String> {
+        let definitions = fragments
+            .iter()
+            .map(|fragment| match fragment {
+                Fragment::Define { name, value, .. } => Ok((name, value)),
+                _ => Err(unconvertible(
+                    "a binding other than a definition inside an expression",
+                    span,
+                )),
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        let forward = definitions.iter().enumerate().any(|(index, (_, value))| {
+            definitions[index + 1..]
+                .iter()
+                .any(|(later, _)| mentions(value, &later.name))
+        });
+        if forward {
+            return Err(unconvertible(
+                "a block inside an expression whose bindings refer to later ones",
+                span,
+            ));
+        }
+        let body_position = Position::Operand(Neighbors {
+            after: Some(WHERE),
+            ..Neighbors::default()
+        });
+        definitions.iter().rev().try_fold(
+            self.expression(body, body_position, indent)?,
+            |inner, (name, value)| {
+                Ok(format!(
+                    "({inner} where {})",
+                    self.inline_definition(name, value, indent)?
+                ))
+            },
+        )
+    }
+
+    /// A definition on one line, as a `where` holds it.
+    fn inline_definition(
+        &self,
+        name: &Identifier,
+        value: &Expression,
+        indent: usize,
+    ) -> Outcome<String> {
+        match without_empty_blocks(value) {
+            Expression::Lambda { clauses, .. }
+                if clauses.len() == 1 && clauses[0].guard.is_none() =>
+            {
+                let clause = &clauses[0];
+                let left = spaced(
+                    std::iter::once(Ok(name.name.to_string()))
+                        .chain(
+                            clause
+                                .patterns
+                                .iter()
+                                .map(|pattern| self.pattern(pattern, Position::Argument)),
+                        )
+                        .collect::<Outcome<Vec<_>>>()?,
+                );
+                Ok(format!(
+                    "{left} = {}",
+                    self.expression(&clause.body, Position::Delimited, indent)?
+                ))
+            }
+            other => Ok(format!(
+                "{} = {}",
+                name.name,
+                self.expression(other, Position::Delimited, indent)?
+            )),
+        }
+    }
+
+    fn pattern(&self, pattern: &Pattern, position: Position) -> Outcome<String> {
+        if let Some(elements) = list_patterns(pattern) {
+            let elements = elements
+                .into_iter()
+                .map(|element| self.pattern(element, Position::Delimited))
+                .collect::<Outcome<Vec<_>>>()?;
+            return Ok(format!("[{}]", elements.join(", ")));
+        }
+        match pattern {
+            Pattern::Name(name) => Ok(self.name(name)),
+            Pattern::Wildcard(_) => Ok("_".to_owned()),
+            Pattern::Literal(literal, _) => Ok(literal.to_string()),
+            Pattern::Group(items, span) => match items.split_first() {
+                Some((Pattern::Name(head), [])) => Ok(self.name(head)),
+                Some((Pattern::Name(head), arguments)) => {
+                    self.constructor_pattern(&self.spelling(head), arguments, position)
+                }
+                Some((single, [])) => self.pattern(single, position),
+                _ => Err(unconvertible("this pattern group", span.as_ref())),
+            },
+            Pattern::Constructor(info, arguments, _) => {
+                let head = match info.id {
+                    ConstructorId::Kernel(KernelConstructor::Cons) => Symbol::from("_::_"),
+                    ConstructorId::Kernel(KernelConstructor::Nil) => Symbol::from("Nil"),
+                    _ => info.name.clone(),
+                };
+                self.constructor_pattern(&head, arguments, position)
+            }
+            Pattern::Annotated(inner, annotation) => Ok(format!(
+                "({} : {})",
+                self.pattern(inner, Position::Delimited)?,
+                self.type_syntax(annotation, Position::Line)?
+            )),
+            Pattern::As(name, _) => Err(unconvertible("an as-pattern", name.span.as_ref())),
+            Pattern::Or(_, span) => Err(unconvertible("an or-pattern", span.as_ref())),
+        }
+    }
+
+    /// A constructor applied to patterns, in mixfix form for an operator such as `_::_`.
+    fn constructor_pattern(
+        &self,
+        head: &str,
+        arguments: &[Pattern],
+        position: Position,
+    ) -> Outcome<String> {
+        if arguments.is_empty() {
+            return Ok(head.to_owned());
+        }
+        match self.fixity(head, arguments.len()) {
+            Some((fixity, elements)) => {
+                let strength = Strength::of(fixity);
+                let neighbors = match position {
+                    Position::Operand(neighbors) => neighbors,
+                    _ => Neighbors::default(),
+                };
+                let needs = match position {
+                    Position::Line | Position::Delimited | Position::Clause => head == "_,_",
+                    Position::Argument => true,
+                    Position::Operand(neighbors) => {
+                        (head == "_,_" && !neighbors.in_tuple)
+                            || !fits(&elements, strength, neighbors)
+                    }
+                };
+                let inside = if needs {
+                    Neighbors::default()
+                } else {
+                    neighbors
+                };
+                let operands = arguments
+                    .iter()
+                    .zip(hole_positions(&elements, strength, head, inside))
+                    .map(|(argument, position)| self.pattern(argument, position))
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(wrapped(mixfix(&elements, operands), needs))
+            }
+            None => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.pattern(argument, Position::Argument))
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(wrapped(
+                    spaced(std::iter::once(head.to_owned()).chain(arguments)),
+                    position != Position::Line && position != Position::Delimited,
+                ))
+            }
+        }
+    }
+
+    fn type_syntax(&self, syntax: &TypeSyntax, position: Position) -> Outcome<String> {
+        match syntax {
+            TypeSyntax::Name(name) => Ok(name.name.to_string()),
+            TypeSyntax::Apply(head, arguments, _) => match &arguments[..] {
+                [parameter, result] if is_arrow(head) => Ok(wrapped(
+                    format!(
+                        "{} -> {}",
+                        self.type_syntax(parameter, Position::Operand(Neighbors::default()))?,
+                        self.type_syntax(result, Position::Line)?
+                    ),
+                    position != Position::Line,
+                )),
+                _ => {
+                    let words = std::iter::once(self.type_syntax(head, Position::Argument))
+                        .chain(
+                            arguments
+                                .iter()
+                                .map(|argument| self.type_syntax(argument, Position::Argument)),
+                        )
+                        .collect::<Outcome<Vec<_>>>()?;
+                    Ok(wrapped(spaced(words), position == Position::Argument))
+                }
+            },
+            TypeSyntax::Record {
+                fields, rest: None, ..
+            } if fields.is_empty() => Ok("{}".to_owned()),
+            TypeSyntax::Record {
+                fields, rest: None, ..
+            } => {
+                let fields = fields
+                    .iter()
+                    .map(|(label, field)| {
+                        Ok(format!(
+                            "{} : {}",
+                            label.name,
+                            self.type_syntax(field, Position::Line)?
+                        ))
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(format!("{{ {} }}", fields.join(", ")))
+            }
+            TypeSyntax::Record { span, .. } => {
+                Err(unconvertible("an open record type", span.as_ref()))
+            }
+        }
+    }
+}
+
+/// A step in the standard surface's spelling.  Opening the Lisp notation is left out, since
+/// the rest of the file is now written in this surface.
+fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<String>> {
+    let items = syntax.as_group().unwrap_or_default();
+    match (form, items) {
+        ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
+        ("%open", [_, module]) => Ok(Some(format!("open {}", raw(module)))),
+        ("%fixity", [_, associativity, level, names @ ..]) => {
+            let declaration = match associativity.as_name().map(|name| &**name) {
+                Some("left") => "infix left",
+                Some("right") => "infix right",
+                Some("none") => "infix",
+                Some("prefix") => "prefix",
+                Some("postfix") => "postfix",
+                _ => return Err(unconvertible("this fixity", span)),
+            };
+            Ok(Some(spaced(
+                std::iter::once(format!("{declaration} {level}")).chain(names.iter().map(raw)),
+            )))
+        }
+        ("%alias", [_, new, existing])
+            if new.as_name().is_some() && existing.as_name().is_some() =>
+        {
+            Ok(Some(format!("alias {} {}", raw(new), raw(existing))))
+        }
+        ("%alias", [_, new, existing]) => {
+            let header = match new.as_group() {
+                Some(items) => spaced(items.iter().map(raw)),
+                None => raw(new),
+            };
+            Ok(Some(format!(
+                "type {header} = {}",
+                raw_type(existing, Position::Line)
+            )))
+        }
+        _ => Err(unconvertible(&format!("the `{form}` line"), span)),
+    }
+}
+
+/// A raw tree as the standard surface writes a module expression or a spelling.
+fn raw(syntax: &Syntax) -> String {
+    match &syntax.kind {
+        SyntaxKind::Name(name) if &**name == "%import" => "import".to_owned(),
+        SyntaxKind::Name(name) => name.to_string(),
+        SyntaxKind::Group(items) => format!("({})", spaced(items.iter().map(raw))),
+        _ => syntax.to_string(),
+    }
+}
+
+/// A raw tree read as a type, as the right side of a type alias holds it.
+fn raw_type(syntax: &Syntax, position: Position) -> String {
+    match syntax.as_group() {
+        Some([head, parameter, result])
+            if head.is_name("_->_") || head.is_name("->") || head.is_name("%arrow") =>
+        {
+            wrapped(
+                format!(
+                    "{} -> {}",
+                    raw_type(parameter, Position::Operand(Neighbors::default())),
+                    raw_type(result, Position::Line)
+                ),
+                position != Position::Line,
+            )
+        }
+        Some([single]) => raw_type(single, position),
+        Some(items) if !items.is_empty() => wrapped(
+            spaced(items.iter().enumerate().map(|(index, item)| {
+                raw_type(
+                    item,
+                    if index == 0 {
+                        Position::Line
+                    } else {
+                        Position::Argument
+                    },
+                )
+            })),
+            position == Position::Argument,
+        ),
+        _ => raw(syntax),
+    }
+}
