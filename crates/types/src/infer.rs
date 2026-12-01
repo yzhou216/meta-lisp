@@ -74,6 +74,9 @@ fn error(code: &'static str, message: impl Into<String>, span: Option<&Span>) ->
     Box::new(Diagnostic::error(code, message).at_optional(span.cloned()))
 }
 
+/// A pattern's type, the variables it binds with their types, and the state after it.
+type TypedPattern = Result<(Type, Vec<(VariableId, Type)>, State), Box<Diagnostic>>;
+
 pub(crate) struct Checker<'module> {
     pub(crate) bindings: &'module BindingTable,
 }
@@ -408,7 +411,7 @@ impl Checker<'_> {
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Result<(Type, Vec<(VariableId, Type)>, State), Box<Diagnostic>> {
+    ) -> TypedPattern {
         match pattern {
             Pattern::Variable { id, .. } => {
                 let (type_, state) = state.fresh(level);
