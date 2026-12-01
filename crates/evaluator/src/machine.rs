@@ -1,0 +1,830 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A CEK-style abstract machine.  Its continuation is a persistent linked list of frames on the
+//! heap, so recursion that is not a tail call grows the heap rather than the Rust stack, and a
+//! call in tail position pushes no frame at all.
+
+use std::{
+    ops::ControlFlow,
+    sync::{Arc, OnceLock},
+};
+
+use imbl::{HashMap, OrdMap};
+use meta_lisp_diagnostics::Span;
+use meta_lisp_kernel::{KernelConstructor, KernelType, Literal, ModuleId, Primitive};
+use meta_lisp_resolver::{Group, Lambda, Pattern, Term};
+use meta_lisp_tree::{Symbol, Syntax, SyntaxKind};
+
+use crate::{
+    primitives::{self, Failure},
+    value::{Environment, Function, GroupInstance, Value, compare},
+};
+
+/// Why evaluation stopped without a value.  Nothing in a program can catch it.
+#[derive(Clone, Debug)]
+pub struct Abort {
+    pub message: String,
+    pub span: Option<Span>,
+}
+
+/// What every evaluation can reach besides its environment: the records of compiled modules and
+/// the top-level values of every module, which templates from one module may refer to.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    pub modules: HashMap<ModuleId, Value>,
+    pub globals: Environment,
+}
+
+#[derive(Clone)]
+enum Frame {
+    /// The function is evaluated; its arguments come next
+    Function {
+        arguments: Arc<[Term]>,
+        environment: Environment,
+        span: Option<Span>,
+    },
+    /// Some arguments are evaluated
+    Arguments {
+        function: Value,
+        values: Vec<Value>,
+        arguments: Arc<[Term]>,
+        environment: Environment,
+        span: Option<Span>,
+    },
+    /// A call used only some of its arguments; the result takes the rest
+    Rest {
+        arguments: Vec<Value>,
+        span: Option<Span>,
+    },
+    /// A clause's guard is being evaluated
+    Guard {
+        lambda: Arc<Lambda>,
+        base: Environment,
+        bound: Environment,
+        arguments: Arc<[Value]>,
+        clause: usize,
+        span: Option<Span>,
+    },
+    /// A value of a recursive group is being evaluated
+    Value {
+        groups: Arc<[Group]>,
+        group: usize,
+        value: usize,
+        instance: Arc<GroupInstance>,
+        environment: Environment,
+        body: Arc<Term>,
+    },
+    Record {
+        fields: Arc<[(Symbol, Term)]>,
+        values: OrdMap<Symbol, Value>,
+        environment: Environment,
+    },
+    Field {
+        label: Symbol,
+        span: Option<Span>,
+    },
+    UpdateRecord {
+        fields: Arc<[(Symbol, Term)]>,
+        environment: Environment,
+        span: Option<Span>,
+    },
+    UpdateField {
+        record: OrdMap<Symbol, Value>,
+        fields: Arc<[(Symbol, Term)]>,
+        done: usize,
+        environment: Environment,
+        span: Option<Span>,
+    },
+}
+
+/// The continuation: frames to return through, as a persistent list.
+#[derive(Clone)]
+struct Continuation(Option<Arc<(Frame, Continuation)>>);
+
+impl Continuation {
+    fn empty() -> Self {
+        Self(None)
+    }
+
+    fn push(&self, frame: Frame) -> Self {
+        Self(Some(Arc::new((frame, self.clone()))))
+    }
+
+    fn pop(&self) -> Option<(Frame, Continuation)> {
+        self.0.as_ref().map(|link| (link.0.clone(), link.1.clone()))
+    }
+}
+
+enum Control {
+    Evaluate(Term, Environment),
+    Return(Value),
+    Apply {
+        function: Value,
+        arguments: Vec<Value>,
+        span: Option<Span>,
+    },
+    Match {
+        lambda: Arc<Lambda>,
+        base: Environment,
+        arguments: Arc<[Value]>,
+        clause: usize,
+        span: Option<Span>,
+    },
+}
+
+struct Machine {
+    control: Control,
+    continuation: Continuation,
+}
+
+fn abort(message: impl Into<String>, span: Option<&Span>) -> Abort {
+    Abort {
+        message: message.into(),
+        span: span.cloned(),
+    }
+}
+
+fn internal(message: impl Into<String>, span: Option<&Span>) -> Abort {
+    abort(format!("internal error: {}", message.into()), span)
+}
+
+/// Evaluates a term to a value.
+pub fn run(term: &Term, environment: Environment, context: &Context) -> Result<Value, Abort> {
+    let start = Machine {
+        control: Control::Evaluate(term.clone(), environment),
+        continuation: Continuation::empty(),
+    };
+    let finished =
+        std::iter::repeat(()).try_fold(start, |machine, ()| match step(machine, context) {
+            Ok(Step::Continue(next)) => ControlFlow::Continue(next),
+            Ok(Step::Done(value)) => ControlFlow::Break(Ok(value)),
+            Err(error) => ControlFlow::Break(Err(error)),
+        });
+    finished
+        .break_value()
+        .expect("an endless fold only stops by breaking")
+}
+
+/// Evaluates the groups of a block in order, and returns the environment they build.
+pub fn run_groups(
+    groups: &[Group],
+    environment: Environment,
+    context: &Context,
+) -> Result<Environment, Abort> {
+    groups.iter().try_fold(environment, |environment, group| {
+        let instance = instance(group, environment);
+        group.values.iter().enumerate().try_fold(
+            instance.environment(),
+            |environment, (index, definition)| {
+                let value = run(&definition.value, environment.clone(), context)?;
+                let _ = instance.values[index].1.set(value.clone());
+                Ok(environment.update(definition.id, value))
+            },
+        )
+    })
+}
+
+fn instance(group: &Group, environment: Environment) -> Arc<GroupInstance> {
+    Arc::new(GroupInstance {
+        environment,
+        functions: group
+            .functions
+            .iter()
+            .map(|definition| match &definition.value {
+                Term::Lambda(lambda) => (definition.id, lambda.clone()),
+                _ => unreachable!("the resolver puts only lambdas among a group's functions"),
+            })
+            .collect(),
+        values: group
+            .values
+            .iter()
+            .map(|definition| (definition.id, OnceLock::new()))
+            .collect(),
+    })
+}
+
+enum Step {
+    Continue(Machine),
+    Done(Value),
+}
+
+fn evaluate(term: Term, environment: Environment, continuation: Continuation) -> Step {
+    Step::Continue(Machine {
+        control: Control::Evaluate(term, environment),
+        continuation,
+    })
+}
+
+fn give(value: Value, continuation: Continuation) -> Step {
+    Step::Continue(Machine {
+        control: Control::Return(value),
+        continuation,
+    })
+}
+
+fn step(machine: Machine, context: &Context) -> Result<Step, Abort> {
+    let continuation = machine.continuation;
+    match machine.control {
+        Control::Evaluate(term, environment) => {
+            evaluate_term(term, environment, continuation, context)
+        }
+        Control::Return(value) => match continuation.pop() {
+            None => Ok(Step::Done(value)),
+            Some((frame, rest)) => resume(frame, value, rest),
+        },
+        Control::Apply {
+            function,
+            arguments,
+            span,
+        } => apply(function, arguments, span, continuation),
+        Control::Match {
+            lambda,
+            base,
+            arguments,
+            clause,
+            span,
+        } => select_clause(lambda, base, arguments, clause, span, continuation),
+    }
+}
+
+fn evaluate_term(
+    term: Term,
+    environment: Environment,
+    continuation: Continuation,
+    context: &Context,
+) -> Result<Step, Abort> {
+    match term {
+        Term::Variable { id, name, span } => environment
+            .get(&id)
+            .or_else(|| context.globals.get(&id))
+            .cloned()
+            .map(|value| give(value, continuation.clone()))
+            .ok_or_else(|| {
+                abort(
+                    format!("`{name}` is used before its value is computed"),
+                    span.as_ref(),
+                )
+            }),
+        Term::Constructor(info, _) => {
+            let value = if info.arity == 0 {
+                Value::constructed(info, Vec::new())
+            } else {
+                Value::Function(Arc::new(Function::Constructor(info)))
+            };
+            Ok(give(value, continuation))
+        }
+        Term::Primitive(primitive, _) => Ok(give(
+            Value::Function(Arc::new(Function::Primitive(primitive))),
+            continuation,
+        )),
+        Term::PrimitiveRecord(record) => Ok(give(primitive_record(record), continuation)),
+        Term::Module(id) => context
+            .modules
+            .get(&id)
+            .cloned()
+            .map(|value| give(value, continuation.clone()))
+            .ok_or_else(|| internal(format!("the module `{id}` has no value"), None)),
+        Term::Literal(literal, _) => Ok(give(
+            match literal {
+                Literal::Integer(value) => Value::Integer(value),
+                Literal::Float(value) => Value::Float(value),
+                Literal::Text(value) => Value::Text(value),
+            },
+            continuation,
+        )),
+        Term::Apply {
+            function,
+            arguments,
+            span,
+        } => Ok(evaluate(
+            (*function).clone(),
+            environment.clone(),
+            continuation.push(Frame::Function {
+                arguments,
+                environment,
+                span,
+            }),
+        )),
+        Term::Lambda(lambda) => Ok(give(
+            Value::Function(Arc::new(Function::Closure {
+                lambda,
+                environment,
+            })),
+            continuation,
+        )),
+        Term::Let { groups, body } => Ok(start_group(groups, 0, environment, body, continuation)),
+        Term::Record { fields, .. } => Ok(record_field(
+            fields,
+            OrdMap::new(),
+            environment,
+            continuation,
+        )),
+        Term::Field {
+            record,
+            label,
+            span,
+        } => Ok(evaluate(
+            (*record).clone(),
+            environment,
+            continuation.push(Frame::Field { label, span }),
+        )),
+        Term::Update {
+            record,
+            fields,
+            span,
+        } => Ok(evaluate(
+            (*record).clone(),
+            environment.clone(),
+            continuation.push(Frame::UpdateRecord {
+                fields,
+                environment,
+                span,
+            }),
+        )),
+        Term::Annotate { term, .. } => Ok(evaluate((*term).clone(), environment, continuation)),
+        Term::Quote(syntax) => Ok(give(tree_value(&syntax), continuation)),
+    }
+}
+
+/// Starts the group at `index`, or the body once every group is done.
+fn start_group(
+    groups: Arc<[Group]>,
+    index: usize,
+    environment: Environment,
+    body: Arc<Term>,
+    continuation: Continuation,
+) -> Step {
+    match groups.get(index) {
+        None => evaluate((*body).clone(), environment, continuation),
+        Some(group) => {
+            let instance = instance(group, environment);
+            let environment = instance.environment();
+            next_value(groups, index, 0, instance, environment, body, continuation)
+        }
+    }
+}
+
+fn next_value(
+    groups: Arc<[Group]>,
+    group: usize,
+    value: usize,
+    instance: Arc<GroupInstance>,
+    environment: Environment,
+    body: Arc<Term>,
+    continuation: Continuation,
+) -> Step {
+    match groups[group].values.get(value) {
+        None => start_group(groups, group + 1, environment, body, continuation),
+        Some(definition) => evaluate(
+            definition.value.clone(),
+            environment.clone(),
+            continuation.push(Frame::Value {
+                groups: groups.clone(),
+                group,
+                value,
+                instance,
+                environment,
+                body,
+            }),
+        ),
+    }
+}
+
+fn record_field(
+    fields: Arc<[(Symbol, Term)]>,
+    values: OrdMap<Symbol, Value>,
+    environment: Environment,
+    continuation: Continuation,
+) -> Step {
+    match fields.get(values.len()) {
+        None => give(Value::Record(Arc::new(values)), continuation),
+        Some((_, term)) => evaluate(
+            term.clone(),
+            environment.clone(),
+            continuation.push(Frame::Record {
+                fields: fields.clone(),
+                values,
+                environment,
+            }),
+        ),
+    }
+}
+
+fn update_field(
+    record: OrdMap<Symbol, Value>,
+    fields: Arc<[(Symbol, Term)]>,
+    done: usize,
+    environment: Environment,
+    span: Option<Span>,
+    continuation: Continuation,
+) -> Step {
+    match fields.get(done) {
+        None => give(Value::Record(Arc::new(record)), continuation),
+        Some((_, term)) => evaluate(
+            term.clone(),
+            environment.clone(),
+            continuation.push(Frame::UpdateField {
+                record,
+                fields: fields.clone(),
+                done,
+                environment,
+                span,
+            }),
+        ),
+    }
+}
+
+fn resume(frame: Frame, value: Value, continuation: Continuation) -> Result<Step, Abort> {
+    match frame {
+        Frame::Function {
+            arguments,
+            environment,
+            span,
+        } => Ok(evaluate(
+            arguments[0].clone(),
+            environment.clone(),
+            continuation.push(Frame::Arguments {
+                function: value,
+                values: Vec::new(),
+                arguments,
+                environment,
+                span,
+            }),
+        )),
+        Frame::Arguments {
+            function,
+            values,
+            arguments,
+            environment,
+            span,
+        } => {
+            let values: Vec<Value> = values.into_iter().chain([value]).collect();
+            match arguments.get(values.len()) {
+                None => Ok(Step::Continue(Machine {
+                    control: Control::Apply {
+                        function,
+                        arguments: values,
+                        span,
+                    },
+                    continuation,
+                })),
+                Some(next) => Ok(evaluate(
+                    next.clone(),
+                    environment.clone(),
+                    continuation.push(Frame::Arguments {
+                        function,
+                        values,
+                        arguments,
+                        environment,
+                        span,
+                    }),
+                )),
+            }
+        }
+        Frame::Rest { arguments, span } => Ok(Step::Continue(Machine {
+            control: Control::Apply {
+                function: value,
+                arguments,
+                span,
+            },
+            continuation,
+        })),
+        Frame::Guard {
+            lambda,
+            base,
+            bound,
+            arguments,
+            clause,
+            span,
+        } => {
+            let guard = lambda.clauses[clause]
+                .guard
+                .as_ref()
+                .expect("a guard frame belongs to a clause with a guard");
+            match bind(&guard.pattern, &value, bound) {
+                Some(environment) => Ok(evaluate(
+                    (*lambda.clauses[clause].body).clone(),
+                    environment,
+                    continuation,
+                )),
+                None => Ok(Step::Continue(Machine {
+                    control: Control::Match {
+                        lambda,
+                        base,
+                        arguments,
+                        clause: clause + 1,
+                        span,
+                    },
+                    continuation,
+                })),
+            }
+        }
+        Frame::Value {
+            groups,
+            group,
+            value: index,
+            instance,
+            environment,
+            body,
+        } => {
+            let _ = instance.values[index].1.set(value.clone());
+            let id = groups[group].values[index].id;
+            let environment = environment.update(id, value);
+            Ok(next_value(
+                groups,
+                group,
+                index + 1,
+                instance,
+                environment,
+                body,
+                continuation,
+            ))
+        }
+        Frame::Record {
+            fields,
+            values,
+            environment,
+        } => {
+            let label = fields[values.len()].0.clone();
+            Ok(record_field(
+                fields,
+                values.update(label, value),
+                environment,
+                continuation,
+            ))
+        }
+        Frame::Field { label, span } => match &value {
+            Value::Record(record) => record
+                .get(&label)
+                .cloned()
+                .map(|field| give(field, continuation.clone()))
+                .ok_or_else(|| {
+                    internal(format!("the record has no field `{label}`"), span.as_ref())
+                }),
+            _ => Err(internal(
+                format!("`.{label}` of a value that is not a record"),
+                span.as_ref(),
+            )),
+        },
+        Frame::UpdateRecord {
+            fields,
+            environment,
+            span,
+        } => match value {
+            Value::Record(record) => Ok(update_field(
+                (*record).clone(),
+                fields,
+                0,
+                environment,
+                span,
+                continuation,
+            )),
+            _ => Err(internal(
+                "an update of a value that is not a record",
+                span.as_ref(),
+            )),
+        },
+        Frame::UpdateField {
+            record,
+            fields,
+            done,
+            environment,
+            span,
+        } => {
+            let label = fields[done].0.clone();
+            if !record.contains_key(&label) {
+                return Err(internal(
+                    format!("the record has no field `{label}` to update"),
+                    span.as_ref(),
+                ));
+            }
+            Ok(update_field(
+                record.update(label, value),
+                fields,
+                done + 1,
+                environment,
+                span,
+                continuation,
+            ))
+        }
+    }
+}
+
+fn apply(
+    function: Value,
+    arguments: Vec<Value>,
+    span: Option<Span>,
+    continuation: Continuation,
+) -> Result<Step, Abort> {
+    let Value::Function(function) = function else {
+        return Err(internal(
+            "applied a value that is not a function",
+            span.as_ref(),
+        ));
+    };
+    let arity = function.arity();
+    if arguments.len() < arity {
+        return Ok(give(
+            Value::Function(Arc::new(Function::Partial {
+                function,
+                arguments: arguments.into(),
+            })),
+            continuation,
+        ));
+    }
+    let (now, later) = arguments.split_at(arity);
+    let continuation = if later.is_empty() {
+        continuation
+    } else {
+        continuation.push(Frame::Rest {
+            arguments: later.to_vec(),
+            span: span.clone(),
+        })
+    };
+    saturated(&function, now.to_vec(), span, continuation)
+}
+
+/// Applies a function to exactly as many arguments as it takes.
+fn saturated(
+    function: &Arc<Function>,
+    arguments: Vec<Value>,
+    span: Option<Span>,
+    continuation: Continuation,
+) -> Result<Step, Abort> {
+    match &**function {
+        Function::Closure {
+            lambda,
+            environment,
+        } => Ok(Step::Continue(Machine {
+            control: Control::Match {
+                lambda: lambda.clone(),
+                base: environment.clone(),
+                arguments: arguments.into(),
+                clause: 0,
+                span,
+            },
+            continuation,
+        })),
+        Function::Member { group, index } => Ok(Step::Continue(Machine {
+            control: Control::Match {
+                lambda: group.functions[*index].1.clone(),
+                base: group.environment(),
+                arguments: arguments.into(),
+                clause: 0,
+                span,
+            },
+            continuation,
+        })),
+        Function::Primitive(primitive) => primitives::apply(*primitive, &arguments)
+            .map(|value| give(value, continuation))
+            .map_err(|failure| match failure {
+                Failure::Abort(message) => abort(message, span.as_ref()),
+                Failure::Type(message) => internal(message, span.as_ref()),
+            }),
+        Function::Constructor(info) => Ok(give(
+            Value::constructed(info.clone(), arguments),
+            continuation,
+        )),
+        Function::Partial {
+            function: inner,
+            arguments: earlier,
+        } => saturated(
+            inner,
+            earlier.iter().cloned().chain(arguments).collect(),
+            span,
+            continuation,
+        ),
+    }
+}
+
+fn select_clause(
+    lambda: Arc<Lambda>,
+    base: Environment,
+    arguments: Arc<[Value]>,
+    clause: usize,
+    span: Option<Span>,
+    continuation: Continuation,
+) -> Result<Step, Abort> {
+    let Some(candidate) = lambda.clauses.get(clause) else {
+        return Err(abort(
+            "no clause of this function matches its arguments",
+            lambda.span.as_ref().or(span.as_ref()),
+        ));
+    };
+    let bound = candidate
+        .patterns
+        .iter()
+        .zip(arguments.iter())
+        .try_fold(base.clone(), |environment, (pattern, argument)| {
+            bind(pattern, argument, environment)
+        });
+    match (bound, &candidate.guard) {
+        (None, _) => Ok(Step::Continue(Machine {
+            control: Control::Match {
+                lambda,
+                base,
+                arguments,
+                clause: clause + 1,
+                span,
+            },
+            continuation,
+        })),
+        (Some(environment), None) => Ok(evaluate(
+            (*candidate.body).clone(),
+            environment,
+            continuation,
+        )),
+        (Some(environment), Some(guard)) => Ok(evaluate(
+            guard.expression.clone(),
+            environment.clone(),
+            continuation.push(Frame::Guard {
+                lambda: lambda.clone(),
+                base,
+                bound: environment,
+                arguments,
+                clause,
+                span,
+            }),
+        )),
+    }
+}
+
+/// The environment with a pattern's variables bound, when the value matches the pattern.
+fn bind(pattern: &Pattern, value: &Value, environment: Environment) -> Option<Environment> {
+    match pattern {
+        Pattern::Variable { id, .. } => Some(environment.update(*id, value.clone())),
+        Pattern::Wildcard(_) => Some(environment),
+        Pattern::Literal(literal, _) => {
+            let expected = match literal {
+                Literal::Integer(integer) => Value::Integer(integer.clone()),
+                Literal::Float(float) => Value::Float(*float),
+                Literal::Text(text) => Value::Text(text.clone()),
+            };
+            (compare(&expected, value) == Ok(std::cmp::Ordering::Equal)).then_some(environment)
+        }
+        Pattern::Constructor {
+            info, arguments, ..
+        } => match value {
+            Value::Constructed(constructed) if constructed.info.id == info.id => arguments
+                .iter()
+                .zip(constructed.fields.iter())
+                .try_fold(environment, |environment, (pattern, field)| {
+                    bind(pattern, field, environment)
+                }),
+            _ => None,
+        },
+        Pattern::As { id, pattern, .. } => bind(pattern, value, environment)
+            .map(|environment| environment.update(*id, value.clone())),
+        Pattern::Or { alternatives, .. } => alternatives
+            .iter()
+            .find_map(|alternative| bind(alternative, value, environment.clone())),
+        Pattern::Annotated { pattern, .. } => bind(pattern, value, environment),
+    }
+}
+
+/// `%integer`, `%float` or `%string` as the record of their primitives.
+fn primitive_record(record: KernelType) -> Value {
+    let fields: OrdMap<Symbol, Value> = Primitive::of_record(record)
+        .map(|(primitive, field)| {
+            (
+                Symbol::from(field),
+                Value::Function(Arc::new(Function::Primitive(primitive))),
+            )
+        })
+        .collect();
+    Value::Record(Arc::new(fields))
+}
+
+/// A syntax tree as a value of the kernel's `%tree` type.
+fn tree_value(syntax: &Syntax) -> Value {
+    match &syntax.kind {
+        SyntaxKind::Name(name) => Value::kernel(
+            KernelConstructor::Name,
+            vec![Value::Text(Arc::from(&**name))],
+        ),
+        SyntaxKind::Integer(value) => Value::kernel(
+            KernelConstructor::IntegerLiteral,
+            vec![Value::Integer(value.clone())],
+        ),
+        SyntaxKind::Float(value) => {
+            Value::kernel(KernelConstructor::FloatLiteral, vec![Value::Float(*value)])
+        }
+        SyntaxKind::Text(value) => Value::kernel(
+            KernelConstructor::TextLiteral,
+            vec![Value::Text(value.clone())],
+        ),
+        SyntaxKind::Group(items) => {
+            let nil = Value::kernel(KernelConstructor::Nil, Vec::new());
+            let list = items.iter().rev().fold(nil, |rest, item| {
+                Value::kernel(KernelConstructor::Cons, vec![tree_value(item), rest])
+            });
+            Value::kernel(KernelConstructor::Group, vec![list])
+        }
+        SyntaxKind::Block(_) => Value::kernel(
+            KernelConstructor::Group,
+            vec![Value::kernel(KernelConstructor::Nil, Vec::new())],
+        ),
+    }
+}

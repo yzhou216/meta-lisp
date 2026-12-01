@@ -1,0 +1,360 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The driver: the manifest, module paths, the cache of compiled modules, and the pipeline
+//! from source text to a value.  It reads source text through `Sources`, so the command-line
+//! tool owns the file system and tests can compile programs held in memory.
+//!
+//! Modules compile in parallel.  Imports are discovered while a module is read, so a thread
+//! that needs a module another thread is compiling waits for it, and a wait that would close a
+//! cycle is reported as an import cycle instead of a deadlock.
+
+mod manifest;
+mod modules;
+
+use std::{
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
+};
+
+use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
+use meta_lisp_evaluator::{Abort, Context, Environment, Value, run, run_groups};
+use meta_lisp_expander::{
+    ExpandedModule, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
+};
+use meta_lisp_kernel::ModuleId;
+use meta_lisp_resolver::{ResolvedModule, resolve_module};
+use meta_lisp_tree::Symbol;
+use rayon::prelude::*;
+
+pub use manifest::{Manifest, PreludeChoice};
+
+use crate::modules::{Claim, Modules};
+
+/// Where source text comes from.
+pub trait Sources: Sync {
+    fn read(&self, path: &Path) -> Option<String>;
+}
+
+/// Library modules that ship inside the tool.
+const BUNDLED: &[(&str, &str)] = &[(
+    "standard/prelude",
+    include_str!("../../../library/standard/prelude.mlisp"),
+)];
+
+fn bundled(name: &str) -> Option<&'static str> {
+    BUNDLED
+        .iter()
+        .find(|(path, _)| *path == name)
+        .map(|(_, text)| *text)
+}
+
+/// A module after every stage.
+#[derive(Debug)]
+pub struct CompiledModule {
+    pub expanded: ExpandedModule,
+    pub resolved: ResolvedModule,
+    pub exports: Arc<ModuleExports>,
+    pub value: Value,
+}
+
+/// The result of compiling one module, shared by everything that imports it.
+pub type Compiled = Result<Arc<CompiledModule>, Box<Diagnostic>>;
+
+/// Where a module's text comes from.
+#[derive(Clone)]
+enum Origin {
+    Bundled(&'static str),
+    File(PathBuf),
+}
+
+/// One compilation: the project's settings and every module compiled so far.
+pub struct Session<'sources> {
+    root: PathBuf,
+    manifest: Manifest,
+    sources: &'sources dyn Sources,
+    modules: Mutex<Modules>,
+    finished: Condvar,
+    runtime: Mutex<Context>,
+}
+
+fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
+    Box::new(
+        Diagnostic::error("abort", format!("evaluation aborted: {}", abort.message))
+            .at_optional(abort.span),
+    )
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A path with `.` and `..` components folded away, without touching the file system.
+fn normalized(path: &Path) -> PathBuf {
+    path.components()
+        .fold(PathBuf::new(), |normal, component| match component {
+            Component::ParentDir => normal.parent().map(Path::to_path_buf).unwrap_or(normal),
+            Component::CurDir => normal,
+            other => normal.join(other),
+        })
+}
+
+fn module_id(path: &Path) -> ModuleId {
+    Symbol::from(path.to_string_lossy().as_ref())
+}
+
+impl<'sources> Session<'sources> {
+    pub fn new(
+        root: impl Into<PathBuf>,
+        manifest: Manifest,
+        sources: &'sources dyn Sources,
+    ) -> Self {
+        Self {
+            root: root.into(),
+            manifest,
+            sources,
+            modules: Mutex::new(Modules::default()),
+            finished: Condvar::new(),
+            runtime: Mutex::new(Context::default()),
+        }
+    }
+
+    pub fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// Compiles, checks and evaluates the module in a file.
+    pub fn compile_file(&self, path: &Path) -> Compiled {
+        let path = normalized(&self.root.join(path));
+        self.module(&module_id(&path), Origin::File(path), None, None)
+    }
+
+    /// Compiles several files in parallel.  The prelude is compiled once, before them.
+    pub fn compile_files(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Compiled)> {
+        match self.user_starting() {
+            Err(error) => paths
+                .iter()
+                .map(|path| (path.clone(), Err(error.clone())))
+                .collect(),
+            Ok(_) => paths
+                .par_iter()
+                .map(|path| (path.clone(), self.compile_file(path)))
+                .collect(),
+        }
+    }
+
+    /// Compiles a module that is not on disk, such as a test program.
+    pub fn compile_text(&self, name: &str, text: &str) -> Compiled {
+        let starting = self.user_starting()?;
+        self.compile(Symbol::from(name), SourceFile::new(name, text), &starting)
+    }
+
+    fn display_path(&self, path: &Path) -> String {
+        path.strip_prefix(&self.root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn prelude_origin(&self) -> Option<(ModuleId, Origin)> {
+        match &self.manifest.prelude {
+            PreludeChoice::None => None,
+            PreludeChoice::Standard => Some((
+                Symbol::from("standard/prelude"),
+                Origin::Bundled("standard/prelude"),
+            )),
+            PreludeChoice::Path(path) => {
+                let path = normalized(&self.root.join(path));
+                Some((module_id(&path), Origin::File(path)))
+            }
+        }
+    }
+
+    /// The starting scope of the project's own modules.
+    fn user_starting(&self) -> Outcome<Starting> {
+        match self.prelude_origin() {
+            None => Ok(Starting::Kernel),
+            Some((id, origin)) => self
+                .module(&id, origin, None, None)
+                .map(|prelude| Starting::Prelude(prelude.exports.clone())),
+        }
+    }
+
+    /// The starting scope of a module: the kernel for the prelude and the bundled library,
+    /// the prelude for everything else.
+    fn starting_for(&self, id: &ModuleId, origin: &Origin) -> Outcome<Starting> {
+        let is_prelude = self
+            .prelude_origin()
+            .is_some_and(|(prelude, _)| prelude == *id);
+        match origin {
+            Origin::Bundled(_) => Ok(Starting::Kernel),
+            Origin::File(_) if is_prelude => Ok(Starting::Kernel),
+            Origin::File(_) => self.user_starting(),
+        }
+    }
+
+    /// The compiled module, compiling it first unless it is done or another thread is
+    /// compiling it, in which case this thread waits.
+    fn module(
+        &self,
+        id: &ModuleId,
+        origin: Origin,
+        importer: Option<&ModuleId>,
+        span: Option<Span>,
+    ) -> Compiled {
+        let claim = {
+            let mut guard = lock(&self.modules);
+            if guard.must_wait(id, importer) {
+                if let Some(waiter) = importer {
+                    guard.start_waiting(waiter, id);
+                }
+                guard = self
+                    .finished
+                    .wait_while(guard, |modules| modules.must_wait(id, importer))
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(waiter) = importer {
+                    guard.stop_waiting(waiter);
+                }
+            }
+            guard.claim(id, importer)
+        };
+        match claim {
+            Claim::Done(compiled) => compiled,
+            Claim::Cycle(cycle) => Err(Box::new(
+                Diagnostic::error(
+                    "import-cycle",
+                    format!(
+                        "these imports form a cycle: {}",
+                        cycle
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(" imports ")
+                    ),
+                )
+                .at_optional(span)
+                .with_note(
+                    "a module's notation must be known before the modules that import it can be read",
+                ),
+            )),
+            Claim::Compile => {
+                let compiled = self.read_and_compile(id, &origin, span);
+                lock(&self.modules).finish(id, compiled.clone());
+                self.finished.notify_all();
+                compiled
+            }
+        }
+    }
+
+    fn read_and_compile(&self, id: &ModuleId, origin: &Origin, span: Option<Span>) -> Compiled {
+        let (display, text) = match origin {
+            Origin::Bundled(name) => (
+                format!("<library>/{name}.mlisp"),
+                bundled(name).map(str::to_owned),
+            ),
+            Origin::File(path) => (self.display_path(path), self.sources.read(path)),
+        };
+        let text = text.ok_or_else(|| {
+            Box::new(
+                Diagnostic::error("missing-module", format!("cannot read `{display}`"))
+                    .at_optional(span),
+            )
+        })?;
+        let starting = self.starting_for(id, origin)?;
+        self.compile(id.clone(), SourceFile::new(display, text), &starting)
+    }
+
+    fn compile(&self, id: ModuleId, source: Arc<SourceFile>, starting: &Starting) -> Compiled {
+        let expanded = expand_module(id.clone(), source, starting, self)?;
+        let resolved = resolve_module(id.clone(), &expanded.body, &expanded.exports.bindings)?;
+        let context = lock(&self.runtime).clone();
+        let environment = run_groups(&resolved.groups, Environment::new(), &context)
+            .map_err(abort_diagnostic)?;
+        let value = run(&resolved.body, environment.clone(), &context).map_err(abort_diagnostic)?;
+        {
+            let mut runtime = lock(&self.runtime);
+            let modules = runtime.modules.update(id.clone(), value.clone());
+            let globals = runtime.globals.clone().union(environment);
+            *runtime = Context { modules, globals };
+        }
+        let exports = Arc::new(expanded.exports.clone());
+        Ok(Arc::new(CompiledModule {
+            expanded,
+            resolved,
+            exports,
+            value,
+        }))
+    }
+
+    /// Where an import path leads from a module.
+    fn locate(&self, path: &str, importer: &ModuleId) -> Option<(ModuleId, Origin)> {
+        let with_extension = format!("{path}.mlisp");
+        if path.starts_with("./") || path.starts_with("../") {
+            let directory = Path::new(&**importer)
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| self.root.clone());
+            let file = normalized(&directory.join(&with_extension));
+            return Some((module_id(&file), Origin::File(file)));
+        }
+        if let Some(name) = BUNDLED
+            .iter()
+            .map(|(name, _)| *name)
+            .find(|name| *name == path)
+        {
+            return Some((Symbol::from(name), Origin::Bundled(name)));
+        }
+        self.manifest
+            .source_directories
+            .iter()
+            .map(|directory| normalized(&self.root.join(directory).join(&with_extension)))
+            .find(|file| self.sources.read(file).is_some())
+            .map(|file| (module_id(&file), Origin::File(file)))
+    }
+}
+
+impl ModuleLoader for Session<'_> {
+    fn load(
+        &self,
+        path: &str,
+        importer: &ModuleId,
+        span: Option<Span>,
+    ) -> Outcome<Arc<ModuleExports>> {
+        if path == "kernel" {
+            return Ok(Arc::new(kernel_exports()));
+        }
+        // A module named by its identifier, as an `open` of a bound import names it
+        let finished = lock(&self.modules).done(&Symbol::from(path)).cloned();
+        if let Some(compiled) = finished {
+            return compiled.map(|compiled| compiled.exports.clone());
+        }
+        let (id, origin) = self.locate(path, importer).ok_or_else(|| {
+            Box::new(
+                Diagnostic::error("missing-module", format!("no module `{path}` can be found"))
+                    .at_optional(span.clone()),
+            )
+        })?;
+        self.module(&id, origin, Some(importer), span)
+            .map(|compiled| compiled.exports.clone())
+    }
+}
+
+/// The value a program shows: its `main` field when the module is a record that has one.
+pub fn main_value(value: &Value) -> Value {
+    match value {
+        Value::Record(record) => record
+            .get("main")
+            .cloned()
+            .unwrap_or_else(|| value.clone()),
+        other => other.clone(),
+    }
+}
+
+/// An expanded module's kernel terms, as `mlisp expand` prints them.
+pub fn kernel_terms(expanded: &ExpandedModule) -> String {
+    expanded.body.to_string()
+}
+
+#[cfg(test)]
+mod tests;

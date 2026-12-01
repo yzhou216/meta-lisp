@@ -1,0 +1,21 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The kernel: its forms, primitives and types, the terms the expander produces, and the
+//! binding tables that resolve names.
+
+mod bindings;
+mod forms;
+mod print;
+mod terms;
+
+pub use bindings::{
+    AliasDefinition, Binding, BindingTable, ConstructorId, ConstructorInfo, ModuleId, Resolution,
+    Target, TypeId, TypeTarget, VariableId,
+};
+pub use forms::{KernelConstructor, KernelForm, KernelType, Primitive};
+pub use terms::{
+    Clause, ConstructorDeclaration, DataDeclaration, Expression, Fragment, Guard, Identifier,
+    Literal, Pattern, TypeSyntax,
+};

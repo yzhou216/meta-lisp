@@ -1,0 +1,12 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The evaluator: an abstract machine for resolved terms, the primitives, and runtime values.
+
+mod machine;
+mod primitives;
+mod value;
+
+pub use machine::{Abort, Context, run, run_groups};
+pub use value::{Constructed, Environment, Function, GroupInstance, Value, compare, show};

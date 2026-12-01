@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100" # Rust that malachite 0.15 asks for
+license = "GPL-3.0-or-later"
+repository = "https://github.com/yzhou216/tml"
+
+[workspace.dependencies]
+clap = { version = "4.6", features = ["derive"] }
+imbl = "7.0"
+insta = "1.49"
+malachite = "0.15"
+proptest = "1.12"
+rayon = "1.12"
+serde = { version = "1.0", features = ["derive"] }
+toml = "1.2"
+
+meta-lisp-diagnostics = { path = "crates/diagnostics" }
+meta-lisp-driver = { path = "crates/driver" }
+meta-lisp-evaluator = { path = "crates/evaluator" }
+meta-lisp-expander = { path = "crates/expander" }
+meta-lisp-kernel = { path = "crates/kernel" }
+meta-lisp-notation = { path = "crates/notation" }
+meta-lisp-reader = { path = "crates/reader" }
+meta-lisp-resolver = { path = "crates/resolver" }
+meta-lisp-tree = { path = "crates/tree" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Contained loops and mutable state are allowed where an API needs them,
+# but the code base prefers iterators, so these stay warnings
+needless_range_loop = "warn"
+explicit_iter_loop = "warn"

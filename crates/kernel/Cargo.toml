@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "meta-lisp-kernel"
+description = "Kernel terms, kernel forms, primitives and binding tables of Meta Lisp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+imbl.workspace = true
+meta-lisp-diagnostics.workspace = true
+meta-lisp-tree.workspace = true
+
+[lints]
+workspace = true

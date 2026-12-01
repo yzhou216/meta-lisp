@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "meta-lisp-tree"
+description = "Syntax trees, hygiene scopes and notation tables for the Meta Lisp compiler"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+imbl.workspace = true
+malachite.workspace = true
+meta-lisp-diagnostics.workspace = true
+
+[lints]
+workspace = true

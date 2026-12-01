@@ -1,0 +1,179 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Kernel terms printed as raw kernel s-expressions, the way `mlisp expand` shows them.
+
+use std::fmt;
+
+use meta_lisp_tree::{float_literal, text_literal};
+
+use crate::terms::{Clause, Expression, Fragment, Literal, Pattern, TypeSyntax};
+
+fn joined<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
+    items
+        .into_iter()
+        .map(|item| item.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl fmt::Display for Literal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Literal::Integer(value) => write!(formatter, "{value}"),
+            Literal::Float(value) => formatter.write_str(&float_literal(*value)),
+            Literal::Text(value) => formatter.write_str(&text_literal(value)),
+        }
+    }
+}
+
+impl fmt::Display for Expression {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Expression::Name(name) => formatter.write_str(&name.name),
+            Expression::Literal(literal, _) => write!(formatter, "{literal}"),
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } => {
+                write!(formatter, "({function} {})", joined(arguments.iter()))
+            }
+            Expression::Lambda { clauses, .. } => {
+                write!(formatter, "(%lambda {})", joined(clauses.iter()))
+            }
+            Expression::Let {
+                fragments, body, ..
+            } => {
+                write!(formatter, "(%let ({}) {body})", joined(fragments.iter()))
+            }
+            Expression::Record { fields, .. } => write!(
+                formatter,
+                "(%record{})",
+                fields
+                    .iter()
+                    .map(|(label, value)| format!(" ({} {value})", label.name))
+                    .collect::<String>()
+            ),
+            Expression::Field { record, label, .. } => {
+                write!(formatter, "(%field {record} {})", label.name)
+            }
+            Expression::Update { record, fields, .. } => write!(
+                formatter,
+                "(%update {record}{})",
+                fields
+                    .iter()
+                    .map(|(label, value)| format!(" ({} {value})", label.name))
+                    .collect::<String>()
+            ),
+            Expression::Annotate {
+                expression,
+                annotation,
+                ..
+            } => write!(formatter, "(%annotate {expression} {annotation})"),
+            Expression::Quote(syntax) => write!(formatter, "(%quote {syntax})"),
+            Expression::Import { module, .. } => {
+                write!(formatter, "(%import {})", text_literal(module))
+            }
+            Expression::Constructor(info, _) => formatter.write_str(&info.name),
+        }
+    }
+}
+
+impl fmt::Display for Clause {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let guard = self
+            .guard
+            .as_ref()
+            .map(|guard| format!(" (%when {} {})", guard.expression, guard.pattern))
+            .unwrap_or_default();
+        write!(
+            formatter,
+            "(%clause ({}){guard} {})",
+            joined(self.patterns.iter()),
+            self.body
+        )
+    }
+}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Pattern::Name(name) => formatter.write_str(&name.name),
+            Pattern::Wildcard(_) => formatter.write_str("_"),
+            Pattern::Literal(literal, _) => write!(formatter, "{literal}"),
+            Pattern::Group(items, _) => write!(formatter, "({})", joined(items.iter())),
+            Pattern::As(name, pattern) => write!(formatter, "(%as {} {pattern})", name.name),
+            Pattern::Or(alternatives, _) => {
+                write!(formatter, "(%or {})", joined(alternatives.iter()))
+            }
+            Pattern::Annotated(pattern, annotation) => {
+                write!(formatter, "(%annotate {pattern} {annotation})")
+            }
+            Pattern::Constructor(info, arguments, _) if arguments.is_empty() => {
+                formatter.write_str(&info.name)
+            }
+            Pattern::Constructor(info, arguments, _) => {
+                write!(formatter, "({} {})", info.name, joined(arguments.iter()))
+            }
+        }
+    }
+}
+
+impl fmt::Display for TypeSyntax {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TypeSyntax::Name(name) => formatter.write_str(&name.name),
+            TypeSyntax::Apply(head, arguments, _) => {
+                write!(formatter, "({head} {})", joined(arguments.iter()))
+            }
+            TypeSyntax::Record { fields, rest, .. } => write!(
+                formatter,
+                "(%record{}{})",
+                fields
+                    .iter()
+                    .map(|(label, field)| format!(" ({} {field})", label.name))
+                    .collect::<String>(),
+                rest.as_ref()
+                    .map(|rest| format!(" {}", rest.name))
+                    .unwrap_or_default()
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Fragment {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Fragment::Define { name, value, .. } => {
+                write!(formatter, "(%define {} {value})", name.name)
+            }
+            Fragment::Signature {
+                name, annotation, ..
+            } => write!(formatter, "(%signature {} {annotation})", name.name),
+            Fragment::Data(data) => write!(
+                formatter,
+                "(%data {} ({}) {})",
+                data.name.name,
+                joined(
+                    data.parameters
+                        .iter()
+                        .map(|parameter| parameter.name.clone())
+                ),
+                joined(data.constructors.iter().map(|constructor| {
+                    if constructor.fields.is_empty() {
+                        constructor.name.name.to_string()
+                    } else {
+                        format!(
+                            "({} {})",
+                            constructor.name.name,
+                            joined(constructor.fields.iter())
+                        )
+                    }
+                }))
+            ),
+            Fragment::Step { form, .. } => write!(formatter, "({form} ...)"),
+        }
+    }
+}
