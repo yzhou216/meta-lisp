@@ -20,7 +20,7 @@
           ../Cargo.lock
           ../crates
           ../library
-          ../tests
+          (lib.fileset.maybeMissing ../tests)
         ];
       };
       mlisp = rustPlatform.buildRustPackage {
