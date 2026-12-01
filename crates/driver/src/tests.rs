@@ -10,6 +10,8 @@ use meta_lisp_printer::{Surface, convert};
 
 use super::*;
 
+mod properties;
+
 /// Source files held in memory.
 #[derive(Default)]
 struct Memory(HashMap<PathBuf, String>);

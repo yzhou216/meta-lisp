@@ -496,6 +496,7 @@ dependencies = [
  "meta-lisp-resolver",
  "meta-lisp-tree",
  "meta-lisp-types",
+ "proptest",
  "rayon",
  "serde",
  "toml",
