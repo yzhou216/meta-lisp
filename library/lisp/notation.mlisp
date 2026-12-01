@@ -1,0 +1,83 @@
+(%hide %token)
+(%hide %syntax)
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; The Lisp surface.  It is a notation layer over the same standard values as the standard
+; surface, so a name means the same thing in both.  The two hide lines above drop the other
+; surface's token rules and syntax rules wherever this layer is opened, and mixfix is off, so
+; operators are written first, as in (+ 1 2), and reach their mixfix names by their first part.
+
+(%token delimiter ".")
+(%token bracket "[" "]")
+(%mixfix off)
+
+; Projection and qualified names, as in Stack.push
+(%syntax expression application (record:expression "." field:name) (%field record field))
+
+; Definitions: a value, a function with a parameter list, or a function by clauses with one
+; bracketed pattern list per clause
+(%syntax binding ("(" "define" name:name value:expression ")") (%define name value))
+(%syntax binding ("(" "define" header:group body:expression ")") (%define header body))
+(%syntax binding
+  ("(" "define" name:name clauses:("(" "[" patterns:pattern* "]" body:expression ")")+ ")")
+  (%define name (%lambda (%each clauses (%clause (patterns) body)))))
+
+(%syntax binding ("(" "signature" subject:name annotation:type ")") (%signature subject annotation))
+
+; Functions and matching
+(%syntax expression ("(" "lambda" parameters:group body:expression ")") (%lambda (%clause parameters body)))
+(%syntax expression
+  ("(" "match-lambda"
+    clauses:("(" pattern:pattern guard:("(" "when" condition:expression ")")? body:expression ")")+ ")")
+  (%lambda (%each clauses (%clause (pattern) (%each guard (%when condition True)) body))))
+(%syntax expression
+  ("(" "match" subject:expression
+    clauses:("(" pattern:pattern guard:("(" "when" condition:expression ")")? body:expression ")")+ ")")
+  (match subject (%lambda (%each clauses (%clause (pattern) (%each guard (%when condition True)) body)))))
+
+; Conditions: the first clause whose condition holds, with otherwise as a condition that always
+; does
+(%define otherwise True)
+(%syntax expression
+  ("(" "cond" clauses:("(" condition:expression result:expression ")")+ ")")
+  ((%lambda
+     (%each clauses (%clause (_) (%when condition True) result))
+     (%clause (_) (abort "no clause of this cond applies")))
+   (%record)))
+
+; Local bindings
+(%syntax expression
+  ("(" "let" "(" bindings:("(" name:name value:expression ")")* ")" body:expression ")")
+  (%let ((%each bindings (%define name value))) body))
+
+; Data
+(%syntax expression ("(" "list" elements:expression* ")") (%list elements))
+(%syntax expression ("(" "record" fields:("(" label:name value:expression ")")* ")") (%record (%each fields (label value))))
+(%syntax expression
+  ("(" "update" record:expression fields:("(" label:name value:expression ")")+ ")")
+  (%update record (%each fields (label value))))
+(%syntax expression ("(" "annotate" subject:expression annotation:type ")") (%annotate subject annotation))
+
+; Patterns
+(%syntax pattern ("(" "as" name:name pattern:pattern ")") (%as name pattern))
+(%syntax pattern ("(" "or" alternatives:pattern+ ")") (%or alternatives))
+(%syntax pattern ("(" "list" elements:pattern* ")") (%list elements))
+
+; Types
+(%syntax binding ("(" "type" name:name constructors:group+ ")") (%data name () constructors))
+(%syntax binding
+  ("(" "type" "(" name:name parameters:name* ")" constructors:group+ ")")
+  (%data name (parameters) constructors))
+(%syntax binding ("(" "type-alias" header:group aliased:type ")") (%alias header aliased))
+
+; Modules and bindings
+(%syntax binding ("(" "open" module:expression ")") (%open module))
+(%syntax binding ("(" "alias" new:name existing:name ")") (%alias new existing))
+
+; Names that the first-part rule cannot settle: - is both _-_ and -_
+(%alias - _-_)
+(%alias negate -_)
+(%alias pair _,_)

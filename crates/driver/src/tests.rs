@@ -504,3 +504,98 @@ depth (Deeper inner) = 1 + depth inner
 main = depth (Deeper (Deeper (Flat [[1]])))";
     assert_eq!(standard(polymorphic_recursion), "2");
 }
+
+fn lisp_program(text: &str) -> Result<String, String> {
+    let memory = Memory::default();
+    let manifest = Manifest {
+        prelude: PreludeChoice::Lisp,
+        ..Manifest::default()
+    };
+    let session = Session::new("/project", manifest, &memory);
+    session
+        .compile_text("main.mlisp", text)
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.render()))
+}
+
+fn lisp(text: &str) -> String {
+    lisp_program(text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+fn the_lisp_surface_reads_the_same_language() {
+    let program = "; A tree in the Lisp surface
+(type (Tree a) Leaf (Node (Tree a) a (Tree a)))
+
+(signature insert (-> a (-> (Tree a) (Tree a))))
+(define insert
+  ([item Leaf] (Node Leaf item Leaf))
+  ([item (Node left value right)]
+     (cond
+       ((< item value) (Node (insert item left) value right))
+       ((> item value) (Node left value (insert item right)))
+       (otherwise (Node left value right)))))
+
+(define (toList tree)
+  (match tree
+    (Leaf Nil)
+    ((Node left value right) (append (toList left) (:: value (toList right))))))
+
+(define main (toList (foldLeft (lambda (tree x) (insert x tree)) Leaf (list 5 2 8 1 5))))";
+    assert_eq!(lisp(program), "[1, 2, 5, 8]");
+}
+
+#[test]
+fn lisp_conditions_bindings_and_records() {
+    assert_eq!(
+        lisp(
+            "(define (factorial n) (if (== n 0) 1 (* n (factorial (- n 1)))))\n(define main (factorial 10))"
+        ),
+        "3628800"
+    );
+    assert_eq!(
+        lisp("(define main (if (< 1 2) \"yes\" (abort \"never\")))"),
+        "\"yes\""
+    );
+    assert_eq!(lisp("(define main (let ((x 1) (y 2)) (+ x y)))"), "3");
+    assert_eq!(
+        lisp(
+            "(define ada (record (name \"Ada\") (age 36)))\n(define main (update ada (age (+ ada.age 1))))"
+        ),
+        "{ age = 37, name = \"Ada\" }"
+    );
+    assert_eq!(
+        lisp(
+            "(define describe (match-lambda (0 \"none\") (n (when (< n 0)) \"negative\") (_ \"many\")))\n(define main (map describe (list 0 (negate 3) 7)))"
+        ),
+        "[\"none\", \"negative\", \"many\"]"
+    );
+    assert_eq!(
+        lisp(
+            "(define (first list) (match list ((:: x _) x) (Nil 0)))\n(define main (first (list 4 5)))"
+        ),
+        "4"
+    );
+}
+
+#[test]
+fn surfaces_share_values_across_modules() {
+    let memory = Memory(HashMap::from([
+        (
+            PathBuf::from("/project/geometry.mlisp"),
+            "type Shape =\n  | Circle Integer\n  | Square Integer\n\narea = | Circle r => 3 * r * r | Square s => s * s\n".to_owned(),
+        ),
+        (
+            PathBuf::from("/project/main.mlisp"),
+            "open (import \"lisp/notation\")\n; From here on this file is read as Lisp\n(define Geometry (import \"./geometry\"))\n(define main (map Geometry.area (list (Geometry.Circle 1) (Geometry.Square 2))))\n".to_owned(),
+        ),
+    ]));
+    let session = Session::new("/project", Manifest::default(), &memory);
+    let error = session
+        .compile_file(Path::new("main.mlisp"))
+        .map(|compiled| main_value(&compiled.value).to_string());
+    assert_eq!(
+        error.unwrap_or_else(|error| panic!("{}", error.render())),
+        "[3, 4]"
+    );
+}

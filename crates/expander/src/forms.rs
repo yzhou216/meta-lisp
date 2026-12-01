@@ -574,13 +574,33 @@ impl Module<'_> {
         state: State,
         path: Path,
     ) -> Outcome<FragmentOutcome> {
-        let [_, name, parameters, constructors @ ..] = items else {
+        // `(%data Name (parameter ...) constructor ...)`, or `(%data (Name parameter ...)
+        // constructor ...)` as the Lisp surface writes it
+        let combined = items
+            .get(1)
+            .and_then(Syntax::as_group)
+            .and_then(|header| header.split_first())
+            .map(|(name, parameters)| {
+                (
+                    name.clone(),
+                    Syntax::group(parameters.to_vec(), items[1].span.clone()),
+                    items[2..].to_vec(),
+                )
+            });
+        let separate = || match items {
+            [_, name, parameters, constructors @ ..] => {
+                Some((name.clone(), parameters.clone(), constructors.to_vec()))
+            }
+            _ => None,
+        };
+        let Some((name, parameters, constructors)) = combined.or_else(separate) else {
             return Err(error(
                 "malformed-data",
                 "`%data` takes a name, a group of parameters and constructors",
                 span,
             ));
         };
+        let (name, parameters, constructors) = (&name, &parameters, constructors.as_slice());
         if constructors.is_empty() {
             return Err(error(
                 "malformed-data",
@@ -1113,6 +1133,19 @@ impl Module<'_> {
             .iter()
             .try_fold(FragmentOutcome::of(state), |outcome, target| {
                 let state = outcome.state;
+                let all = match self.resolve_form(target, &state) {
+                    Some(KernelForm::Syntax) => Some(NotationBinding::HideAllRules),
+                    Some(KernelForm::Token) => Some(NotationBinding::HideAllTokens),
+                    _ => None,
+                };
+                if let Some(binding) = all {
+                    let next = self.with_notation(state, binding);
+                    return Ok(FragmentOutcome {
+                        notation: outcome.notation.into_iter().chain(next.notation).collect(),
+                        defined: outcome.defined,
+                        ..next
+                    });
+                }
                 let next = match (&target.kind, self.head_form(target, &state)) {
                     (SyntaxKind::Name(_), _) => {
                         let name = require_name(target, "a name")?;
@@ -1735,14 +1768,18 @@ fn first_name_scopes(syntax: &Syntax) -> ScopeSet {
 
 /// The scopes that names written directly in a template carry, which mark hole references.
 fn template_scopes(template: &Syntax) -> ScopeSet {
-    match &template.kind {
-        SyntaxKind::Name(_) | SyntaxKind::Block(_) => template.scopes.clone(),
-        SyntaxKind::Group(items) => items
-            .iter()
-            .map(template_scopes)
-            .min_by_key(ScopeSet::len)
-            .unwrap_or_default(),
-        _ => ScopeSet::empty(),
+    name_scopes(template)
+        .into_iter()
+        .min_by_key(ScopeSet::len)
+        .unwrap_or_default()
+}
+
+/// The scopes of every name and block in a tree.
+fn name_scopes(syntax: &Syntax) -> Vec<ScopeSet> {
+    match &syntax.kind {
+        SyntaxKind::Name(_) | SyntaxKind::Block(_) => vec![syntax.scopes.clone()],
+        SyntaxKind::Group(items) => items.iter().flat_map(name_scopes).collect(),
+        _ => Vec::new(),
     }
 }
 

@@ -271,6 +271,10 @@ pub enum NotationBinding {
         literals: Vec<Symbol>,
     },
     Mixfix(bool),
+    /// Removes every syntax rule, as opening another surface's notation does
+    HideAllRules,
+    /// Removes every token rule
+    HideAllTokens,
 }
 
 /// Everything that decides how text is read at one point of a program.
@@ -334,6 +338,14 @@ impl NotationScope {
             },
             NotationBinding::Mixfix(on) => Self {
                 mixfix: *on,
+                ..self.clone()
+            },
+            NotationBinding::HideAllRules => Self {
+                rules: Vector::new(),
+                ..self.clone()
+            },
+            NotationBinding::HideAllTokens => Self {
+                tokens: TokenRules::default(),
                 ..self.clone()
             },
         }

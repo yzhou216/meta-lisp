@@ -151,7 +151,14 @@ impl Conversion<'_> {
                 span,
             )
         };
-        match self.bindings.resolve_type(name) {
+        let resolution = match self.bindings.resolve_type(name) {
+            Resolution::Unbound => match self.bindings.resolve_type_by_first_part(name) {
+                found @ Resolution::Found(_) => found,
+                _ => Resolution::Unbound,
+            },
+            other => other,
+        };
+        match resolution {
             Resolution::Found(binding) => match &binding.target {
                 TypeTarget::Kernel(kernel) => {
                     let (arguments, state, names) =

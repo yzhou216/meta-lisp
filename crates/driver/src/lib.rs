@@ -51,6 +51,10 @@ const BUNDLED: &[(&str, &str)] = &[
         "standard/float",
         include_str!("../../../library/standard/float.mlisp"),
     ),
+    (
+        "lisp/notation",
+        include_str!("../../../library/lisp/notation.mlisp"),
+    ),
 ];
 
 fn bundled(name: &str) -> Option<&'static str> {
@@ -180,7 +184,7 @@ impl<'sources> Session<'sources> {
     fn prelude_origin(&self) -> Option<(ModuleId, Origin)> {
         match &self.manifest.prelude {
             PreludeChoice::None => None,
-            PreludeChoice::Standard => Some((
+            PreludeChoice::Standard | PreludeChoice::Lisp => Some((
                 Symbol::from("standard/prelude"),
                 Origin::Bundled("standard/prelude"),
             )),
@@ -191,23 +195,45 @@ impl<'sources> Session<'sources> {
         }
     }
 
+    fn bundled_module(&self, name: &'static str) -> Compiled {
+        self.module(&Symbol::from(name), Origin::Bundled(name), None, None)
+    }
+
     /// The starting scope of the project's own modules.
     fn user_starting(&self) -> Outcome<Starting> {
-        match self.prelude_origin() {
-            None => Ok(Starting::Kernel),
-            Some((id, origin)) => self
+        match (&self.manifest.prelude, self.prelude_origin()) {
+            (_, None) => Ok(Starting::Kernel),
+            (PreludeChoice::Lisp, _) => {
+                let standard = self.bundled_module("standard/prelude")?;
+                let lisp = self.bundled_module("lisp/notation")?;
+                Ok(Starting::Prelude(Arc::new(combined(
+                    "lisp/prelude",
+                    &[&standard.exports, &lisp.exports],
+                    lisp.exports.notation.clone(),
+                ))))
+            }
+            (_, Some((id, origin))) => self
                 .module(&id, origin, None, None)
                 .map(|prelude| Starting::Prelude(prelude.exports.clone())),
         }
     }
 
     /// The starting scope of a module: the kernel for the prelude and the bundled library,
-    /// the prelude for everything else.
+    /// with the standard values as well for the Lisp layer, and the prelude for everything
+    /// else.
     fn starting_for(&self, id: &ModuleId, origin: &Origin) -> Outcome<Starting> {
         let is_prelude = self
             .prelude_origin()
             .is_some_and(|(prelude, _)| prelude == *id);
         match origin {
+            Origin::Bundled("lisp/notation") => {
+                let standard = self.bundled_module("standard/prelude")?;
+                Ok(Starting::Prelude(Arc::new(combined(
+                    "lisp/starting",
+                    &[&kernel_exports(), &standard.exports],
+                    Vec::new(),
+                ))))
+            }
             Origin::Bundled(_) => Ok(Starting::Kernel),
             Origin::File(_) if is_prelude => Ok(Starting::Kernel),
             Origin::File(_) => self.user_starting(),
@@ -384,6 +410,32 @@ impl ModuleLoader for Session<'_> {
         })?;
         self.module(&id, origin, Some(importer), span)
             .map(|compiled| compiled.exports.clone())
+    }
+}
+
+/// Several modules' values, types and bindings as one, with the given notation, as the
+/// starting scope of a surface that sits on another library's values.
+fn combined(
+    id: &str,
+    parts: &[&ModuleExports],
+    notation: Vec<meta_lisp_tree::NotationBinding>,
+) -> ModuleExports {
+    ModuleExports {
+        id: Symbol::from(id),
+        values: parts
+            .iter()
+            .flat_map(|part| part.values.iter().cloned())
+            .collect(),
+        types: parts
+            .iter()
+            .flat_map(|part| part.types.iter().cloned())
+            .collect(),
+        notation,
+        bindings: parts
+            .iter()
+            .fold(meta_lisp_kernel::BindingTable::new(), |bindings, part| {
+                bindings.union(&part.bindings)
+            }),
     }
 }
 

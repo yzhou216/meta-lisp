@@ -392,7 +392,13 @@ impl<'context> Parser<'context> {
         let (left, cursor) = self.prefix(cursor, stops, mode)?;
         let (left, cursor) = if left.strength == ATOM {
             let (left, cursor) = self.postfix_application(left, cursor, mode)?;
-            self.application(left, cursor, stops, mode)?
+            // With mixfix off, as in the Lisp surface, juxtaposition applies only to the
+            // contents of a group, so an expression is one item
+            if self.scope().mixfix {
+                self.application(left, cursor, stops, mode)?
+            } else {
+                (left, cursor)
+            }
         } else {
             (left, cursor)
         };
@@ -522,8 +528,11 @@ impl<'context> Parser<'context> {
                     inner.clone(),
                 ));
             }
-            let (term, after) =
-                self.complete(self.expression(inner.clone(), 0, &Stops::new(), true, mode))?;
+            let (term, after) = if self.scope().mixfix {
+                self.complete(self.expression(inner.clone(), 0, &Stops::new(), true, mode))?
+            } else {
+                self.complete(self.sequence(inner.clone(), mode))?
+            };
             // A lone name or literal stays a group of one, which kernel forms such as
             // `(%clause (x) body)` rely on; the kernel reads a group of one expression as it
             let syntax = match term.syntax.kind {
@@ -542,6 +551,27 @@ impl<'context> Parser<'context> {
         first_success(from_rules.chain(std::iter::once_with(plain)))
             .expect("the plain reading is always tried")
             .map(|(term, _)| term)
+    }
+
+    /// The items of a group read one expression each and applied, as the Lisp surface reads
+    /// `(f x y)`.  A single item stays a group of one.
+    fn sequence(&self, cursor: Cursor, mode: Mode) -> Parsed<Term> {
+        let mut position = self.without_nested(cursor)?;
+        let mut items: Vec<Syntax> = Vec::new();
+        while !position.is_at_end() {
+            let (term, after) = self.expression(position, 0, &Stops::new(), false, mode)?;
+            items.push(term.syntax);
+            position = self.without_nested_end(after)?;
+        }
+        let application = items.len() > 1;
+        Ok((
+            Term {
+                syntax: Syntax::group(items, None),
+                strength: ATOM,
+                application,
+            },
+            position,
+        ))
     }
 
     fn bracketed(
@@ -997,15 +1027,85 @@ impl<'context> Parser<'context> {
         after: &Stops,
         last_min: Strength,
     ) -> Parsed<Bindings> {
-        pieces.iter().enumerate().try_fold(
-            (bindings, cursor),
-            |(bindings, cursor), (index, piece)| {
-                let following = follow(pieces, index, after);
-                let is_last = index + 1 == pieces.len();
-                let minimum = if is_last { last_min } else { 0 };
-                self.piece(piece, cursor, bindings, &following, minimum)
-            },
-        )
+        let Some((first, rest)) = pieces.split_first() else {
+            return Ok((bindings, cursor));
+        };
+        let minimum = if rest.is_empty() { last_min } else { 0 };
+        match self.nested_group(pieces) {
+            // A literal "(" or an opening bracket with its closing literal further on matches
+            // one parenthesized or bracketed group, whose contents the pieces between them read
+            Some((opening, close)) => {
+                let cursor = self.without_nested(cursor)?;
+                let inner = &pieces[1..close];
+                let contents = match (cursor.peek(), &*opening) {
+                    (Some(Item::Parenthesized { items, span }), "(") => {
+                        Some(Cursor::new(items.clone(), span.end().saturating_sub(1)))
+                    }
+                    (
+                        Some(Item::Bracketed {
+                            open, items, close, ..
+                        }),
+                        _,
+                    ) if open.text == opening => {
+                        Some(Cursor::new(items.clone(), close.span.start()))
+                    }
+                    _ => None,
+                };
+                match contents {
+                    Some(contents) => {
+                        let (bindings, _) = self.complete(self.pieces(
+                            inner,
+                            contents,
+                            bindings,
+                            &Stops::new(),
+                            0,
+                        ))?;
+                        self.pieces(
+                            &pieces[close + 1..],
+                            cursor.advance(),
+                            bindings,
+                            after,
+                            last_min,
+                        )
+                    }
+                    None => self.fail(
+                        &cursor,
+                        format!("expected a group that starts with `{opening}`"),
+                    ),
+                }
+            }
+            None => {
+                let following = follow(pieces, 0, after);
+                let (bindings, cursor) =
+                    self.piece(first, cursor, bindings, &following, minimum)?;
+                self.pieces(rest, cursor, bindings, after, last_min)
+            }
+        }
+    }
+
+    /// When pieces start with "(" or an opening bracket that a matching closing literal
+    /// follows, the opening spelling and the index of its closing literal.
+    fn nested_group(&self, pieces: &[Piece]) -> Option<(Symbol, usize)> {
+        let opening = match pieces.first() {
+            Some(Piece::Literal(literal)) => literal.clone(),
+            _ => return None,
+        };
+        let closing: Symbol = match &*opening {
+            "(" => Symbol::from(")"),
+            other => self.scope().tokens.closing_bracket(other)?.clone(),
+        };
+        pieces
+            .iter()
+            .enumerate()
+            .skip(1)
+            .try_fold(1_usize, |depth, (index, piece)| match piece {
+                Piece::Literal(literal) if *literal == opening => Ok(depth + 1),
+                Piece::Literal(literal) if *literal == closing && depth == 1 => Err(index),
+                Piece::Literal(literal) if *literal == closing => Ok(depth - 1),
+                _ => Ok(depth),
+            })
+            .err()
+            .map(|close| (opening, close))
     }
 
     fn piece(
@@ -1191,7 +1291,7 @@ impl<'context> Parser<'context> {
         min: Strength,
     ) -> Parsed<Matched> {
         match (&**category, repeat) {
-            ("pattern", Repeat::OneOrMore | Repeat::ZeroOrMore) => {
+            ("pattern", Repeat::OneOrMore | Repeat::ZeroOrMore) if self.scope().mixfix => {
                 let can_start = self
                     .without_nested(cursor.clone())
                     .ok()
@@ -1366,13 +1466,25 @@ impl<'context> Parser<'context> {
                         && starts_with_literal(rule, &token.text)
                 })
         }));
+        let group_led = self.ordered(self.scope().rules.iter().filter(|rule| {
+            &*rule.category == "binding"
+                && match (cursor.peek(), leading_literal(rule)) {
+                    (Some(Item::Parenthesized { .. }), Some(literal)) => &**literal == "(",
+                    (Some(Item::Bracketed { open, .. }), Some(literal)) => *literal == open.text,
+                    _ => false,
+                }
+        }));
         let hole_led = self.ordered(
             self.scope()
                 .rules
                 .iter()
                 .filter(|rule| &*rule.category == "binding" && starting_literals(rule).is_none()),
         );
-        literal_led.into_iter().chain(hole_led).collect()
+        literal_led
+            .into_iter()
+            .chain(group_led)
+            .chain(hole_led)
+            .collect()
     }
 
     /// The tree of an item as written, without reading it with any rule.
@@ -1443,7 +1555,17 @@ impl<'context> Parser<'context> {
             ))
         });
         let expression = std::iter::once_with(|| {
-            self.complete(self.expression(cursor.clone(), 0, &Stops::new(), true, Mode::Expression))
+            let read = if self.scope().mixfix {
+                self.expression(cursor.clone(), 0, &Stops::new(), true, Mode::Expression)
+            } else {
+                self.sequence(cursor.clone(), Mode::Expression)
+                    .map(|(term, after)| match term.syntax.as_group() {
+                        // A line of one item is that item, not a group of one
+                        Some([single]) => (Term::atom(single.clone()), after),
+                        _ => (term, after),
+                    })
+            };
+            self.complete(read)
                 .map(|(term, after)| (term.syntax, after))
         });
         first_success(bindings.chain(expression))

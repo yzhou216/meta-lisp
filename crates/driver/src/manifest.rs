@@ -13,6 +13,8 @@ use serde::Deserialize;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreludeChoice {
     Standard,
+    /// The standard values with the Lisp surface's notation
+    Lisp,
     /// The kernel's starting scope, with no notation at all
     None,
     /// A prelude file of the project's own, relative to the manifest
@@ -61,6 +63,7 @@ struct PackageTable {
 fn prelude_choice(value: &str) -> PreludeChoice {
     match value {
         "standard" => PreludeChoice::Standard,
+        "lisp" => PreludeChoice::Lisp,
         "none" => PreludeChoice::None,
         path => PreludeChoice::Path(PathBuf::from(path)),
     }

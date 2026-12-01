@@ -35,7 +35,11 @@ fn variable_id(name: &Identifier) -> VariableId {
 }
 
 fn constructor_of(name: &Identifier, bindings: &BindingTable) -> Option<Arc<ConstructorInfo>> {
-    match bindings.resolve(name) {
+    let resolution = match bindings.resolve(name) {
+        Resolution::Unbound => bindings.resolve_by_first_part(name),
+        other => other,
+    };
+    match resolution {
         Resolution::Found(Binding {
             target: Target::Constructor(info),
             ..

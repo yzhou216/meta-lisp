@@ -210,7 +210,11 @@ impl Context {
                 span.as_ref(),
             ));
         }
-        match self.bindings.resolve(name) {
+        let resolution = match self.bindings.resolve(name) {
+            Resolution::Unbound => self.bindings.resolve_by_first_part(name),
+            other => other,
+        };
+        match resolution {
             Resolution::Found(binding) => match &binding.target {
                 Target::Variable(id) => {
                     let variable = Term::Variable {
