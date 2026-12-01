@@ -13,7 +13,7 @@ pub use layout::{
     BlockShape, Item, Line, LineStart, NestedGroup, block_lines, next_block_line, peek_line,
     read_continuation, read_line,
 };
-pub use lexer::{Token, TokenKind};
+pub use lexer::{Comment, Token, TokenKind, comments};
 
 #[cfg(test)]
 mod tests {
@@ -244,5 +244,32 @@ mod tests {
         assert_eq!(error("(a", &standard), "unclosed-group");
         assert_eq!(error("a)", &standard), "unmatched-close");
         assert_eq!(error("[a)", &standard), "mismatched-close");
+    }
+
+    #[test]
+    fn comments_are_found_between_offsets() {
+        let rules = rules(&[
+            TokenRule::Comment("--".into()),
+            TokenRule::BlockComment("{-".into(), "-}".into()),
+        ]);
+        let text = "-- heading\nx = \"-- not a comment\" -- after\n  {- outer {- inner -} -} y\n";
+        let source = SourceFile::new("comments.mlisp", text);
+        let found = comments(&source, 0, text.len(), &rules).expect("the text lexes");
+        let summary: Vec<(String, bool, usize)> = found
+            .iter()
+            .map(|comment| (comment.body.clone(), comment.own_line, comment.column))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (" heading".to_owned(), true, 0),
+                (" after".to_owned(), false, 23),
+                (" outer {- inner -} ".to_owned(), true, 2),
+            ]
+        );
+        let after_first_line = comments(&source, 11, text.len(), &rules).expect("the text lexes");
+        assert_eq!(after_first_line.len(), 2);
+        let first_line_only = comments(&source, 0, 11, &rules).expect("the text lexes");
+        assert_eq!(first_line_only.len(), 1);
     }
 }

@@ -53,8 +53,31 @@ pub(crate) enum Lexeme {
 /// What starts at a position, once whitespace is skipped.
 enum Start {
     Lexeme(Lexeme, usize),
-    /// A comment, with the offset after it
-    Comment(usize),
+    Comment(CommentExtent),
+}
+
+/// Where a comment and its text are: the text lies between its markers.
+#[derive(Clone, Copy)]
+struct CommentExtent {
+    body_start: usize,
+    body_end: usize,
+    /// Offset after the comment
+    end: usize,
+}
+
+/// A comment in a source file, as surface conversion and formatting keep it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comment {
+    /// Offset of the opening marker
+    pub start: usize,
+    /// Offset after the comment
+    pub end: usize,
+    /// Text between the markers, as written
+    pub body: String,
+    /// Whether only whitespace comes before the comment on its line
+    pub own_line: bool,
+    /// Characters before the comment on its line
+    pub column: usize,
 }
 
 /// An iterator over the lexemes of a source file from an offset on, under fixed token rules.
@@ -115,8 +138,8 @@ impl<'text> Lexer<'text> {
                 start + first.len_utf8(),
             ));
         }
-        if let Some(end) = self.comment_at(start)? {
-            return Ok(Start::Comment(end));
+        if let Some(extent) = self.comment_at(start)? {
+            return Ok(Start::Comment(extent));
         }
         let token = match first {
             '(' => self.simple(TokenKind::OpenParenthesis, start, start + 1),
@@ -153,7 +176,7 @@ impl<'text> Lexer<'text> {
     }
 
     /// The end of a comment that starts here, if one does.
-    fn comment_at(&self, start: usize) -> Outcome<Option<usize>> {
+    fn comment_at(&self, start: usize) -> Outcome<Option<CommentExtent>> {
         let text = self.source.text();
         let rest = &text[start..];
         let line = self
@@ -170,13 +193,25 @@ impl<'text> Lexer<'text> {
             .map(|(open, close)| (open.len(), Some((open, close))));
         match line.chain(block).max_by_key(|(length, _)| *length) {
             None => Ok(None),
-            Some((_, None)) => Ok(Some(
-                rest.find('\n')
-                    .map_or(text.len(), |newline| start + newline),
-            )),
+            Some((length, None)) => {
+                let end = rest
+                    .find('\n')
+                    .map_or(text.len(), |newline| start + newline);
+                Ok(Some(CommentExtent {
+                    body_start: start + length,
+                    body_end: end,
+                    end,
+                }))
+            }
             Some((length, Some((open, close)))) => self
                 .block_comment_end(start + length, open, close, 1)
-                .map(Some)
+                .map(|end| {
+                    Some(CommentExtent {
+                        body_start: start + length,
+                        body_end: end - close.len(),
+                        end,
+                    })
+                })
                 .ok_or_else(|| {
                     self.error(
                         "unterminated-comment",
@@ -369,10 +404,9 @@ impl<'text> Lexer<'text> {
     }
 }
 
-impl Iterator for Lexer<'_> {
-    type Item = Outcome<Lexeme>;
-
-    fn next(&mut self) -> Option<Self::Item> {
+impl Lexer<'_> {
+    /// The next lexeme or comment, with the offset where it starts.
+    fn advance(&mut self) -> Option<Outcome<(usize, Start)>> {
         let text = self.source.text();
         let start = text[self.position..]
             .find(|character: char| character != ' ' && character != '\t')
@@ -382,13 +416,13 @@ impl Iterator for Lexer<'_> {
             return None;
         }
         match self.start_at(start) {
-            Ok(Start::Comment(end)) => {
-                self.position = end;
-                self.next()
+            Ok(Start::Comment(extent)) => {
+                self.position = extent.end;
+                Some(Ok((start, Start::Comment(extent))))
             }
             Ok(Start::Lexeme(lexeme, end)) => {
                 self.position = end;
-                Some(Ok(lexeme))
+                Some(Ok((start, Start::Lexeme(lexeme, end))))
             }
             Err(error) => {
                 self.position = text.len();
@@ -396,6 +430,48 @@ impl Iterator for Lexer<'_> {
             }
         }
     }
+}
+
+impl Iterator for Lexer<'_> {
+    type Item = Outcome<Lexeme>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.advance()? {
+            Ok((_, Start::Comment(_))) => self.next(),
+            Ok((_, Start::Lexeme(lexeme, _))) => Some(Ok(lexeme)),
+            Err(error) => Some(Err(error)),
+        }
+    }
+}
+
+/// The comments that start between two offsets of a source file, read under fixed token
+/// rules, in order.
+pub fn comments(
+    source: &Arc<SourceFile>,
+    start: usize,
+    end: usize,
+    rules: &TokenRules,
+) -> Outcome<Vec<Comment>> {
+    let text = source.text();
+    let mut lexer = Lexer::new(source, start, rules);
+    std::iter::from_fn(|| lexer.advance())
+        .take_while(|scanned| !matches!(scanned, Ok((offset, _)) if *offset >= end))
+        .filter_map(|scanned| match scanned {
+            Ok((offset, Start::Comment(extent))) => {
+                let line_start = text[..offset].rfind('\n').map_or(0, |newline| newline + 1);
+                let before = &text[line_start..offset];
+                Some(Ok(Comment {
+                    start: offset,
+                    end: extent.end,
+                    body: text[extent.body_start..extent.body_end].to_owned(),
+                    own_line: before.trim().is_empty(),
+                    column: before.chars().count(),
+                }))
+            }
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
 }
 
 /// Decodes the escapes of a string literal's contents, which start at `base` in the file.
