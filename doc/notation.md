@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Notation
 
 Notation is the part of the grammar that libraries define: `syntax` rules, mixfix names,

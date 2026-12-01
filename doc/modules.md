@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Modules
 
 A Meta Lisp module is a record. A file is a block, and a file that ends in a binding evaluates

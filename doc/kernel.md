@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Kernel
 
 The kernel is the part of Meta Lisp that lives in the compiler. It has two pieces: a reader,

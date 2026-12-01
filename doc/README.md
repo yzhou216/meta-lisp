@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Meta Lisp design documentation
 
 Meta Lisp is a pure functional language with ML semantics and Lisp structure. Programs are
@@ -44,7 +50,7 @@ Nothing is implemented yet. Source files use the extension `.mlisp`, packages ar
 | [Types](types.md) | Inference, data types, records, `Lazy`, pattern matching, module types |
 | [Modules](modules.md) | Files as records, `import`, `open`, the manifest, separate compilation |
 | [Macros](macros.md) | The `Syntax` type, `quote`, procedural macros, hygiene, purity |
-| [Implementation](implementation.md) | The Rust compiler and interpreter: pipeline, crates, milestones |
+| [Implementation](implementation.md) | The Rust compiler, interpreter and LLVM backend, and the Lean kernel model: pipeline, crates, milestones |
 | [Open questions](open-questions.md) | Decisions not yet made, and provisional ones to confirm |
 
 The reference documents (kernel through macros) are the specification. Where the tour and a

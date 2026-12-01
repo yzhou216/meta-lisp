@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # A tour of Meta Lisp
 
 Meta Lisp is a pure functional language with ML semantics and Lisp structure.  Programs have

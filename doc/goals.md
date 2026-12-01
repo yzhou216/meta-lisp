@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Goals and non-negotiables
 
 Meta Lisp is a pure functional language with ML semantics and Lisp structure. Its types,
@@ -194,7 +200,7 @@ description of scope.
 ## Deferred
 
 These are wanted, but not yet: effects and monads, overloading (type classes or modular
-implicits), first-class modules with type members, a compiled backend, and a language server.
+implicits), first-class modules with type members, native code through LLVM, and a language server.
 Each one has an entry in [open questions](open-questions.md).
 
 ## Judging a proposal

@@ -1,8 +1,17 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Implementation
 
-Meta Lisp is built as one Cargo workspace that holds a compiler and an interpreter. The
-compiler reads a module, expands it to kernel terms, checks it and lowers it, and the
-interpreter evaluates the lowered code. The language is specified in [kernel](kernel.md),
+Meta Lisp is built as one Cargo workspace that holds a compiler, an interpreter and a native
+code generator. The compiler reads a module, expands it to kernel terms, checks it and lowers
+it. The interpreter evaluates lowered code, which is how macros run at compile time and how
+`mlisp run` works. The code generator turns the same lowered code into LLVM IR for native
+executables. A Lean model of the kernel, outside the critical path, specifies the core calculus
+and checks the compiler's output. The language is specified in [kernel](kernel.md),
 [notation](notation.md), [types](types.md), [modules](modules.md), [macros](macros.md),
 [surfaces](surfaces.md) and [prelude](prelude.md), and the compiler adds no language rules of
 its own.
@@ -25,6 +34,8 @@ file in a single pass even though the meaning of each token depends on the lines
 | Check patterns | `patterns` | `TypedModule` | One `DecisionTree` per lambda, diagnostics |
 | Lower | `lowering` | `TypedModule`, decision trees | `LoweredModule` |
 | Evaluate | `evaluator` | `LoweredModule` | `Value` or `Abort` |
+| Generate code | `code-generation` | `LoweredModule` | LLVM IR text, one `.ll` file per module |
+| Link | `command-line` | `.ll` files, runtime library | Native executable, through `clang` |
 | Save | `command-line` | `Outcome` | Cache files, formatted files, standard output |
 
 Reading, parsing and expansion run one line at a time. After each binding line the driver
@@ -60,12 +71,15 @@ immutable output and a list of diagnostics, and only the `command-line` crate to
    |  lowering: decision trees, thunks, closure conversion
    v
  LoweredModule
-   |  evaluator: abstract machine with proper tail calls
-   v
- Value or Abort
-   |  Outcome::save (the only writes)
-   v
- Standard output, cache files, formatted files
+   |                                            |
+   |  evaluator: abstract machine with proper   |  code generation: LLVM IR text
+   |  tail calls (macros, mlisp run)            |  (mlisp build)
+   v                                            v
+ Value or Abort                               .ll files
+   |  Outcome::save (the only writes)           |  Outcome::save runs clang with
+   v                                            v  the runtime library
+ Standard output, cache files,                Native executable
+ formatted files
 ```
 
 ## Cargo workspace layout
@@ -76,6 +90,7 @@ crates/        one directory per crate below, named without the meta-lisp- prefi
 library/       standard/, lisp/ and unicode/ prelude sources
 tests/         Meta Lisp test programs and golden outputs
 fuzz/          cargo-fuzz targets
+model/         Lean 4 model of the kernel, a Lake project
 xtask/         repository tasks that continuous integration runs
 doc/           language and implementation documents
 ```
@@ -93,6 +108,8 @@ doc/           language and implementation documents
 | `patterns` | Exhaustiveness, redundancy, decision trees | `diagnostics`, `kernel`, `resolver`, `types` |
 | `lowering` | Thunks, closure conversion, group environments, the `LoweredModule` format | `kernel`, `resolver`, `types`, `patterns` |
 | `evaluator` | Abstract machine, values, primitives, aborts | `diagnostics`, `tree`, `lowering` |
+| `code-generation` | LLVM IR printing: value layout, calls, decision trees, reference counting operations, symbols | `diagnostics`, `lowering` |
+| `runtime` | Static library linked into native programs: allocation, reference counting, bignums, strings, thunks, generic application, printing, aborts | None; built as a `staticlib` |
 | `printer` | Document algebra, derived printers, formatter, surface converter | `diagnostics`, `tree`, `notation` |
 | `driver` | Manifest, `ProjectSnapshot`, module graph, interface cache, `CompilerOptions`, the trait implementations | Every crate above |
 | `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics` |
@@ -771,6 +788,8 @@ module's initializer and its export list. The format derives `serde` traits for 
 - A lambda with k patterns is a function of arity k. A call with k arguments enters it directly,
   fewer build a partial application, and more call with k and apply the result to the rest.
   Lowering marks every call in tail position.
+- For native code, one more pass inserts reference counting operations
+  ([code generation](#reference-counting)). The interpreter skips it and relies on `Rc`.
 
 ## Evaluator
 
@@ -871,6 +890,99 @@ same size, so functional updates of unique data run in place. The interpreter ca
 step already: `%update` and `%string.append` can use `Rc::get_mut` to write into a unique
 record or string.
 
+## Code generation
+
+The interpreter and the code generator start from the same `LoweredModule`. The interpreter
+keeps three jobs: it runs macros at compile time, it gives `mlisp run` a fast start during
+development, and it is the seed for a compiler written in Meta Lisp, if one is ever written
+([open questions](open-questions.md#self-hosting)). `mlisp build` compiles a program to a native
+executable through LLVM.
+
+### Emitting LLVM IR
+
+The `code-generation` crate prints LLVM IR as text, one `.ll` file per module, and the driver
+runs `clang` on those files and the runtime library. `clang` runs LLVM's optimizer, its code
+generator and the system linker in one step. Printing text keeps LLVM out of the compiler's own
+build: there is no C++ toolchain to install, no binding crate tied to one LLVM release, and
+golden tests compare IR directly. The IR uses only opaque pointers, so it needs LLVM 17 or
+later, and the manifest or a flag can name the `clang` to use. If compile time becomes a problem,
+or if macros should run as native code, `inkwell` can replace the printer behind the same
+interface.
+
+### Values
+
+Every value is one 64-bit word. A word whose lowest bit is 1 is a small integer of 63 bits. A
+word ending in the bits `10` is a constructor without fields, with its tag in the upper bits.
+Any other word points to an 8-byte-aligned heap object. A heap object starts with a header
+holding its reference count, its kind or constructor tag, and its size. Floats are boxed in the
+first version.
+
+`Integer` keeps its arbitrary precision. Arithmetic on two small integers is inline and uses
+`llvm.sadd.with.overflow.i64` and its relatives; on overflow, or when either operand is a
+bignum, it calls the runtime. The interpreter's small integers cover the `i64` range and native
+small integers cover 63 bits, but no program can observe the difference.
+
+A record object points to a shared shape descriptor, the sorted list of its labels. When the
+record type is known at compile time, a field access is a load at a fixed offset. A row-polymorphic
+access searches the shape at run time, as the interpreter does. Passing field offsets as hidden
+parameters would be faster and is later work.
+
+### Calls
+
+Every Meta Lisp function uses LLVM's `tailcc` calling convention, which guarantees that a call
+in tail position is compiled as a jump. Lowering has already marked those calls, and the code
+generator emits them as `tail call tailcc`. The C calling convention appears only at the
+boundary with the runtime library. A continuous-integration test runs `even-odd.mlisp` natively
+on every supported target and checks that the stack stays constant.
+
+Curried functions use the eval/apply model from Marlow and Peyton Jones, "Making a Fast Curry:
+Push/Enter vs. Eval/Apply for Higher-order Languages". A call to a known function with exactly
+its arity is a direct call. Any other call goes through runtime entry points `apply1` to
+`apply4`, which handle partial and over-saturated application, so `add 1 2` allocates nothing. A
+function value is a heap object with a code pointer, an arity and its captured values. The
+members of a recursive group share one environment object, as in the interpreter, and each
+member's code receives a pointer to it.
+
+### Pattern matching, thunks and aborts
+
+A decision tree becomes `switch` instructions on constructor tags, and its join points become
+basic blocks. A thunk is a heap object with a state word. Forcing one is an inline check of the
+state, with a runtime call for a pending thunk. `%abort` and failed primitives call the
+runtime's `abort`, which is marked `noreturn`, prints the reason and the origin, and exits with
+status 2, as the interpreter does.
+
+### Reference counting
+
+A lowering pass that runs only for native code inserts precise `duplicate` and `drop`
+operations in the style of Perceus, so each object is freed as soon as its last use ends. The
+heap is acyclic ([memory](#memory)), so no cycle collector is needed. Reuse analysis, which turns
+a `drop` followed by an allocation of the same size into an in-place update, comes after the
+first native milestone.
+
+### Runtime library
+
+The `runtime` crate is a Rust `staticlib` linked into every native program. It exports C-ABI
+functions for allocation and freeing, bignum arithmetic (with `num-bigint`, as in the
+interpreter), strings, thunk forcing, generic application, `%equal`, `%compare` and `%show` over
+the object layout, and `abort`. Freeing uses an explicit work list, so dropping a long list
+does not recurse. The runtime also provides the program's entry point, which runs the module
+initializers in import order and prints `main` in the main module's surface, as `mlisp run`
+does. The driver embeds the compiled runtime archive the way it embeds `library/`, so
+`mlisp build` needs only `clang` on the machine. `runtime` is the one crate allowed to use
+`unsafe`, and each `unsafe` block has a comment that says why it is sound.
+
+### Symbols and separate compilation
+
+Each module compiles to its own `.ll` and object file, cached next to its interface in
+`build/`. An exported definition's symbol is built from its package, module path and name, with
+every character outside ASCII letters and digits written as its hexadecimal code point, so
+`foldLeft` in `standard/list` becomes `metalisp.standard.list.foldLeft`. The first supported
+targets are x86-64 and AArch64 on Linux and macOS. Debug information (DWARF line tables built
+from spans) is later work.
+
+Macros still run in the interpreter, so phase separation and the expansion limits are
+unchanged. Later, macro modules could be compiled natively and loaded through LLVM's ORC JIT.
+
 ## Incrementality and caching
 
 Version 1 uses a module-level cache of compiled interfaces and code, with no query framework.
@@ -907,6 +1019,7 @@ name when it loads.
 | Command | Does | Writes |
 |---|---|---|
 | `mlisp run [file]` | Checks the program, evaluates the module, prints `main` | Cache, standard output |
+| `mlisp build [file]` | Checks the program and compiles it through LLVM into a native executable | Cache, `.ll` and object files under `build/`, the executable |
 | `mlisp check [files]` | Reads, expands, resolves, infers and checks patterns in every module | Cache, diagnostics |
 | `mlisp expand <file>` | Prints kernel terms as raw kernel s-expressions; `--scopes` adds scope sets | Standard output |
 | `mlisp format [files]` | Reprints files in their own surface; `--check` only lists files that would change | Source files |
@@ -1053,6 +1166,45 @@ Continuous integration fuzzes each target every night for a fixed time, starting
 the test programs and doc examples. `criterion` benchmarks read a generated 10,000-line file in
 each surface and check a 100-module project.
 
+## Kernel model in Lean
+
+The kernel is small enough to model completely, so the repository also holds a Lean 4 project
+under `model/`. It is an executable specification and the place for proofs. The Rust
+implementation never depends on it, and it may lag a milestone behind.
+
+The model covers the explicitly typed kernel: the terms the type checker produces after
+inference and `Lazy` elaboration, with every binder annotated and every polymorphic use
+instantiated. Proving this calculus sound is much less work than proving inference correct,
+and certificate checking, described below, covers inference in practice.
+
+| Part | Contents |
+|---|---|
+| Syntax | Inductive types for kernel terms, patterns, types and the primitive table |
+| Typing | The typing relation, and an executable checker proved to agree with it |
+| Evaluation | A big-step evaluator with fuel, with the interpreter's semantics for aborts and memoized thunks |
+| Type safety | A well-typed term evaluates to a value of its type, aborts, or runs out of fuel; it never gets stuck |
+| Later | Correctness of decision-tree compilation and of closure conversion |
+
+Each primitive is modeled by its type and a reference implementation. `Integer` is Lean's
+`Int` and strings are Lean strings. Floats use Lean's `Float`, and the proofs treat float
+operations as opaque functions.
+
+Two checks connect the model to the Rust implementation:
+
+- Certificate checking. `mlisp expand --typed` prints a module's elaborated, explicitly typed
+  kernel terms as s-expressions, and the model's checker type checks them independently.
+  Continuous integration runs it on every module under `tests/` and `library/`. A Rust
+  inference bug that produces an ill-typed elaboration fails the build, without any proof
+  about inference.
+- Differential testing. The same kernel programs run in the interpreter, as native code, and in
+  the model's evaluator, and all three must produce the same value or the same abort. The inputs
+  are the programs under `tests/kernel/` and well-typed kernel terms generated by a `proptest`
+  strategy.
+
+`model/lean-toolchain` pins the Lean version. Lean releases about once a month and often
+changes its library, so upgrades are deliberate commits. `cargo xtask model` builds the model
+with Lake and runs both checks.
+
 ## Rust style
 
 Code is expression-oriented: iterator chains with `map`, `filter` and `fold`, method chains and
@@ -1066,7 +1218,7 @@ return `Self` and that end in a method producing the configured thing. Names are
 (`Expression`, `Environment`, `Identifier`, `Configuration`). Short label comments omit the
 leading article, start with a capital and have no final period; doc comments are full sentences
 with two spaces after each full stop. Code and comments use no dashes other than hyphens and
-no emojis. Every crate sets `unsafe_code = "forbid"` through the workspace lint table.
+no emojis. Every crate except `runtime` sets `unsafe_code = "forbid"` through the workspace lint table.
 
 ```rust
 /// Settings that choose the prelude and bound the work one compilation may do.  The
@@ -1161,7 +1313,7 @@ arrives in M2. It is done when:
 - `tests/standard/contextual-literals.mlisp` binds `then = 3` and uses it outside an `if`,
 - `tests/standard/template-hygiene.mlisp` shadows a name that the template of the `| ... =>`
   clause rule uses, and `match` still works,
-- `tests/standard/area.mlisp`, the `area` example from [goals](goals.md) with `open Float`, runs,
+- `tests/standard/size.mlisp`, the `size` example from [goals](goals.md), runs,
 - golden diagnostics cover `a == b == c`, mixed associativity at one level and a missing `then`.
 
 M2 adds types, data types, pattern compilation and exhaustiveness. It is done when:
@@ -1212,10 +1364,30 @@ M5 adds procedural macros. It is done when:
   variable, and that a user's binding does not capture a name the macro introduces,
 - `xtask/known-failures.txt` is empty.
 
+M6 adds native code through LLVM. It is done when:
+
+- every program under `tests/kernel/`, `tests/standard/` and `tests/types/`, built with
+  `mlisp build`, prints the same output and exits with the same status as under `mlisp run`,
+- `even-odd.mlisp` makes ten million mutually recursive tail calls natively, with a constant
+  stack, on x86-64 and AArch64,
+- `long-list.mlisp` frees a million-element list without recursion in the runtime, and a leak
+  check finds no live objects at exit,
+- `factorial.mlisp` prints 30! exactly, crossing from small integers to bignums,
+- golden IR tests cover a saturated call, a partial application, a decision tree and a thunk.
+
+The Lean model has its own milestones, each running alongside a compiler milestone:
+
+- L1, with M0: kernel syntax and an untyped evaluator that agrees with the interpreter on
+  `tests/kernel/`,
+- L2, with M2: the typing relation, the checker, the type safety proof, and certificate checking
+  of every test module,
+- L3, with M6: differential testing covers native code as well.
+
 Later work: overloading (type classes or modular implicits), first-class modules with type
-members through 1ML-style elaboration into System F-omega, effects through the `Effect` type, kept out of macros,
-a compiled backend (bytecode first, then Cranelift), Perceus-style reuse, parallel compilation,
-and the language server.
+members through 1ML-style elaboration into System F-omega, effects through the `Effect` type
+(kept out of macros), Perceus-style reuse analysis, hidden field-offset parameters for records,
+native macros through LLVM's ORC JIT, debug information, parallel compilation, and the language
+server.
 
 ## Risks and mitigations
 
@@ -1227,3 +1399,7 @@ and the language server.
 | Rows, levels and equality flags interact inside one unifier | Keep row rewriting in one module with its own property tests; compare inferred schemes with annotated variants to check principality; equality flags touch rows only by propagation |
 | Formatting and conversion need the full front end, because notation and constructor arity depend on imports | The interface cache makes imports cheap; macros are pure, so running them while formatting is safe; a file whose imports fail is left unchanged, with a diagnostic |
 | Imports are found during reading, which limits parallel compilation | The cache records each module's imports; a later build compiles stale modules from that record in parallel and falls back to discovery for changed files |
+| LLVM's textual IR changes between releases | A minimum LLVM version is pinned, and continuous integration builds the IR golden tests with that version and with the newest release |
+| Guaranteed tail calls depend on target support | Supported targets are listed explicitly, and the native `even-odd.mlisp` test runs on each one |
+| The interpreter and native code drift apart | Both consume the same `LoweredModule`, and differential tests compare them on every test program |
+| Lean toolchain changes break the model | The toolchain is pinned, the model is off the critical path, and upgrades are deliberate |

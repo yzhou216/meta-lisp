@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-->
+
 # Open questions
 
 Each entry gives the question, the current position, and the milestone it blocks, where it
@@ -119,18 +125,26 @@ some functions is worth having.
 
 ### Effect system design
 
-Effects will be values of type `Effect a`, interpreted by the runtime, probably as a monad, with a `do` rule in the
-library that desugars to `_>>=_` ([macros](macros.md#do-notation)). Still to decide: monads
+Effects will be values of type `Effect a`, interpreted by the runtime, probably as a monad,
+with a `do` rule in the library that desugars to `_>>=_` ([macros](macros.md#do-notation)). Still to decide: monads
 or algebraic effects, how `main` changes type, and how effects interact with `Lazy`.
 Macros stay pure whatever the answer is.
 
 ## Implementation
 
-### Compiled backend
+### Native code details
 
-The first evaluator is an interpreter. Later options are a bytecode virtual machine, or native
-code through Cranelift. The acyclic heap ([implementation](implementation.md#memory)) leaves
-both open, and in-place reuse in the style of Perceus makes native code more attractive.
+Native code goes through LLVM, emitted as textual IR
+([implementation](implementation.md#code-generation)). Still open: whether to move to `inkwell`
+and an in-process LLVM, whether floats stay boxed or move to NaN boxing, whether macros should
+run natively through ORC, and when Windows becomes a supported target.
+
+### Self-hosting
+
+A compiler written in Meta Lisp would need effects, and probably overloading, before it could
+be written comfortably. The Rust interpreter could run it to compile itself, so building from
+source would never need a downloaded binary. Whether and when to do this is open, and it is not
+part of milestones M0 to M6.
 
 ### Language server
 
