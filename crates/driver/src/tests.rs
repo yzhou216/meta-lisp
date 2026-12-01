@@ -420,3 +420,43 @@ fn lambdas_and_folds() {
     );
     assert_eq!(standard("main = show [Some 1, None]"), "\"[Some 1, None]\"");
 }
+
+#[test]
+fn missing_cases_and_unreachable_clauses_are_errors() {
+    assert_eq!(
+        standard_error(
+            "type Color = | Red | Green | Blue\nname = | Red => \"red\" | Green => \"green\"\nmain = name Red"
+        ),
+        "non-exhaustive-match"
+    );
+    assert_eq!(
+        standard_error(
+            "value option = match option\n  | Nnoe => 0\n  | Some x => x\nmain = value None"
+        ),
+        "unreachable-clause"
+    );
+    assert_eq!(
+        standard_error("first (x :: _) = x\nmain = first [1]"),
+        "non-exhaustive-match"
+    );
+    assert_eq!(
+        standard(
+            "describe = | 0 => \"zero\" | n when n > 0 => \"positive\" | _ => \"negative\"\nmain = describe 5"
+        ),
+        "\"positive\""
+    );
+}
+
+#[test]
+fn the_missing_case_and_the_misspelling_are_named() {
+    let error = standard_program(
+        "type Color = | Red | Green | Blue\nname = | Red => 1 | Green => 2\nmain = name Red",
+    )
+    .expect_err("a case is missing");
+    assert!(error.contains("no clause matches `Blue`"), "{error}");
+    let error = standard_program(
+        "value option = match option\n  | Nnoe => 0\n  | Some x => x\nmain = value None",
+    )
+    .expect_err("a clause is unreachable");
+    assert!(error.contains("did you mean `None`?"), "{error}");
+}

@@ -491,6 +491,7 @@ dependencies = [
  "meta-lisp-evaluator",
  "meta-lisp-expander",
  "meta-lisp-kernel",
+ "meta-lisp-patterns",
  "meta-lisp-resolver",
  "meta-lisp-tree",
  "rayon",
@@ -539,6 +540,16 @@ dependencies = [
  "meta-lisp-diagnostics",
  "meta-lisp-reader",
  "meta-lisp-tree",
+]
+
+[[package]]
+name = "meta-lisp-patterns"
+version = "0.1.0"
+dependencies = [
+ "meta-lisp-diagnostics",
+ "meta-lisp-kernel",
+ "meta-lisp-resolver",
+ "rayon",
 ]
 
 [[package]]

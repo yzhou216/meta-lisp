@@ -24,6 +24,7 @@ use meta_lisp_expander::{
     ExpandedModule, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
 };
 use meta_lisp_kernel::ModuleId;
+use meta_lisp_patterns::{Universe, check_module, module_data};
 use meta_lisp_resolver::{LazyTable, ResolvedModule, resolve_module};
 use meta_lisp_tree::Symbol;
 use rayon::prelude::*;
@@ -85,6 +86,8 @@ pub struct Session<'sources> {
     runtime: Mutex<Context>,
     /// Lazy parameters of every function compiled so far
     lazy: Mutex<LazyTable>,
+    /// Constructors of every data type compiled so far
+    universe: Mutex<Universe>,
 }
 
 fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
@@ -126,6 +129,7 @@ impl<'sources> Session<'sources> {
             finished: Condvar::new(),
             runtime: Mutex::new(Context::default()),
             lazy: Mutex::new(LazyTable::new()),
+            universe: Mutex::new(Universe::kernel()),
         }
     }
 
@@ -287,6 +291,14 @@ impl<'sources> Session<'sources> {
             let mut lazy = lock(&self.lazy);
             *lazy = lazy.clone().union(resolved.lazy.clone());
         }
+        let universe = lock(&self.universe).with_data(&module_data(&resolved));
+        if let Some(problem) = check_module(&resolved, &universe)
+            .into_iter()
+            .find(Diagnostic::is_error)
+        {
+            return Err(Box::new(problem));
+        }
+        *lock(&self.universe) = universe;
         let context = lock(&self.runtime).clone();
         let environment =
             run_groups(&resolved.groups, Environment::new(), &context).map_err(abort_diagnostic)?;
