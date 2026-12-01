@@ -25,6 +25,7 @@ use meta_lisp_expander::{
 };
 use meta_lisp_kernel::ModuleId;
 use meta_lisp_patterns::{Universe, check_module, module_data};
+use meta_lisp_printer::{convert, format};
 use meta_lisp_resolver::{LazyTable, ResolvedModule, resolve_module};
 use meta_lisp_tree::Symbol;
 use meta_lisp_types::{
@@ -33,6 +34,7 @@ use meta_lisp_types::{
 use rayon::prelude::*;
 
 pub use manifest::{Manifest, PreludeChoice};
+pub use meta_lisp_printer::Surface;
 
 use crate::modules::{Claim, Modules};
 
@@ -158,12 +160,96 @@ impl<'sources> Session<'sources> {
     /// surface conversion need.  The modules it imports are compiled as usual, since reading
     /// it needs their notation and their macros.
     pub fn expand_file(&self, path: &Path) -> Outcome<ExpandedModule> {
-        let path = normalized(&self.root.join(path));
-        let id = module_id(&path);
-        let origin = Origin::File(path);
+        let (id, origin) = self.file_origin(path);
         let source = self.read(&origin, None)?;
-        let starting = self.starting_for(&id, &origin)?;
-        expand_module(id, source, &starting, self)
+        self.expand_source(&id, &origin, source)
+    }
+
+    /// A file printed in a surface, for a project whose prelude reads that surface.
+    pub fn convert_file(&self, path: &Path, surface: Surface) -> Outcome<String> {
+        convert(&self.expand_file(path)?, surface)
+    }
+
+    /// A file formatted in the surface its project's prelude reads.
+    pub fn format_file(&self, path: &Path) -> Outcome<String> {
+        let (id, origin) = self.file_origin(path);
+        self.formatted(&id, &origin, self.own_surface()?)
+    }
+
+    fn file_origin(&self, path: &Path) -> (ModuleId, Origin) {
+        let path = normalized(&self.root.join(path));
+        (module_id(&path), Origin::File(path))
+    }
+
+    fn expand_source(
+        &self,
+        id: &ModuleId,
+        origin: &Origin,
+        source: Arc<SourceFile>,
+    ) -> Outcome<ExpandedModule> {
+        let starting = self.starting_for(id, origin)?;
+        expand_module(id.clone(), source, &starting, self)
+    }
+
+    /// The surface the project's prelude reads, which formatting keeps.
+    fn own_surface(&self) -> Outcome<Surface> {
+        match self.manifest.prelude {
+            PreludeChoice::Standard => Ok(Surface::Standard),
+            PreludeChoice::Lisp => Ok(Surface::Lisp),
+            PreludeChoice::None | PreludeChoice::Path(_) => Err(Box::new(
+                Diagnostic::error(
+                    "no-surface",
+                    "formatting needs a project whose prelude is \"standard\" or \"lisp\"",
+                )
+                .with_note("a project with its own prelude has no surface the formatter knows"),
+            )),
+        }
+    }
+
+    /// A module formatted in a surface.  The result is expanded again and must give the same
+    /// kernel terms as the module, so formatting never changes what a module means; a
+    /// difference is a fault of the formatter, reported instead of written.
+    fn formatted(&self, id: &ModuleId, origin: &Origin, surface: Surface) -> Outcome<String> {
+        self.formatted_source(id, origin, self.read(origin, None)?, surface)
+    }
+
+    fn formatted_source(
+        &self,
+        id: &ModuleId,
+        origin: &Origin,
+        source: Arc<SourceFile>,
+        surface: Surface,
+    ) -> Outcome<String> {
+        let expanded = self.expand_source(id, origin, source.clone())?;
+        let text = format(&expanded, surface)?;
+        let fault = |detail: String| {
+            Box::new(
+                Diagnostic::error(
+                    "format-fault",
+                    format!(
+                        "formatting `{}` would change it, so it was left alone",
+                        source.path()
+                    ),
+                )
+                .with_note(detail)
+                .with_hint("this is a fault of the formatter; please report it with the file"),
+            )
+        };
+        let again = self
+            .expand_source(id, origin, SourceFile::new(source.path(), text.as_str()))
+            .map_err(|diagnostic| {
+                fault(format!(
+                    "the formatted text does not read: {}",
+                    diagnostic.message
+                ))
+            })?;
+        if kernel_terms(&again) == kernel_terms(&expanded) {
+            Ok(text)
+        } else {
+            Err(fault(
+                "the formatted text expands to different kernel terms".to_owned(),
+            ))
+        }
     }
 
     /// Compiles several files in parallel.  The prelude is compiled once, before them.

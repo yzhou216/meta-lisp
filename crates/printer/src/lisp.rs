@@ -5,7 +5,7 @@
 //! The Lisp surface printer.  Kernel terms become s-expressions in the forms of
 //! `library/lisp/notation.mlisp`, laid out on one line when they fit.
 
-use meta_lisp_diagnostics::{Outcome, Span};
+use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
@@ -14,8 +14,10 @@ use meta_lisp_kernel::{
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
-    WIDTH, canonical, grouped, joined, opens_lisp_notation, operator, parts, target, unconvertible,
-    without_empty_blocks,
+    Mode, Surface, Unit, WIDTH, canonical,
+    comments::{rendered, start_in, with_unplaced},
+    grouped, opens_lisp_notation, operator, print_module, target, unconvertible,
+    without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
@@ -147,28 +149,47 @@ fn list_elements(expression: &Expression) -> Option<Vec<&Expression>> {
     }
 }
 
+/// Marker of the Lisp surface's line comments
+const MARKER: &str = ";";
+
+#[derive(Clone)]
 struct Printer<'module> {
     bindings: &'module BindingTable,
+    /// Source of the module, where its spans point
+    source: &'module SourceFile,
 }
 
-pub(crate) fn module(module: &ExpandedModule) -> Outcome<String> {
+/// Prints a module.  The comments inside a top-level item go just before it, except a single
+/// comment at the end of a line, which stays at the end of the item.
+pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
     let printer = Printer {
         bindings: &module.exports.bindings,
+        source: &module.source,
     };
-    let (fragments, body) = parts(module);
-    let items = fragments
-        .iter()
-        .map(|fragment| {
-            Ok(printer
-                .fragment(fragment)?
-                .map(|sexp| (Some(fragment), sexp.layout(0))))
-        })
-        .chain(
-            body.iter()
-                .map(|body| Ok(Some((None, printer.expression(body)?.layout(0))))),
-        )
-        .collect::<Outcome<Vec<_>>>()?;
-    Ok(joined(&items.into_iter().flatten().collect::<Vec<_>>()))
+    print_module(
+        module,
+        Surface::Lisp,
+        mode,
+        printer,
+        |printer, _| printer.clone(),
+        |printer, unit, comments| {
+            let sexp = match unit {
+                Unit::Fragment(fragment) => printer.fragment(fragment)?,
+                Unit::Body(body) => Some(printer.expression(body)?),
+            };
+            Ok(match sexp {
+                Some(sexp) => Some(with_unplaced(sexp.layout(0), comments, 0, MARKER)),
+                None if comments.is_empty() => None,
+                None => Some(
+                    comments
+                        .iter()
+                        .flat_map(|comment| rendered(comment, MARKER))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+            })
+        },
+    )
 }
 
 impl Printer<'_> {
@@ -243,7 +264,9 @@ impl Printer<'_> {
     /// A top-level binding, or nothing for a step that only the source surface needs.
     fn fragment(&self, fragment: &Fragment) -> Outcome<Option<Sexp>> {
         match fragment {
-            Fragment::Define { name, value, .. } => self.definition(name, value).map(Some),
+            Fragment::Define { name, value, span } => self
+                .definition(name, value, start_in(self.source, span.as_ref()))
+                .map(Some),
             Fragment::Signature {
                 name, annotation, ..
             } => Ok(Some(list([
@@ -263,9 +286,22 @@ impl Printer<'_> {
         }
     }
 
-    fn definition(&self, name: &Identifier, value: &Expression) -> Outcome<Sexp> {
+    fn definition(
+        &self,
+        name: &Identifier,
+        value: &Expression,
+        start: Option<usize>,
+    ) -> Outcome<Sexp> {
         let spelled = atom(&*name.name);
-        match without_empty_blocks(value) {
+        let value = without_empty_blocks(value);
+        let as_value = matches!(value, Expression::Lambda { .. })
+            && written_as_value(self.source, start, value);
+        match value {
+            // A lambda without an expression form, as one of several clauses and several
+            // parameters is, is written by clauses instead
+            Expression::Lambda { .. } if as_value && self.expression(value).is_ok() => {
+                Ok(list([atom("define"), spelled, self.expression(value)?]))
+            }
             Expression::Lambda { clauses, .. }
                 if clauses.len() == 1 && clauses[0].guard.is_none() =>
             {
@@ -541,7 +577,7 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Sexp
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
         ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
-        ("%open", [_, module]) => Ok(Some(list([atom("open"), raw(module)]))),
+        ("%open", [_, module]) => Ok(Some(list([atom("open"), module_expression(module)]))),
         ("%fixity", [_, associativity, level, names @ ..]) => Ok(Some(list(
             [atom("fixity"), raw(associativity), raw(level)]
                 .into_iter()
@@ -559,10 +595,17 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Sexp
     }
 }
 
+/// The module an `open` names, with the kernel's `%import` spelled `import`.
+fn module_expression(module: &Syntax) -> Sexp {
+    match module.as_group() {
+        Some([head, path]) if head.is_name("%import") => list([atom("import"), raw(path)]),
+        _ => raw(module),
+    }
+}
+
 /// A tree as written in raw form, as the kernel reads module names and spellings.
 fn raw(syntax: &Syntax) -> Sexp {
     match &syntax.kind {
-        SyntaxKind::Name(spelling) if &**spelling == "%import" => atom("import"),
         SyntaxKind::Name(spelling) => atom(&**spelling),
         SyntaxKind::Group(items) => list(items.iter().map(raw)),
         _ => atom(syntax.to_string()),

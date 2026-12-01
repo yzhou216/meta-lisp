@@ -7,8 +7,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Implementation status
 
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
-[implementation](implementation.md#milestones), the Lisp surface, mixing and surface conversion
-from M4, and a first form of the procedural macros of M5. This page lists what works and every place where
+[implementation](implementation.md#milestones), the Lisp surface, mixing, surface conversion
+and the formatter from M4, and a first form of the procedural macros of M5. This page lists what works and every place where
 the code departs from the design documents. Where it departs, the documents describe the
 target, and the entries below say what the code does today.
 
@@ -26,8 +26,9 @@ target, and the entries below say what the code does today.
 | Modules | `import`, `open`, notation export, cycle detection, and parallel compilation of independent files |
 | Macros | `macro` definitions, `quote` and `unquote`, syntax trees as values that keep their scopes |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
-| Conversion | `mlisp convert --to standard` and `--to lisp`, with parentheses only where the fixities in scope need them |
-| Tooling | `mlisp run`, `check`, `expand`, `types` and `convert` |
+| Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
+| Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
+| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert` and `format` |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
@@ -38,7 +39,8 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
 
 - **Templates produce kernel terms.** The shared form tree and the `Form` module from
   [surfaces](surfaces.md#the-shared-form-tree) do not exist yet. Templates build kernel forms
-  directly, so surface conversion works on kernel terms (see below), and there is no formatter.
+  directly, so surface conversion and formatting work on kernel terms and the source around
+  them (see below).
 - **`%list` is a form.** `(%list a b c)` builds a list in expressions and patterns. The design
   has `Form.list`.
 - **`%define` has a function shape.** `(%define (name pattern ...) [guard] body)` defines a
@@ -53,10 +55,15 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
   evaluates the splices when the quote is evaluated.
 - **Steps keep their notation.** Each step in the expanded module records the notation in effect
   after it, and the module records the notation it starts in, so that conversion knows the
-  fixities at every point.
+  fixities and comment markers at every point.
+- **A block that binds nothing is its expression.** A right side on lines of its own expands
+  to the expression, not to a `%let` with no bindings.
 
 ### Notation
 
+- **A repeated group's nodes are located at the group.** What a template builds for one match
+  of a repeated group, such as one clause of a `|` lambda, has the span of that match. The rest
+  of an expansion has the span of the whole rule use.
 - **Continuation lines at the same indentation.** A line continues the line above it when that
   line is not a complete binding and the new line starts with a literal that only something
   already read can expect, such as `else` or a repeated `|`. The design's layout rule treats
@@ -98,18 +105,35 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
 - **No compile-time `Context` and no expansion step limit.** Expansion depth is limited to a
   thousand nested expansions.
 
-### Surface conversion
+### Surface conversion and formatting
 
-The converter in `crates/printer` prints the kernel terms of an expanded module in the target
-surface, where [surfaces](surfaces.md#converting-between-surfaces) has it print the shared form
-tree. The test suite converts programs to the other surface and back, checks that every version
-computes the same `main`, and checks that a second conversion gives the same text.
+The printers in `crates/printer` print the kernel terms of an expanded module, where
+[surfaces](surfaces.md#converting-between-surfaces) has them print the shared form tree.
+`mlisp convert` prints in the other surface, and `mlisp format` prints in the surface of the
+project's prelude. The test suite converts programs to the other surface and back, checks that
+every version computes the same `main`, and checks that a second conversion or formatting
+gives the same text.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that the standard
   rules produce: clause definitions, `if` chains, `match`, blocks, `where`, records, lists and
   tuples. A form that a rule expanded is printed as its expansion, so a Lisp `cond` becomes a
-  lambda with guarded clauses applied to `{}` in the standard surface.
-- **No comments.** Comments and blank lines are lost, because kernel terms do not hold them.
+  lambda with guarded clauses applied to `{}` in the standard surface. Where the source made a
+  choice that kernel terms keep a trace of, the printers follow it: a function written as a
+  name bound to a lambda stays one, and an `if` chain or `|` clauses written across lines stay
+  across lines.
+- **Comments come from the source, not from trivia.** The printers read the comments between
+  the items they print, with the comment markers in effect at each point, and write them with
+  the target surface's marker. A comment on a line of its own goes with the item after it,
+  unless it is indented under the item before it; a comment after code goes with that code's
+  item. The standard printer places comments among the clauses of a definition, the lines of
+  a block and the `|` clauses of a lambda; the Lisp printer places them before the top-level
+  item they are in. A single comment at the end of a line stays at the end of its item.
+- **Blank lines are kept between lines, not inside them.** A blank line between top-level items
+  or between the lines of a block stays; layout inside one expression is the printer's own.
+- **Formatting keeps what it cannot print.** A raw kernel form, an item the printer cannot
+  write, and the rest of a standard-surface file after it opens the Lisp notation stay as
+  written. `mlisp format` expands its result again and refuses it if the kernel terms differ,
+  which is the round-trip check that [surfaces](surfaces.md#the-round-trip-check) describes.
 - **No fallback.** A construct the target surface cannot write is reported with the
   `unconvertible` error instead of being kept in a local open of the source notation. This
   covers syntax and token rules, macro definitions, quotations, as and or patterns in the
@@ -143,5 +167,4 @@ computes the same `main`, and checks that a second conversion gives the same tex
 
 ## Not started
 
-The formatter (M4), a native backend through LLVM (M6), the Lean kernel model, the language
-server, and effects.
+A native backend through LLVM (M6), the Lean kernel model, the language server, and effects.

@@ -859,7 +859,7 @@ fn a_file_that_switches_to_lisp_converts_to_one_surface() {
     let standard = converted(&mixed, Surface::Standard);
     assert_eq!(
         standard,
-        "Geometry = import \"./geometry\"\n\nmain = map Geometry.area [Geometry.Circle 1, Geometry.Square 2]\n"
+        "Geometry = import \"./geometry\"\nmain = map Geometry.area [Geometry.Circle 1, Geometry.Square 2]\n"
     );
     let memory = Memory(HashMap::from([
         (
@@ -952,12 +952,142 @@ fn operators_are_parenthesized_where_precedence_needs_it() {
         ),
         (
             "(define (_<+>_ a b) (+ a b))\n(define main (<+> 1 2))",
-            "_<+>_ a b = a + b\n\nmain = _<+>_ 1 2",
+            "_<+>_ a b = a + b\nmain = _<+>_ 1 2",
         ),
     ]
     .iter()
     .for_each(|(lisp, standard)| {
         assert_eq!(standard_of(lisp), *standard, "{lisp}");
         assert_round_trip(Surface::Lisp, lisp);
+    });
+}
+
+#[test]
+fn comments_follow_the_code_into_the_other_surface() {
+    let program = "-- Squares\nsquare x = x * x -- the square\n\n-- The answer\nmain = square 3\n";
+    let lisp = converted(&compiled_in(Surface::Standard, program), Surface::Lisp);
+    assert_eq!(
+        lisp,
+        "; Squares\n(define (square x) (* x x)) ; the square\n\n; The answer\n(define main (square 3))\n"
+    );
+    assert_eq!(
+        converted(&compiled_in(Surface::Lisp, &lisp), Surface::Standard),
+        program
+    );
+}
+
+/// A file formatted in a project whose prelude reads a surface.
+fn formatted_in(surface: Surface, text: &str) -> String {
+    let prelude = match surface {
+        Surface::Standard => PreludeChoice::Standard,
+        Surface::Lisp => PreludeChoice::Lisp,
+    };
+    let memory = Memory(HashMap::from([(
+        PathBuf::from("/project/main.mlisp"),
+        text.to_owned(),
+    )]));
+    let manifest = Manifest {
+        prelude,
+        ..Manifest::default()
+    };
+    Session::new("/project", manifest, &memory)
+        .format_file(Path::new("main.mlisp"))
+        .unwrap_or_else(|diagnostic| panic!("{}\n{text}", diagnostic.render()))
+}
+
+/// Formatting keeps the meaning, which `format_file` checks, and formatting the result again
+/// changes nothing.
+fn assert_formats(surface: Surface, text: &str) -> String {
+    let once = formatted_in(surface, text);
+    assert_eq!(formatted_in(surface, &once), once, "{text}");
+    once
+}
+
+#[test]
+fn formatting_keeps_meaning_and_is_idempotent() {
+    let commented = "-- A file header
+
+-- Binary search trees
+
+type Tree a = | Leaf | Node (Tree a) a (Tree a)
+
+-- Insertion keeps the tree ordered
+insert : a -> Tree a -> Tree a
+insert item Leaf = Node Leaf item Leaf -- a new leaf
+-- An existing node
+insert item (Node left value right) =
+  if item < value then Node (insert item left) value right
+  else if item > value then Node left value (insert item right)
+  else Node left value right
+
+statistics numbers =
+  -- The sum first
+  total = sum numbers
+  size = length numbers -- never zero here
+
+  -- Then the record
+  { total, size, mean = total / size }
+  -- end of statistics
+
+main = statistics [1, 2, 3] -- the answer
+
+-- The end
+";
+    assert_eq!(assert_formats(Surface::Standard, commented), commented);
+    let reformatted = assert_formats(
+        Surface::Standard,
+        "describe =\n  | 0 => \"none\"\n  -- negative numbers\n  | n when n < 0 => \"negative\"\n  | _ => \"many\"\nmain   =   describe (1  +  2)\n",
+    );
+    assert_eq!(
+        reformatted,
+        "describe =\n  | 0 => \"none\"\n  -- negative numbers\n  | n when n < 0 => \"negative\"\n  | _ => \"many\"\nmain = describe (1 + 2)\n"
+    );
+    [
+        "syntax expression \"twice\" body:expression = body + body\nmain = twice 2",
+        "main = show (quote (x + 1))",
+        "circleArea radius =\n  open Float\n  pi * radius * radius\nmain = circleArea 2.0",
+        "open (import \"lisp/notation\")\n; Lisp from here on\n(define main (+ 1 2))",
+    ]
+    .iter()
+    .for_each(|program| {
+        assert_formats(Surface::Standard, program);
+    });
+    [
+        "; A comment\n(define (square x) (* x x))\n\n(define main (square 3)) ; nine",
+        "(define describe (match-lambda (0 \"none\") (n (when (< n 0)) \"negative\") (_ \"many\")))\n(define main (map describe (list 0 (negate 3) 7)))",
+    ]
+    .iter()
+    .for_each(|program| {
+        assert_formats(Surface::Lisp, program);
+    });
+}
+
+#[test]
+fn the_library_formats() {
+    let memory = Memory::default();
+    let session = Session::new("/project", Manifest::default(), &memory);
+    [
+        ("standard/prelude", Surface::Standard),
+        ("standard/float", Surface::Standard),
+        ("lisp/notation", Surface::Lisp),
+    ]
+    .iter()
+    .for_each(|(name, surface)| {
+        let id = Symbol::from(*name);
+        let origin = Origin::Bundled(name);
+        let once = session
+            .formatted(&id, &origin, *surface)
+            .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+        let twice = session
+            .formatted_source(
+                &id,
+                &origin,
+                SourceFile::new(*name, once.as_str()),
+                *surface,
+            )
+            .unwrap_or_else(|diagnostic| panic!("{}\n{once}", diagnostic.render()));
+        assert_eq!(twice, once, "{name}");
+        // The library is written the way the formatter writes it
+        assert_eq!(once, bundled(name).unwrap_or_default(), "{name}");
     });
 }

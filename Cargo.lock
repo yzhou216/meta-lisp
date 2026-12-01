@@ -475,7 +475,6 @@ dependencies = [
  "clap",
  "meta-lisp-diagnostics",
  "meta-lisp-driver",
- "meta-lisp-printer",
 ]
 
 [[package]]
@@ -562,6 +561,7 @@ dependencies = [
  "meta-lisp-diagnostics",
  "meta-lisp-expander",
  "meta-lisp-kernel",
+ "meta-lisp-reader",
  "meta-lisp-tree",
 ]
 

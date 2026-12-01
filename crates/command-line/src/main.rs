@@ -12,14 +12,13 @@ use std::{
 
 use clap::{Parser, Subcommand, ValueEnum};
 use meta_lisp_diagnostics::Diagnostic;
-use meta_lisp_driver::{Manifest, Session, Sources, kernel_terms, main_value};
-use meta_lisp_printer::{Surface, convert};
+use meta_lisp_driver::{Manifest, Session, Sources, Surface, kernel_terms, main_value};
 
 #[derive(Parser)]
 #[command(
     name = "mlisp",
     version,
-    about = "Runs, checks, expands and converts Meta Lisp programs"
+    about = "Runs, checks, expands, converts and formats Meta Lisp programs"
 )]
 struct Arguments {
     #[command(subcommand)]
@@ -57,6 +56,26 @@ enum Command {
         /// The file to convert
         file: PathBuf,
     },
+    /// Print files formatted in the surface their project's prelude reads
+    Format {
+        /// Rewrite each file that is not formatted, instead of printing it
+        #[arg(long, conflicts_with = "check")]
+        write: bool,
+        /// Name each file that is not formatted, and change nothing
+        #[arg(long)]
+        check: bool,
+        /// Files to format
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+}
+
+/// Rewriting files is a side effect of `format --write`, and only of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormatAction {
+    Print,
+    Write,
+    Check,
 }
 
 /// The surfaces a file can be converted to.
@@ -198,18 +217,43 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
             let session = Session::new(root, manifest, &FileSystem);
-            Ok(
-                match session
-                    .expand_file(&file)
-                    .and_then(|expanded| convert(&expanded, to.into()))
-                {
-                    Ok(text) => {
-                        print!("{text}");
-                        ExitCode::SUCCESS
-                    }
-                    Err(diagnostic) => report(&diagnostic),
-                },
-            )
+            Ok(match session.convert_file(&file, to.into()) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(diagnostic) => report(&diagnostic),
+            })
+        }
+        Command::Format {
+            write,
+            check,
+            files,
+        } => {
+            let action = match (write, check) {
+                (true, _) => FormatAction::Write,
+                (_, true) => FormatAction::Check,
+                _ => FormatAction::Print,
+            };
+            let files = files
+                .iter()
+                .map(|file| absolute(file))
+                .collect::<Result<Vec<_>, _>>()?;
+            let start = files
+                .first()
+                .and_then(|file| file.parent())
+                .map(Path::to_path_buf)
+                .unwrap_or(current);
+            let (root, manifest) = find_manifest(&start)?;
+            let session = Session::new(root, manifest, &FileSystem);
+            let statuses = files
+                .iter()
+                .map(|file| format_one(&session, file, action))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(statuses
+                .into_iter()
+                .find(|status| *status != ExitCode::SUCCESS)
+                .unwrap_or(ExitCode::SUCCESS))
         }
         Command::Expand { file } => {
             let file = absolute(&file)?;
@@ -224,6 +268,31 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 Err(diagnostic) => report(&diagnostic),
             })
         }
+    }
+}
+
+/// Formats one file: prints it, rewrites it when it changes, or reports whether it would.
+fn format_one(session: &Session, file: &Path, action: FormatAction) -> Result<ExitCode, String> {
+    let formatted = match session.format_file(file) {
+        Ok(formatted) => formatted,
+        Err(diagnostic) => return Ok(report(&diagnostic)),
+    };
+    let original = std::fs::read_to_string(file)
+        .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+    match action {
+        FormatAction::Print => {
+            print!("{formatted}");
+            Ok(ExitCode::SUCCESS)
+        }
+        FormatAction::Write if formatted != original => std::fs::write(file, formatted)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(|error| format!("cannot write {}: {error}", file.display())),
+        FormatAction::Write => Ok(ExitCode::SUCCESS),
+        FormatAction::Check if formatted != original => {
+            eprintln!("{} is not formatted", file.display());
+            Ok(ExitCode::from(PROGRAM_ERROR))
+        }
+        FormatAction::Check => Ok(ExitCode::SUCCESS),
     }
 }
 

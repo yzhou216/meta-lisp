@@ -12,7 +12,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use meta_lisp_diagnostics::{Outcome, Span};
+use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
@@ -23,9 +23,17 @@ use meta_lisp_tree::{
 };
 
 use crate::{
-    WIDTH, canonical, hole_count, is_arrow, joined, opens_lisp_notation, operator, parts, target,
-    unconvertible, without_empty_blocks,
+    Mode, Surface, Unit, WIDTH, canonical,
+    comments::{
+        Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
+        start_in, with_unplaced,
+    },
+    hole_count, is_arrow, opens_lisp_notation, operator, print_module, target, unconvertible,
+    without_empty_blocks, written_as_value,
 };
+
+/// Marker of the standard surface's line comments
+const MARKER: &str = "--";
 
 /// How strongly an operator holds its operands, as the parser compares operators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -281,9 +289,11 @@ struct Printer<'module> {
     reserved: &'module HashSet<Symbol>,
     /// Notation in effect where the printer is, for its fixities
     notation: Arc<NotationScope>,
+    /// Source of the module, where its comments are
+    source: &'module SourceFile,
 }
 
-pub(crate) fn module(module: &ExpandedModule) -> Outcome<String> {
+pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
     let bindings = &module.exports.bindings;
     let parts_of_operators = bindings
         .value_names()
@@ -302,26 +312,24 @@ pub(crate) fn module(module: &ExpandedModule) -> Outcome<String> {
         bindings,
         reserved: &reserved,
         notation: module.notation.clone(),
+        source: &module.source,
     };
-    let (fragments, body) = parts(module);
-    let (printer, items) = fragments.iter().try_fold(
-        (printer, Vec::new()),
-        |(printer, items), fragment| -> Outcome<_> {
-            let printed = printer.fragment(fragment, 0)?;
-            Ok((
-                printer.after(fragment),
-                items
-                    .into_iter()
-                    .chain(printed.map(|text| (Some(fragment), text)))
-                    .collect::<Vec<_>>(),
-            ))
-        },
-    )?;
-    let last = body
+    print_module(
+        module,
+        Surface::Standard,
+        mode,
+        printer,
+        Printer::after,
+        |printer, unit, comments| printer.unit(unit, comments),
+    )
+}
+
+/// Lines of comments on their own, one string each, as a block holds them.
+fn comment_lines(comments: &[Comment]) -> Vec<String> {
+    comments
         .iter()
-        .map(|body| Ok((None, printer.lines(body, 0)?.join("\n"))))
-        .collect::<Outcome<Vec<_>>>()?;
-    Ok(joined(&items.into_iter().chain(last).collect::<Vec<_>>()))
+        .flat_map(|comment| rendered(comment, MARKER))
+        .collect()
 }
 
 impl Printer<'_> {
@@ -357,42 +365,112 @@ impl Printer<'_> {
             .map(|fixity| (fixity, elements))
     }
 
-    /// One binding of a block or a module, on as many lines as it needs, the first of them
-    /// without its indentation.  A step that only the source surface needs is left out.
-    fn fragment(&self, fragment: &Fragment, indent: usize) -> Outcome<Option<String>> {
-        match fragment {
-            Fragment::Define { name, value, .. } => self.definition(name, value, indent).map(Some),
-            Fragment::Signature {
-                name, annotation, ..
-            } => Ok(Some(format!(
-                "{} : {}",
-                name.name,
-                self.type_syntax(annotation, Position::Line)?
-            ))),
-            Fragment::Data(data) => self.data(data, indent).map(Some),
-            Fragment::Module { name, path, .. } => Ok(Some(format!(
-                "{} = import {}",
-                name.name,
-                text_literal(path)
-            ))),
-            Fragment::Step {
-                form, syntax, span, ..
-            } => step(form, syntax, span.as_ref()),
+    /// One top-level item, with the comments inside it.
+    fn unit(&self, unit: Unit, comments: &[Comment]) -> Outcome<Option<String>> {
+        match unit {
+            Unit::Fragment(fragment) => self.fragment(fragment, 0, comments),
+            Unit::Body(body) => {
+                let (lines, unplaced) = self.lines(body, 0, comments)?;
+                Ok(Some(with_unplaced(lines.join("\n"), &unplaced, 0, MARKER)))
+            }
         }
     }
 
-    fn definition(&self, name: &Identifier, value: &Expression, indent: usize) -> Outcome<String> {
-        match without_empty_blocks(value) {
-            Expression::Lambda { clauses, .. } => Ok(clauses
-                .iter()
-                .map(|clause| self.clause_definition(name, clause, indent))
-                .collect::<Outcome<Vec<_>>>()?
-                .join(&format!("\n{}", indentation(indent)))),
+    /// One binding of a block or a module, with the comments inside it, on as many lines as it
+    /// needs, the first of them without its indentation.  A step that only the source surface
+    /// needs is left out, apart from its comments.
+    fn fragment(
+        &self,
+        fragment: &Fragment,
+        indent: usize,
+        comments: &[Comment],
+    ) -> Outcome<Option<String>> {
+        let printed = match fragment {
+            Fragment::Define { name, value, span } => {
+                return self
+                    .definition(
+                        name,
+                        value,
+                        start_in(self.source, span.as_ref()),
+                        indent,
+                        comments,
+                    )
+                    .map(Some);
+            }
+            Fragment::Signature {
+                name, annotation, ..
+            } => Some(format!(
+                "{} : {}",
+                name.name,
+                self.type_syntax(annotation, Position::Line)?
+            )),
+            Fragment::Data(data) => Some(self.data(data, indent)?),
+            Fragment::Module { name, path, .. } => {
+                Some(format!("{} = import {}", name.name, text_literal(path)))
+            }
+            Fragment::Step {
+                form, syntax, span, ..
+            } => step(form, syntax, span.as_ref())?,
+        };
+        Ok(match printed {
+            Some(text) => Some(with_unplaced(text, comments, indent, MARKER)),
+            None if comments.is_empty() => None,
+            None => Some(comment_lines(comments).join(&format!("\n{}", indentation(indent)))),
+        })
+    }
+
+    /// The start of an item in the source, for the blank lines around its comments.
+    fn start_of(origin: Option<Origin>) -> usize {
+        origin.map_or(0, |origin| origin.start)
+    }
+
+    fn definition(
+        &self,
+        name: &Identifier,
+        value: &Expression,
+        start: Option<usize>,
+        indent: usize,
+        comments: &[Comment],
+    ) -> Outcome<String> {
+        let value = without_empty_blocks(value);
+        match value {
+            Expression::Lambda { clauses, .. } if !written_as_value(self.source, start, value) => {
+                let origins = clauses
+                    .iter()
+                    .map(|clause| Origin::of_clause(self.source, clause))
+                    .collect::<Vec<_>>();
+                let placed = place(comments, &origins);
+                let printed = clauses
+                    .iter()
+                    .enumerate()
+                    .map(|(index, clause)| {
+                        let text =
+                            self.clause_definition(name, clause, indent, &placed.inner[index])?;
+                        Ok(after_leading(
+                            self.source,
+                            &placed.leading[index],
+                            Self::start_of(origins[index]),
+                            text,
+                            indent,
+                            MARKER,
+                        ))
+                    })
+                    .collect::<Outcome<Vec<_>>>()?;
+                Ok(with_unplaced(
+                    printed.join(&format!("\n{}", indentation(indent))),
+                    &placed.trailing,
+                    indent,
+                    MARKER,
+                ))
+            }
             other => {
                 let header = format!("{} =", name.name);
-                Ok(format!(
-                    "{header}{}",
-                    self.right_side(other, indent, header.len())?
+                let (right, unplaced) = self.right_side(other, indent, header.len(), comments)?;
+                Ok(with_unplaced(
+                    format!("{header}{right}"),
+                    &unplaced,
+                    indent,
+                    MARKER,
                 ))
             }
         }
@@ -405,6 +483,7 @@ impl Printer<'_> {
         name: &Identifier,
         clause: &Clause,
         indent: usize,
+        comments: &[Comment],
     ) -> Outcome<String> {
         let left = match self.fixity(&name.name, clause.patterns.len()) {
             Some((fixity, elements)) => {
@@ -433,9 +512,12 @@ impl Printer<'_> {
             ),
         };
         let header = format!("{left}{} =", self.guard(clause, indent)?);
-        Ok(format!(
-            "{header}{}",
-            self.right_side(&clause.body, indent, header.len())?
+        let (right, unplaced) = self.right_side(&clause.body, indent, header.len(), comments)?;
+        Ok(with_unplaced(
+            format!("{header}{right}"),
+            &unplaced,
+            indent,
+            MARKER,
         ))
     }
 
@@ -457,56 +539,140 @@ impl Printer<'_> {
 
     /// A definition's right side: on the line of its left side when it fits, and otherwise as
     /// lines of their own under it.  An application that ends in `|` clauses keeps its head
-    /// on the line of the left side, with a clause on each line under it.
-    fn right_side(&self, value: &Expression, indent: usize, header: usize) -> Outcome<String> {
+    /// on the line of the left side, with a clause on each line under it.  A block places the
+    /// comments inside it among its lines; any other right side gives them back.
+    fn right_side(
+        &self,
+        value: &Expression,
+        indent: usize,
+        header: usize,
+        comments: &[Comment],
+    ) -> Outcome<(String, Vec<Comment>)> {
         let inner = indent + 2;
         let under = |lines: Vec<String>, at: usize| {
             lines
                 .iter()
-                .map(|line| format!("\n{}{line}", indentation(at)))
+                .map(|line| {
+                    if line.is_empty() {
+                        "\n".to_owned()
+                    } else {
+                        format!("\n{}{line}", indentation(at))
+                    }
+                })
                 .collect::<String>()
         };
         match without_empty_blocks(value) {
             Expression::Let {
                 fragments, body, ..
-            } => Ok(under(self.block(fragments, body, inner)?, inner)),
+            } => Ok((
+                under(self.block(fragments, body, inner, comments)?, inner),
+                Vec::new(),
+            )),
             other => {
                 let flat = self.expression(other, Position::Line, inner)?;
-                if indent + header + 1 + flat.len() <= WIDTH {
-                    return Ok(format!(" {flat}"));
+                if indent + header + 1 + flat.len() <= WIDTH && !self.broken_in_source(other) {
+                    return Ok((format!(" {flat}"), comments.to_vec()));
                 }
                 if self.trailing_clauses(other) {
-                    let lines = self.lines(other, indent + header + 1)?;
+                    let (lines, unplaced) = self.lines(other, indent + header + 1, comments)?;
                     if let Some((head, clauses)) = lines.split_first() {
-                        return Ok(format!(" {head}{}", under(clauses.to_vec(), indent)));
+                        return Ok((
+                            format!(" {head}{}", under(clauses.to_vec(), indent)),
+                            unplaced,
+                        ));
                     }
                 }
-                Ok(under(self.lines(other, inner)?, inner))
+                let (lines, unplaced) = self.lines(other, inner, comments)?;
+                Ok((under(lines, inner), unplaced))
             }
         }
     }
 
-    /// The lines of a block: its bindings, then the expression it ends with.  A step changes
-    /// the notation for the lines after it.
+    /// The lines of a block, with the comments inside it: its bindings, then the expression it
+    /// ends with.  A step changes the notation for the lines after it.  Each string is one
+    /// line, or one binding whose later lines carry their own indentation; an empty string is
+    /// a blank line.
     fn block(
         &self,
         fragments: &[Fragment],
         body: &Expression,
         indent: usize,
+        comments: &[Comment],
     ) -> Outcome<Vec<String>> {
-        let (printer, lines) = fragments.iter().try_fold(
+        let origins = fragments
+            .iter()
+            .map(|fragment| Origin::of_fragment(self.source, fragment))
+            .chain(std::iter::once(Origin::of_expression(self.source, body)))
+            .collect::<Vec<_>>();
+        let placed = place(comments, &origins);
+        // A blank line in the source before a line of the block, or before its comments, stays
+        let separated = |index: usize| {
+            let first = placed.leading[index]
+                .first()
+                .map(|comment| comment.start)
+                .or(origins[index].map(|origin| origin.start));
+            (index > 0 && first.is_some_and(|first| blank_line_before(self.source, first)))
+                .then(String::new)
+        };
+        let (printer, lines) = fragments.iter().enumerate().try_fold(
             (self.clone(), Vec::new()),
-            |(printer, lines), fragment| -> Outcome<_> {
-                let printed = printer.fragment(fragment, indent)?;
+            |(printer, lines), (index, fragment)| -> Outcome<_> {
+                let printed = printer
+                    .fragment(fragment, indent, &placed.inner[index])?
+                    .map(|text| {
+                        after_leading(
+                            self.source,
+                            &placed.leading[index],
+                            Self::start_of(origins[index]),
+                            text,
+                            indent,
+                            MARKER,
+                        )
+                    });
+                let blank = printed.as_ref().and_then(|_| separated(index));
                 Ok((
                     printer.after(fragment),
-                    lines.into_iter().chain(printed).collect::<Vec<_>>(),
+                    lines
+                        .into_iter()
+                        .chain(blank)
+                        .chain(printed)
+                        .collect::<Vec<_>>(),
                 ))
             },
         )?;
+        let last = fragments.len();
+        let (body_lines, unplaced) = printer.lines(body, indent, &placed.inner[last])?;
+        let body_lines = match &unplaced[..] {
+            [single] if !single.own_line && !single.body.contains('\n') => {
+                let count = body_lines.len();
+                body_lines
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, line)| {
+                        if index + 1 == count {
+                            format!("{line} {MARKER}{}", single.body.trim_end())
+                        } else {
+                            line
+                        }
+                    })
+                    .collect()
+            }
+            unplaced => comment_lines(unplaced)
+                .into_iter()
+                .chain(body_lines)
+                .collect::<Vec<_>>(),
+        };
         Ok(lines
             .into_iter()
-            .chain(printer.lines(body, indent)?)
+            .chain(separated(last))
+            .chain(leading_lines(
+                self.source,
+                &placed.leading[last],
+                Self::start_of(origins[last]),
+                MARKER,
+            ))
+            .chain(body_lines)
+            .chain(comment_lines(&placed.trailing))
             .collect())
     }
 
@@ -515,13 +681,18 @@ impl Printer<'_> {
     /// reads a line as continuing the one above it: an `if` chain puts each `else` at the
     /// start of a line, and an application that ends in `|` clauses puts each clause on a
     /// line further in.
-    fn lines(&self, expression: &Expression, indent: usize) -> Outcome<Vec<String>> {
+    fn lines(
+        &self,
+        expression: &Expression,
+        indent: usize,
+        comments: &[Comment],
+    ) -> Outcome<(Vec<String>, Vec<Comment>)> {
         let flat = self.expression(expression, Position::Line, indent)?;
-        if indent + flat.len() <= WIDTH {
-            return Ok(vec![flat]);
+        if indent + flat.len() <= WIDTH && !self.broken_in_source(expression) {
+            return Ok((vec![flat], comments.to_vec()));
         }
         if let Some((branches, otherwise, strength)) = self.if_chain(expression) {
-            return branches
+            let lines = branches
                 .iter()
                 .enumerate()
                 .map(|(index, (condition, result))| {
@@ -543,7 +714,8 @@ impl Printer<'_> {
                     )
                     .map(|text| format!("else {text}")),
                 ))
-                .collect();
+                .collect::<Outcome<Vec<_>>>()?;
+            return Ok((lines, comments.to_vec()));
         }
         match without_empty_blocks(expression) {
             Expression::Apply {
@@ -555,17 +727,98 @@ impl Printer<'_> {
                     .split_last()
                     .expect("an application has arguments");
                 let head = self.plain_application(function, leading, Position::Line, indent)?;
-                let clauses = match without_empty_blocks(lambda) {
+                let (clauses, unplaced) = match without_empty_blocks(lambda) {
                     Expression::Lambda { clauses, span } => {
-                        self.clauses(clauses, span.as_ref(), indent)?
+                        self.clause_lines(clauses, span.as_ref(), indent, comments)?
                     }
-                    _ => Vec::new(),
+                    _ => (Vec::new(), comments.to_vec()),
                 };
-                Ok(std::iter::once(head)
-                    .chain(clauses.into_iter().map(|clause| format!("  {clause}")))
-                    .collect())
+                Ok((
+                    std::iter::once(head)
+                        .chain(clauses.into_iter().map(|clause| format!("  {clause}")))
+                        .collect(),
+                    unplaced,
+                ))
             }
-            _ => Ok(vec![flat]),
+            lambda @ Expression::Lambda { clauses, span } if has_clauses(lambda) => {
+                self.clause_lines(clauses, span.as_ref(), indent, comments)
+            }
+            _ => Ok((vec![flat], comments.to_vec())),
+        }
+    }
+
+    /// The `|` clauses of a lambda, one line each, with the comments among them: a comment
+    /// before a clause goes on a line of its own before it, and a comment at the end of a
+    /// clause's line stays there.  The comments after the last clause are given back.
+    fn clause_lines(
+        &self,
+        clauses: &[Clause],
+        span: Option<&Span>,
+        indent: usize,
+        comments: &[Comment],
+    ) -> Outcome<(Vec<String>, Vec<Comment>)> {
+        let origins = clauses
+            .iter()
+            .map(|clause| Origin::of_clause(self.source, clause))
+            .collect::<Vec<_>>();
+        let placed = place(comments, &origins);
+        let lines = self
+            .clauses(clauses, span, indent)?
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, text)| {
+                let (ending, before) = match &placed.inner[index][..] {
+                    [single] if !single.own_line && !single.body.contains('\n') => {
+                        (Some(single), &[][..])
+                    }
+                    others => (None, others),
+                };
+                let line = match ending {
+                    Some(comment) => format!("{text} {MARKER}{}", comment.body.trim_end()),
+                    None => text,
+                };
+                comment_lines(&placed.leading[index])
+                    .into_iter()
+                    .chain(comment_lines(before))
+                    .chain(std::iter::once(line))
+            })
+            .collect();
+        Ok((lines, placed.trailing))
+    }
+
+    /// Whether the source put part of an expression on a later line than its start: the last
+    /// `else` of an `if` chain, or the `|` clauses of a lambda.  Such an expression stays broken
+    /// across lines.
+    fn broken_in_source(&self, expression: &Expression) -> bool {
+        let line = |span: Option<&Span>| {
+            start_in(self.source, span).map(|start| self.source.location(start).line)
+        };
+        let clause_lines = |clauses: &[Clause]| {
+            clauses
+                .iter()
+                .filter_map(|clause| line(clause.span.as_ref()))
+                .collect::<Vec<_>>()
+        };
+        let Some(start) = line(expression.span()) else {
+            return false;
+        };
+        if let Some((_, otherwise, _)) = self.if_chain(expression) {
+            return line(otherwise.span()).is_some_and(|otherwise| otherwise > start);
+        }
+        match without_empty_blocks(expression) {
+            Expression::Apply { arguments, .. } if self.trailing_clauses(expression) => {
+                match arguments.last().map(without_empty_blocks) {
+                    Some(Expression::Lambda { clauses, .. }) => {
+                        clause_lines(clauses).iter().any(|clause| *clause > start)
+                    }
+                    _ => false,
+                }
+            }
+            Expression::Lambda { clauses, .. } if has_clauses(expression) => {
+                let lines = clause_lines(clauses);
+                lines.windows(2).any(|pair| pair[1] > pair[0])
+            }
+            _ => false,
         }
     }
 
@@ -1109,7 +1362,7 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Stri
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
         ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
-        ("%open", [_, module]) => Ok(Some(format!("open {}", raw(module)))),
+        ("%open", [_, module]) => Ok(Some(format!("open {}", module_expression(module)))),
         ("%fixity", [_, associativity, level, names @ ..]) => {
             let declaration = match associativity.as_name().map(|name| &**name) {
                 Some("left") => "infix left",
@@ -1145,29 +1398,51 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Stri
 /// A raw tree as the standard surface writes a module expression or a spelling.
 fn raw(syntax: &Syntax) -> String {
     match &syntax.kind {
-        SyntaxKind::Name(name) if &**name == "%import" => "import".to_owned(),
         SyntaxKind::Name(name) => name.to_string(),
         SyntaxKind::Group(items) => format!("({})", spaced(items.iter().map(raw))),
         _ => syntax.to_string(),
     }
 }
 
+/// The module an `open` names, with the kernel's `%import` spelled `import`, as the standard
+/// prelude binds it.
+fn module_expression(module: &Syntax) -> String {
+    match module.as_group() {
+        Some([head, path]) if head.is_name("%import") => format!("(import {})", raw(path)),
+        _ => raw(module),
+    }
+}
+
 /// A raw tree read as a type, as the right side of a type alias holds it.
 fn raw_type(syntax: &Syntax, position: Position) -> String {
     match syntax.as_group() {
-        Some([head, parameter, result])
-            if head.is_name("_->_") || head.is_name("->") || head.is_name("%arrow") =>
-        {
-            wrapped(
-                format!(
-                    "{} -> {}",
-                    raw_type(parameter, Position::Operand(Neighbors::default())),
-                    raw_type(result, Position::Line)
-                ),
-                position != Position::Line,
-            )
+        Some([head, parameter, result]) if head.is_name("_->_") || head.is_name("->") => wrapped(
+            format!(
+                "{} -> {}",
+                raw_type(parameter, Position::Operand(Neighbors::default())),
+                raw_type(result, Position::Line)
+            ),
+            position != Position::Line,
+        ),
+        Some([head, fields @ ..]) if head.is_name("%record") => {
+            let fields = fields
+                .iter()
+                .map(|field| match field.as_group() {
+                    Some([label, annotation]) => {
+                        format!("{} : {}", raw(label), raw_type(annotation, Position::Line))
+                    }
+                    _ => raw(field),
+                })
+                .collect::<Vec<_>>();
+            if fields.is_empty() {
+                "{}".to_owned()
+            } else {
+                format!("{{ {} }}", fields.join(", "))
+            }
         }
-        Some([single]) => raw_type(single, position),
+        Some([single]) if single.as_name().is_some_and(|name| !name.starts_with('%')) => {
+            raw(single)
+        }
         Some(items) if !items.is_empty() => wrapped(
             spaced(items.iter().enumerate().map(|(index, item)| {
                 raw_type(
