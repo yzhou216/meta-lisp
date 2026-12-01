@@ -34,7 +34,8 @@ insert x (Node left value right) =
 
 Both expand to the same kernel terms, and one program can mix them.
 
-Nothing is implemented yet. Source files use the extension `.mlisp`, packages are described by
+The compiler and interpreter implement most of the design; [status](status.md) says what
+works. Source files use the extension `.mlisp`, packages are described by
 `mlisp.toml`, and the command-line tool is `mlisp`.
 
 ## Reading order
@@ -52,6 +53,7 @@ Nothing is implemented yet. Source files use the extension `.mlisp`, packages ar
 | [Macros](macros.md) | The `Syntax` type, `quote`, procedural macros, hygiene, purity |
 | [Implementation](implementation.md) | The Rust compiler, interpreter and LLVM backend, and the Lean kernel model: pipeline, crates, milestones |
 | [Open questions](open-questions.md) | Decisions not yet made, and provisional ones to confirm |
+| [Status](status.md) | What the implementation does today, and where it departs from these documents |
 
 The reference documents (kernel through macros) are the specification. Where the tour and a
 reference document disagree, the reference document is right and the tour has a bug.

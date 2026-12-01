@@ -11,5 +11,11 @@ static types, algebraic data types and pattern matching. Code is data, and macro
 hygienic. The compiler reserves no keywords or operators: the standard library defines all of
 them, and any program can redefine them.
 
-The language is in the design phase. The design documentation is in [doc](doc/README.md),
-starting with the [goals](doc/goals.md).
+The design documentation is in [doc](doc/README.md), starting with the
+[goals](doc/goals.md). The compiler and interpreter in `crates/` implement most of it;
+[status](doc/status.md) lists what works.
+
+```sh
+nix develop
+cargo run --bin mlisp -- run program.mlisp
+```
