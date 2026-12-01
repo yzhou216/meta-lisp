@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Text files keep LF line endings in every checkout, as the formatter writes them
+* text=auto eol=lf

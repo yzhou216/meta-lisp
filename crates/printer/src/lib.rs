@@ -285,7 +285,8 @@ fn verbatim(
         })
         .or_else(|| trailing.first().map(|comment| comment.start))
         .map_or(text.len(), |end| line_start(text, end));
-    Some(text[start..end].trim_end().to_owned())
+    // The printers write LF line endings, so text kept as written does too
+    Some(text[start..end].trim_end().replace("\r\n", "\n"))
 }
 
 /// The top-level loop that both printers share.  It places the module's comments among its
@@ -393,7 +394,7 @@ pub(crate) fn print_module<P: Clone>(
                 // After a switch to the other surface, the comments are in its spelling
                 (true, Some(first)) => source.text()[line_start(source.text(), first.start)..]
                     .trim_end()
-                    .to_owned(),
+                    .replace("\r\n", "\n"),
                 _ => placed
                     .trailing
                     .iter()

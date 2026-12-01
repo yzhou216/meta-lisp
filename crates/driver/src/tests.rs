@@ -1091,3 +1091,13 @@ fn the_library_formats() {
         assert_eq!(once, bundled(name).unwrap_or_default(), "{name}");
     });
 }
+
+#[test]
+fn formatting_writes_lf_line_endings() {
+    let program = "-- Squares\r\nsquare x =\r\n  x * x -- the square\r\n\r\nmain = square 3\r\n";
+    let formatted = assert_formats(Surface::Standard, program);
+    assert_eq!(
+        formatted,
+        "-- Squares\nsquare x = x * x -- the square\n\nmain = square 3\n"
+    );
+}
