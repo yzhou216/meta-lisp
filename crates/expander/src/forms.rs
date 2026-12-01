@@ -180,8 +180,11 @@ impl Module<'_> {
             })
             .collect();
         let body = steps.body.unwrap_or_else(|| Expression::Record {
+            // Kernel forms have no value, so the record leaves them out; opening the module still brings
+            // them in
             fields: values
                 .iter()
+                .filter(|(_, target)| !matches!(target, Target::Form(_)))
                 .map(|(name, _)| {
                     let label = Identifier::new(name.clone(), ScopeSet::empty(), None);
                     let reference = Identifier::new(name.clone(), final_scopes.clone(), None);
@@ -223,7 +226,9 @@ impl Module<'_> {
         // Names the current recursive group defines, to reject duplicates
         let mut group_names: Vec<Symbol> = Vec::new();
         let mut index = 0_usize;
-        while let Some(line) = next_line(&sources, &added, &state)? {
+        while let Some(line) = next_line(&sources, &added, &state, &|syntax| {
+            self.fragment_form(syntax, &state).is_some()
+        })? {
             let is_last = !has_more(&line.rest, &state)?;
             sources = line.rest;
             let line_path = path.child(index);
@@ -779,7 +784,10 @@ impl Module<'_> {
                     ..state.clone()
                 };
                 let sources = vec![Source::of_block(block, template.scopes.clone())];
-                let line = next_line(&sources, &ScopeSet::empty(), &reading)?.ok_or_else(|| {
+                let line = next_line(&sources, &ScopeSet::empty(), &reading, &|syntax| {
+                    self.fragment_form(syntax, &reading).is_some()
+                })?
+                .ok_or_else(|| {
                     error(
                         "malformed-syntax",
                         "a template block is empty",

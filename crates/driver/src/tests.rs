@@ -202,3 +202,221 @@ fn import_cycles_are_errors() {
         .expect_err("a cycle fails");
     assert_eq!(error.code, "import-cycle");
 }
+
+/// The value of `main` in a program written with the standard prelude, or the rendered error.
+fn standard_program(text: &str) -> Result<String, String> {
+    let memory = Memory::default();
+    let session = Session::new("/project", Manifest::default(), &memory);
+    session
+        .compile_text("main.mlisp", text)
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.render()))
+}
+
+fn standard(text: &str) -> String {
+    standard_program(text).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn standard_error(text: &str) -> String {
+    match standard_program(text) {
+        Ok(value) => panic!("expected an error, got {value}"),
+        Err(error) => error.split(':').next().unwrap_or_default().to_owned(),
+    }
+}
+
+#[test]
+fn operators_follow_the_prelude_table() {
+    assert_eq!(standard("main = 1 + 2 * 3"), "7");
+    assert_eq!(standard("main = 1 + 2 * 3 == 7"), "True");
+    assert_eq!(standard("main = - 1 + 2"), "1");
+    assert_eq!(standard("main = 10 - 3 - 2"), "5");
+    assert_eq!(standard("main = 1 :: 2 :: Nil"), "[1, 2]");
+    assert_eq!(standard("main = (1, \"one\")"), "(1, \"one\")");
+    assert_eq!(
+        standard("main = [1, 2, 3] |> map (x => x * 10)"),
+        "[10, 20, 30]"
+    );
+    assert_eq!(standard_error("main = 1 == 2 == 3"), "parse");
+}
+
+#[test]
+fn if_is_a_function_with_lazy_branches() {
+    let program = "factorial n = if n == 0 then 1 else n * factorial (n - 1)
+main = factorial 20";
+    assert_eq!(standard(program), "2432902008176640000");
+    assert_eq!(
+        standard("main = if 1 < 2 then \"yes\" else abort \"never\""),
+        "\"yes\""
+    );
+    assert_eq!(standard("main = False && abort \"never\""), "False");
+    assert_eq!(
+        standard("main = if 2 < 1 then 1 else if 3 < 2 then 2 else 3"),
+        "3"
+    );
+}
+
+#[test]
+fn data_types_and_clauses() {
+    let program = "type Tree a =
+  | Leaf
+  | Node (Tree a) a (Tree a)
+
+insert x Leaf = Node Leaf x Leaf
+insert x (Node left value right) =
+  if x < value then Node (insert x left) value right
+  else if x > value then Node left value (insert x right)
+  else Node left value right
+
+toList Leaf = Nil
+toList (Node left value right) = append (toList left) (value :: toList right)
+
+main = [5, 2, 8, 1, 5] |> foldLeft (tree x => insert x tree) Leaf |> toList";
+    assert_eq!(standard(program), "[1, 2, 5, 8]");
+}
+
+#[test]
+fn match_and_multi_clause_lambdas() {
+    let program = "type Shape =
+  | Circle Integer
+  | Rectangle Integer Integer
+
+area shape = match shape
+  | Circle radius => 3 * radius * radius
+  | Rectangle width height => width * height
+
+describe =
+  | 0 => \"none\"
+  | 1 => \"one\"
+  | n when n < 0 => \"negative\"
+  | _ => \"many\"
+
+main = (map area [Circle 1, Rectangle 2 3], map describe [0, 1, - 5, 7])";
+    assert_eq!(
+        standard(program),
+        "([3, 6], [\"none\", \"one\", \"negative\", \"many\"])"
+    );
+}
+
+#[test]
+fn records_with_punning_updates_and_projection() {
+    let program = "ada = { name = \"Ada\", age = 36 }
+older = { ada with age = 37 }
+summary person =
+  name = person.name
+  age = person.age
+  { name, age }
+main = (summary older, ada.age)";
+    assert_eq!(standard(program), "({ age = 37, name = \"Ada\" }, 36)");
+    assert_eq!(standard("main = {}"), "{}");
+}
+
+#[test]
+fn where_binds_after_the_body() {
+    let program = "sumOfSquares a b = square a + square b
+  where square x = x * x
+
+average numbers = total / size
+  where
+    total = sum numbers
+    size = length numbers
+
+main = (sumOfSquares 3 4, average [2, 4, 9])";
+    assert_eq!(standard(program), "(25, 5)");
+}
+
+#[test]
+fn blocks_are_nested_lets() {
+    let program = "greet person =
+  title = if person.formal then \"Dr. \" else \"\"
+  name = title ++ person.name
+  \"Hello, \" ++ name ++ \"!\"
+main = greet { formal = True, name = \"Hopper\" }";
+    assert_eq!(standard(program), "\"Hello, Dr. Hopper!\"");
+}
+
+#[test]
+fn literal_tokens_are_contextual() {
+    let program = "then = 3
+ready = True
+main = if ready then (then) else 0";
+    assert_eq!(standard(program), "3");
+}
+
+#[test]
+fn fixity_is_scoped_and_belongs_to_the_spelling() {
+    let program = "leftToRight a b c =
+  infix left 7 _+_
+  a + b * c
+main = (leftToRight 1 2 3, 1 + 2 * 3)";
+    assert_eq!(standard(program), "(9, 7)");
+    let shadowed = "joined a b =
+  x + y = x ++ y
+  a + b
+main = joined \"con\" \"cat\"";
+    assert_eq!(standard(shadowed), "\"concat\"");
+}
+
+#[test]
+fn templates_keep_their_meaning_where_names_are_shadowed() {
+    let program = "syntax expression \"unless\" condition:expression \"then\" body:expression \"else\" other:expression =
+  if condition then other else body
+
+check ready =
+  if_then_else_ = 0
+  unless ready then 1 else 2
+
+main = (check True, check False)";
+    assert_eq!(standard(program), "(2, 1)");
+}
+
+#[test]
+fn template_binders_do_not_capture_use_site_names() {
+    let program = "syntax expression \"withDefault\" option:expression \"or\" fallback:expression =
+  match option
+    | Some value => value
+    | None => fallback
+
+lookup value = withDefault None or value
+main = lookup 42";
+    assert_eq!(standard(program), "42");
+}
+
+#[test]
+fn new_operators_with_lazy_signatures() {
+    let program = "infix right 1 _?_:_
+_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+True ? whenTrue : _ = whenTrue
+False ? _ : whenFalse = whenFalse
+
+safeDivide x y = y == 0 ? 0 : x / y
+main = (safeDivide 10 2, safeDivide 1 0)";
+    assert_eq!(standard(program), "(5, 0)");
+}
+
+#[test]
+fn opening_float_shadows_the_operators() {
+    let program = "circleArea radius =
+  open Float
+  pi * radius * radius
+main = circleArea 2.0";
+    assert_eq!(standard(program), "12.566370614359172");
+}
+
+#[test]
+fn lambdas_and_folds() {
+    assert_eq!(
+        standard(
+            "main = foldLeft (total item => total + item.price) 0 [{ price = 3 }, { price = 4 }]"
+        ),
+        "7"
+    );
+    assert_eq!(
+        standard("main = map (| Some x => x | None => 0) [Some 1, None]"),
+        "[1, 0]"
+    );
+    assert_eq!(
+        standard("main = range 1 5 |> filter (x => remainder x 2 == 1) |> reverse"),
+        "[5, 3, 1]"
+    );
+    assert_eq!(standard("main = show [Some 1, None]"), "\"[Some 1, None]\"");
+}

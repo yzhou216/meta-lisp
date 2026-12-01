@@ -367,6 +367,23 @@ impl NotationScope {
                 .any(|fixity| fixity.parts().any(|part| &**part == spelling))
     }
 
+    /// Whether a line that starts with this spelling continues the line before it: the
+    /// spelling is a literal that some rule or operator expects after something it has already
+    /// read, such as `else`, a repeated `|`, or an infix operator.
+    pub fn continues_line(&self, spelling: &str) -> bool {
+        let in_rules = self
+            .rules
+            .iter()
+            .any(|rule| literal_after_start(&rule.pieces, spelling, true));
+        let in_operators = self.mixfix
+            && self.fixities.values().any(|fixity| {
+                fixity.elements.iter().skip(1).any(
+                    |element| matches!(element, MixfixElement::Part(part) if &**part == spelling),
+                )
+            });
+        in_rules || in_operators
+    }
+
     /// Whether a spelling indexes an operator or a rule that continues an expression already
     /// read, so that it cannot start an argument.
     pub fn indexes_continuation(&self, spelling: &str) -> bool {
@@ -379,6 +396,29 @@ impl NotationScope {
                 .iter()
                 .any(|rule| rule_continuation_index(rule) == Some(spelling))
     }
+}
+
+/// Whether a literal appears in pieces anywhere except as the very first piece of a rule.  A
+/// repeated group's own first literal counts, since it follows the group's previous match.
+fn literal_after_start(pieces: &[Piece], spelling: &str, at_start: bool) -> bool {
+    pieces.iter().enumerate().any(|(index, piece)| {
+        let first = at_start && index == 0;
+        match piece {
+            Piece::Literal(literal) => !first && &**literal == spelling,
+            Piece::Separated { separator, .. } => &**separator == spelling,
+            Piece::Group {
+                alternatives,
+                repeat,
+                ..
+            } => {
+                let repeats = matches!(repeat, Repeat::OneOrMore | Repeat::ZeroOrMore);
+                alternatives.iter().any(|alternative| {
+                    literal_after_start(alternative, spelling, first && !repeats)
+                })
+            }
+            Piece::Hole { .. } => false,
+        }
+    })
 }
 
 /// The literal that follows the leading holes of a rule that starts with a hole.

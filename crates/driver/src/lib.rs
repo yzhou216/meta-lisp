@@ -38,10 +38,16 @@ pub trait Sources: Sync {
 }
 
 /// Library modules that ship inside the tool.
-const BUNDLED: &[(&str, &str)] = &[(
-    "standard/prelude",
-    include_str!("../../../library/standard/prelude.mlisp"),
-)];
+const BUNDLED: &[(&str, &str)] = &[
+    (
+        "standard/prelude",
+        include_str!("../../../library/standard/prelude.mlisp"),
+    ),
+    (
+        "standard/float",
+        include_str!("../../../library/standard/float.mlisp"),
+    ),
+];
 
 fn bundled(name: &str) -> Option<&'static str> {
     BUNDLED

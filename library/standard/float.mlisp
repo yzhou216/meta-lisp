@@ -1,0 +1,18 @@
+(%token comment "--")
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Floating-point arithmetic.  The prelude binds this module to `Float`, and `open Float` makes
+-- the operators below shadow the integer ones; their fixity is the spelling's, so it stays.
+
+(%define _+_ %float.add)
+(%define _-_ %float.subtract)
+(%define _*_ %float.multiply)
+(%define _/_ %float.divide)
+(%define -_ (%lambda (%clause (x) (%float.subtract 0.0 x))))
+(%define squareRoot %float.squareRoot)
+(%define fromInteger %float.fromInteger)
+(%define truncate %float.truncate)
+(%define toString %float.toString)
+(%define pi 3.141592653589793)
