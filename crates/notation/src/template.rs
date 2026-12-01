@@ -30,6 +30,19 @@ struct Instantiation<'rule> {
     use_span: Option<Span>,
 }
 
+/// The source a match covers: the smallest span around everything its holes matched.
+fn matched_span(bindings: &Bindings) -> Option<Span> {
+    bindings
+        .values()
+        .flat_map(|matched| match matched {
+            Matched::Single(syntax) => syntax.span.iter().cloned().collect::<Vec<_>>(),
+            Matched::Sequence(items) => items.iter().filter_map(|item| item.span.clone()).collect(),
+            Matched::Groups(groups) => groups.iter().filter_map(matched_span).collect(),
+            Matched::Absent => Vec::new(),
+        })
+        .reduce(|covered, span| covered.join(&span))
+}
+
 /// The rule's template with its holes filled in.
 pub fn instantiate(
     rule: &SyntaxRule,
@@ -109,7 +122,8 @@ impl Instantiation<'_> {
     }
 
     /// `(%each name template)`: the template once for each match of a repeated or optional
-    /// group, with that match's holes in scope.
+    /// group, with that match's holes in scope.  What the template builds for one match is
+    /// located at that match, so each clause of a `|` lambda has a span of its own.
     fn each(&self, syntax: &Syntax, items: &[Syntax], bindings: &Bindings) -> Outcome<Vec<Syntax>> {
         let malformed = || {
             Box::new(
@@ -127,7 +141,14 @@ impl Instantiation<'_> {
         match bindings.get(name) {
             Some(Matched::Groups(matches)) => Ok(matches
                 .iter()
-                .map(|group| self.items(template, &group.clone().union(bindings.clone())))
+                .map(|group| {
+                    let located = Instantiation {
+                        rule: self.rule,
+                        introduction: self.introduction,
+                        use_span: matched_span(group).or_else(|| self.use_span.clone()),
+                    };
+                    located.items(template, &group.clone().union(bindings.clone()))
+                })
                 .collect::<Outcome<Vec<_>>>()?
                 .into_iter()
                 .flatten()
