@@ -43,7 +43,7 @@ pub(crate) fn lazy_functions(fragments: &[Fragment], bindings: &BindingTable) ->
 }
 
 enum View {
-    Arrow(TypeSyntax, TypeSyntax),
+    Arrow(Box<TypeSyntax>, Box<TypeSyntax>),
     Lazy,
     Other,
 }
@@ -78,7 +78,7 @@ fn view(annotation: &TypeSyntax, bindings: &BindingTable, depth: usize) -> View 
     match bindings.resolve_type(head) {
         Resolution::Found(binding) => match (&binding.target, arguments.as_slice()) {
             (TypeTarget::Kernel(KernelType::Arrow), [parameter, result]) => {
-                View::Arrow(parameter.clone(), result.clone())
+                View::Arrow(Box::new(parameter.clone()), Box::new(result.clone()))
             }
             (TypeTarget::Kernel(KernelType::Lazy), [_]) => View::Lazy,
             (TypeTarget::Alias(definition), arguments)

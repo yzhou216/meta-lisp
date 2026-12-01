@@ -122,7 +122,7 @@ fn children(term: &Term) -> Vec<Child<'_>> {
             function,
             arguments,
             ..
-        } => std::iter::once(Child::Term(&**function))
+        } => std::iter::once(Child::Term(function))
             .chain(arguments.iter().map(Child::Term))
             .collect(),
         Term::Lambda(lambda) => lambda
@@ -133,17 +133,17 @@ fn children(term: &Term) -> Vec<Child<'_>> {
                     .guard
                     .iter()
                     .map(|guard| Child::Term(&guard.expression))
-                    .chain([Child::Term(&*clause.body)])
+                    .chain([Child::Term(&clause.body)])
             })
             .collect(),
         Term::Let { groups, body } => groups
             .iter()
             .map(Child::Group)
-            .chain([Child::Term(&**body)])
+            .chain([Child::Term(body)])
             .collect(),
         Term::Record { fields, .. } => fields.iter().map(|(_, value)| Child::Term(value)).collect(),
         Term::Field { record, .. } => vec![Child::Term(record)],
-        Term::Update { record, fields, .. } => std::iter::once(Child::Term(&**record))
+        Term::Update { record, fields, .. } => std::iter::once(Child::Term(record))
             .chain(fields.iter().map(|(_, value)| Child::Term(value)))
             .collect(),
         Term::Annotate { term, .. } | Term::Delay(term) | Term::Force(term) => {
@@ -527,22 +527,27 @@ fn check_lambda(lambda: &Lambda, universe: &Universe) -> Vec<Diagnostic> {
             .map(|(row, _)| row.clone())
             .collect()
     };
-    let redundant = lambda.clauses.iter().enumerate().filter_map(|(index, clause)| {
-        (!useful(&unguarded_before(index), &rows[index].0, universe)).then(|| {
-            let diagnostic = Diagnostic::error(
-                "unreachable-clause",
-                format!("clause {} can never be chosen", index + 1),
-            )
-            .at_optional(clause.span.clone().or_else(|| lambda.span.clone()))
-            .with_note("the clauses before it already match every value it matches");
-            match misspelled_constructor(lambda, index, universe) {
-                Some((variable, constructor)) => diagnostic.with_hint(format!(
-                    "`{variable}` is not a constructor in scope, so it is a new variable that matches every value; did you mean `{constructor}`?"
-                )),
-                None => diagnostic,
-            }
-        })
-    });
+    let unreachable = |(index, clause): (usize, &meta_lisp_resolver::Clause)| {
+        let diagnostic = Diagnostic::error(
+            "unreachable-clause",
+            format!("clause {} can never be chosen", index + 1),
+        )
+        .at_optional(clause.span.clone().or_else(|| lambda.span.clone()))
+        .with_note("the clauses before it already match every value it matches");
+        match misspelled_constructor(lambda, index, universe) {
+            Some((variable, constructor)) => diagnostic.with_hint(format!(
+                "`{variable}` is not a constructor in scope, so it is a new variable that \
+                 matches every value; did you mean `{constructor}`?"
+            )),
+            None => diagnostic,
+        }
+    };
+    let redundant = lambda
+        .clauses
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !useful(&unguarded_before(*index), &rows[*index].0, universe))
+        .map(unreachable);
     let all_unguarded = unguarded_before(rows.len());
     let exhaustive = missing(&all_unguarded, lambda.arity, universe).map(|witness| {
         Diagnostic::error(
