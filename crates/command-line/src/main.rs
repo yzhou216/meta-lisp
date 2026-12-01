@@ -15,7 +15,11 @@ use meta_lisp_diagnostics::Diagnostic;
 use meta_lisp_driver::{Manifest, Session, Sources, kernel_terms, main_value};
 
 #[derive(Parser)]
-#[command(name = "mlisp", version, about = "Runs, checks and expands Meta Lisp programs")]
+#[command(
+    name = "mlisp",
+    version,
+    about = "Runs, checks and expands Meta Lisp programs"
+)]
 struct Arguments {
     #[command(subcommand)]
     command: Command,
@@ -92,7 +96,10 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
     match arguments.command {
         Command::Run { file } => {
             let start = match &file {
-                Some(file) => absolute(file)?.parent().map(Path::to_path_buf).unwrap_or(current),
+                Some(file) => absolute(file)?
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or(current),
                 None => current,
             };
             let (root, manifest) = find_manifest(&start)?;

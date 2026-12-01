@@ -19,7 +19,7 @@ use meta_lisp_tree::{Symbol, Syntax, SyntaxKind};
 
 use crate::{
     primitives::{self, Failure},
-    value::{Environment, Function, GroupInstance, Value, compare},
+    value::{Environment, Function, GroupInstance, Thunk, Value, compare},
 };
 
 /// Why evaluation stopped without a value.  Nothing in a program can catch it.
@@ -85,6 +85,10 @@ enum Frame {
         label: Symbol,
         span: Option<Span>,
     },
+    /// A value to force when it is a thunk
+    Force,
+    /// A thunk being computed, which remembers its value
+    Memoize(Arc<Thunk>),
     UpdateRecord {
         fields: Arc<[(Symbol, Term)]>,
         environment: Environment,
@@ -345,6 +349,19 @@ fn evaluate_term(
         )),
         Term::Annotate { term, .. } => Ok(evaluate((*term).clone(), environment, continuation)),
         Term::Quote(syntax) => Ok(give(tree_value(&syntax), continuation)),
+        Term::Delay(term) => Ok(give(
+            Value::Thunk(Arc::new(Thunk {
+                term: (*term).clone(),
+                environment,
+                value: OnceLock::new(),
+            })),
+            continuation,
+        )),
+        Term::Force(term) => Ok(evaluate(
+            (*term).clone(),
+            environment,
+            continuation.push(Frame::Force),
+        )),
     }
 }
 
@@ -568,6 +585,21 @@ fn resume(frame: Frame, value: Value, continuation: Continuation) -> Result<Step
                 span.as_ref(),
             )),
         },
+        Frame::Force => match value {
+            Value::Thunk(thunk) => match thunk.value.get() {
+                Some(remembered) => Ok(give(remembered.clone(), continuation)),
+                None => Ok(evaluate(
+                    thunk.term.clone(),
+                    thunk.environment.clone(),
+                    continuation.push(Frame::Memoize(thunk.clone())),
+                )),
+            },
+            other => Ok(give(other, continuation)),
+        },
+        Frame::Memoize(thunk) => {
+            let _ = thunk.value.set(value.clone());
+            Ok(give(value, continuation))
+        }
         Frame::UpdateRecord {
             fields,
             environment,

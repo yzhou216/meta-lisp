@@ -24,7 +24,7 @@ use meta_lisp_expander::{
     ExpandedModule, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
 };
 use meta_lisp_kernel::ModuleId;
-use meta_lisp_resolver::{ResolvedModule, resolve_module};
+use meta_lisp_resolver::{LazyTable, ResolvedModule, resolve_module};
 use meta_lisp_tree::Symbol;
 use rayon::prelude::*;
 
@@ -77,6 +77,8 @@ pub struct Session<'sources> {
     modules: Mutex<Modules>,
     finished: Condvar,
     runtime: Mutex<Context>,
+    /// Lazy parameters of every function compiled so far
+    lazy: Mutex<LazyTable>,
 }
 
 fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
@@ -117,6 +119,7 @@ impl<'sources> Session<'sources> {
             modules: Mutex::new(Modules::default()),
             finished: Condvar::new(),
             runtime: Mutex::new(Context::default()),
+            lazy: Mutex::new(LazyTable::new()),
         }
     }
 
@@ -267,10 +270,20 @@ impl<'sources> Session<'sources> {
 
     fn compile(&self, id: ModuleId, source: Arc<SourceFile>, starting: &Starting) -> Compiled {
         let expanded = expand_module(id.clone(), source, starting, self)?;
-        let resolved = resolve_module(id.clone(), &expanded.body, &expanded.exports.bindings)?;
+        let known_lazy = lock(&self.lazy).clone();
+        let resolved = resolve_module(
+            id.clone(),
+            &expanded.body,
+            &expanded.exports.bindings,
+            &known_lazy,
+        )?;
+        {
+            let mut lazy = lock(&self.lazy);
+            *lazy = lazy.clone().union(resolved.lazy.clone());
+        }
         let context = lock(&self.runtime).clone();
-        let environment = run_groups(&resolved.groups, Environment::new(), &context)
-            .map_err(abort_diagnostic)?;
+        let environment =
+            run_groups(&resolved.groups, Environment::new(), &context).map_err(abort_diagnostic)?;
         let value = run(&resolved.body, environment.clone(), &context).map_err(abort_diagnostic)?;
         {
             let mut runtime = lock(&self.runtime);
@@ -343,10 +356,7 @@ impl ModuleLoader for Session<'_> {
 /// The value a program shows: its `main` field when the module is a record that has one.
 pub fn main_value(value: &Value) -> Value {
     match value {
-        Value::Record(record) => record
-            .get("main")
-            .cloned()
-            .unwrap_or_else(|| value.clone()),
+        Value::Record(record) => record.get("main").cloned().unwrap_or_else(|| value.clone()),
         other => other.clone(),
     }
 }

@@ -55,6 +55,10 @@ pub enum Term {
         span: Option<Span>,
     },
     Quote(Syntax),
+    /// An argument passed to a lazy parameter, evaluated when it is first forced
+    Delay(Arc<Term>),
+    /// A use of a lazy parameter
+    Force(Arc<Term>),
 }
 
 impl Term {
@@ -72,6 +76,7 @@ impl Term {
             Term::Lambda(lambda) => lambda.span.as_ref(),
             Term::Let { body, .. } => body.span(),
             Term::Quote(syntax) => syntax.span.as_ref(),
+            Term::Delay(inner) | Term::Force(inner) => inner.span(),
             Term::PrimitiveRecord(_) | Term::Module(_) => None,
         }
     }
@@ -193,4 +198,6 @@ pub struct ResolvedModule {
     pub groups: Arc<[Group]>,
     pub body: Term,
     pub bindings: BindingTable,
+    /// Lazy parameters of the module's own functions
+    pub lazy: crate::LazyTable,
 }

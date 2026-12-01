@@ -27,6 +27,16 @@ pub enum Value {
     Constructed(Arc<Constructed>),
     Record(Arc<OrdMap<Symbol, Value>>),
     Function(Arc<Function>),
+    /// An argument of a lazy parameter, computed when first forced and then remembered
+    Thunk(Arc<Thunk>),
+}
+
+/// A delayed computation.  Memoizing it is the evaluator's only mutation of a value, and no
+/// program can observe it, since evaluation is pure.
+pub struct Thunk {
+    pub term: meta_lisp_resolver::Term,
+    pub environment: Environment,
+    pub value: OnceLock<Value>,
 }
 
 /// A value built by a constructor.
@@ -197,6 +207,9 @@ pub fn compare(first: &Value, second: &Value) -> Result<Ordering, String> {
                 }
                 other => other,
             },
+            (Value::Thunk(_), _) | (_, Value::Thunk(_)) => {
+                return Err("lazy values cannot be compared".to_owned());
+            }
             (Value::Function(_), _) | (_, Value::Function(_)) => {
                 return Err("functions cannot be compared".to_owned());
             }
@@ -243,6 +256,7 @@ pub fn show(value: &Value) -> String {
                 .join(", ")
         ),
         Value::Function(_) => "<function>".to_owned(),
+        Value::Thunk(thunk) => thunk.value.get().map_or_else(|| "<thunk>".to_owned(), show),
         Value::Constructed(constructed) => match value.list_elements() {
             Some(elements) => format!(
                 "[{}]",

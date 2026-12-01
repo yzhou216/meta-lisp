@@ -14,7 +14,9 @@ use crate::Compiled;
 
 enum Slot {
     /// Being compiled, by the thread that is compiling `importer` when there is one
-    Compiling { importer: Option<ModuleId> },
+    Compiling {
+        importer: Option<ModuleId>,
+    },
     Done(Compiled),
 }
 
@@ -77,17 +79,15 @@ impl Modules {
     /// The cycle that `importer` waiting for `id` would close, if it would close one.
     fn cycle(&self, id: &ModuleId, importer: Option<&ModuleId>) -> Option<Vec<ModuleId>> {
         let importer = importer?;
-        self.path(id, importer, &[]).map(|path| {
-            path.into_iter()
-                .chain([id.clone()])
-                .collect()
-        })
+        self.path(id, importer, &[])
+            .map(|path| path.into_iter().chain([id.clone()]).collect())
     }
 
     /// Whether a request must wait: another thread is compiling the module, and waiting for it
     /// would not close a cycle.
     pub(crate) fn must_wait(&self, id: &ModuleId, importer: Option<&ModuleId>) -> bool {
-        matches!(self.slots.get(id), Some(Slot::Compiling { .. })) && self.cycle(id, importer).is_none()
+        matches!(self.slots.get(id), Some(Slot::Compiling { .. }))
+            && self.cycle(id, importer).is_none()
     }
 
     pub(crate) fn start_waiting(&mut self, waiter: &ModuleId, id: &ModuleId) {
@@ -102,9 +102,10 @@ impl Modules {
     pub(crate) fn claim(&mut self, id: &ModuleId, importer: Option<&ModuleId>) -> Claim {
         match self.slots.get(id) {
             Some(Slot::Done(compiled)) => Claim::Done(compiled.clone()),
-            Some(Slot::Compiling { .. }) => {
-                Claim::Cycle(self.cycle(id, importer).unwrap_or_else(|| vec![id.clone(), id.clone()]))
-            }
+            Some(Slot::Compiling { .. }) => Claim::Cycle(
+                self.cycle(id, importer)
+                    .unwrap_or_else(|| vec![id.clone(), id.clone()]),
+            ),
             None => {
                 self.slots.insert(
                     id.clone(),

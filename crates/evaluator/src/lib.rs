@@ -9,4 +9,4 @@ mod primitives;
 mod value;
 
 pub use machine::{Abort, Context, run, run_groups};
-pub use value::{Constructed, Environment, Function, GroupInstance, Value, compare, show};
+pub use value::{Constructed, Environment, Function, GroupInstance, Thunk, Value, compare, show};
