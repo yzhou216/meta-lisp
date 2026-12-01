@@ -1,0 +1,1229 @@
+# Implementation
+
+Meta Lisp is built as one Cargo workspace that holds a compiler and an interpreter. The
+compiler reads a module, expands it to kernel terms, checks it and lowers it, and the
+interpreter evaluates the lowered code. The language is specified in [kernel](kernel.md),
+[notation](notation.md), [types](types.md), [modules](modules.md), [macros](macros.md),
+[surfaces](surfaces.md) and [prelude](prelude.md), and the compiler adds no language rules of
+its own.
+
+Two constraints from [goals](goals.md) shape every stage. The compiler may contain no keyword,
+operator or precedence, so the reader, the parser and the expander work from tables that the
+prelude fills in while it is compiled. Notation scope is forward-only, so the compiler reads a
+file in a single pass even though the meaning of each token depends on the lines before it.
+
+## Architecture overview
+
+| Stage | Crate | Consumes | Produces |
+|---|---|---|---|
+| Load | `command-line` | Project directory | `ProjectSnapshot` |
+| Read | `reader` | `SourceText`, `TokenRules` | Tokens with trivia, layout events |
+| Parse notation | `notation` | Tokens, `NotationScope` | `ConcreteTree`, `Syntax` shared forms |
+| Expand | `expander` | `Syntax`, `BindingTable` | Kernel `Expression` and `BindingFragment` values |
+| Resolve | `resolver` | Kernel terms | `ResolvedModule` |
+| Infer types | `types` | `ResolvedModule`, imported `ModuleInterface` values | `TypedModule` |
+| Check patterns | `patterns` | `TypedModule` | One `DecisionTree` per lambda, diagnostics |
+| Lower | `lowering` | `TypedModule`, decision trees | `LoweredModule` |
+| Evaluate | `evaluator` | `LoweredModule` | `Value` or `Abort` |
+| Save | `command-line` | `Outcome` | Cache files, formatted files, standard output |
+
+Reading, parsing and expansion run one line at a time. After each binding line the driver
+computes the notation scope for the next line, because that scope decides how the next line is
+lexed and parsed ([reading interleaved with name
+resolution](#reading-interleaved-with-name-resolution) has the details). From the resolver on,
+each stage works on a whole module. Every stage is a function from immutable inputs to an
+immutable output and a list of diagnostics, and only the `command-line` crate touches files.
+
+```text
+ mlisp.toml, .mlisp sources, cached interfaces
+   |  ProjectSnapshot::load (the only reads)
+   v
+ ProjectSnapshot
+   |  driver: prelude first, then each module when an import names it
+   v
+ SourceText  <--------------------------------------------+
+   |  reader: scoped lexer, layout events                  |
+   v                                                       |  NotationScope
+ Token stream with trivia                                  |  for the next
+   |  notation parser: rule tables, mixfix Pratt           |  line, computed
+   v                                                       |  by the driver
+ ConcreteTree and Syntax shared forms                      |  through
+   |  expander: templates, macros, hygiene                 |  NotationResolver
+   v                                                       |
+ Kernel Expression and BindingFragment values  ------------+
+   |  resolver: scopes, constructors, clauses, recursive groups
+   v
+ ResolvedModule
+   |  types, then patterns
+   v
+ TypedModule and one DecisionTree per lambda
+   |  lowering: decision trees, thunks, closure conversion
+   v
+ LoweredModule
+   |  evaluator: abstract machine with proper tail calls
+   v
+ Value or Abort
+   |  Outcome::save (the only writes)
+   v
+ Standard output, cache files, formatted files
+```
+
+## Cargo workspace layout
+
+```text
+Cargo.toml     workspace manifest and shared lint settings
+crates/        one directory per crate below, named without the meta-lisp- prefix
+library/       standard/, lisp/ and unicode/ prelude sources
+tests/         Meta Lisp test programs and golden outputs
+fuzz/          cargo-fuzz targets
+xtask/         repository tasks that continuous integration runs
+doc/           language and implementation documents
+```
+
+| Crate | Responsibility | Depends on |
+|---|---|---|
+| `diagnostics` | `SourceText`, `Span`, line index, `Diagnostic` values and their rendering to text | None |
+| `tree` | Token kinds, the green and red concrete tree, `Syntax`, trivia, origins, scopes, `BindingTable` | `diagnostics` |
+| `reader` | `TokenRules`, the scoped lexer, layout events | `diagnostics`, `tree` |
+| `notation` | Syntax rules, fixity, `NotationScope`, the mixfix parser, template instantiation, the `NotationResolver` trait | `diagnostics`, `tree`, `reader` |
+| `kernel` | Kernel term types, kernel form shapes, printing kernel terms as s-expressions | `diagnostics`, `tree`, `notation` |
+| `expander` | Block structure, template and macro expansion, hygiene, the `ModuleLoader` and `MacroRunner` traits | `diagnostics`, `tree`, `notation`, `kernel` |
+| `resolver` | Name resolution, constructor or variable, clause merging, recursive groups, duplicate checks | `diagnostics`, `tree`, `kernel` |
+| `types` | Inference, rows, equality constraints, `Lazy` elaboration | `diagnostics`, `kernel`, `resolver` |
+| `patterns` | Exhaustiveness, redundancy, decision trees | `diagnostics`, `kernel`, `resolver`, `types` |
+| `lowering` | Thunks, closure conversion, group environments, the `LoweredModule` format | `kernel`, `resolver`, `types`, `patterns` |
+| `evaluator` | Abstract machine, values, primitives, aborts | `diagnostics`, `tree`, `lowering` |
+| `printer` | Document algebra, derived printers, formatter, surface converter | `diagnostics`, `tree`, `notation` |
+| `driver` | Manifest, `ProjectSnapshot`, module graph, interface cache, `CompilerOptions`, the trait implementations | Every crate above |
+| `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics` |
+| `language-server` (later) | Editor protocol | `driver` |
+
+Package names carry a `meta-lisp-` prefix so they stay unambiguous on crates.io. The binary
+crate is `command-line`, because `cli` would be an abbreviation. `xtask` keeps the name the
+Cargo community uses for repository automation and is never a dependency of the compiler.
+
+Three traits break what would otherwise be cycles. The parser needs the effect of each binding
+line on notation, which needs the expander and the module graph, so `notation` defines
+`NotationResolver` and the driver implements it. The expander needs compiled imports and runs
+macros in the evaluator, so `expander` defines `ModuleLoader` and `MacroRunner`, and the driver
+implements both with `evaluator` and its own cache.
+
+External crates: `num-bigint`, `num-integer` and `num-traits` for integers, `ena` for
+union-find, `imbl` for persistent maps, `text-size` for offsets, `serde` with `postcard` and
+`toml`, `blake3` for cache keys, `strsim` for spelling suggestions, and `clap` for arguments.
+Tests add `insta`, `proptest`, `libfuzzer-sys`, `pulldown-cmark`, `syn` and `criterion`.
+
+`library/standard/` holds the `Standard` value layer and the `Standard.Notation` layer,
+`library/lisp/` holds `Lisp.Notation`, and `library/unicode/` holds the optional `Unicode`
+module; [prelude](prelude.md) decides how each directory splits into files. The driver embeds
+`library/` in the binary through a build script that generates `include_str!` entries, so
+`mlisp` needs no installed library. `prelude = "<path>"` in the manifest reads one from disk.
+
+## Reader
+
+The reader turns text into tokens. It knows the kernel's lexical rules, and every other
+lexical rule arrives in a `TokenRules` value taken from the current notation scope.
+
+### Token rules and the lexer
+
+`TokenRules` holds what `%token` bindings declare: comment markers, delimiters, bracket pairs
+and token aliases. It is immutable, and adding a rule returns a new value, so the rules of every
+open scope stay alive side by side behind `Rc`.
+
+The lexer is one pure function, `next_token(text, offset, rules) -> Token`:
+
+1. Spaces and newlines are trivia. A tab in indentation produces an error token, and lexing
+   continues after it.
+2. `(` and `)` are single tokens under every rule set.
+3. `"` starts a string literal with the escapes `\"`, `\\`, `\n`, `\t` and `\u{...}`. An
+   unterminated string is an error token that ends at the end of its line.
+4. A digit starts a number literal: the longest decimal integer, extended to a float when a
+   point is followed by a digit, with an optional exponent. Numbers are lexed before
+   delimiters, so `3.14` stays one token when `.` is a delimiter. A number followed directly by
+   name characters, such as `12abc`, is an error token.
+5. A comment marker at the start of a token begins a comment that runs to the end of the line.
+   Inside a name, such as `x--y`, the marker is part of the name.
+6. The longest declared delimiter or bracket spelling at the offset is one token.
+7. Anything else is a name: the maximal run of characters up to whitespace, a paren, `"`, or
+   the start of a delimiter or bracket. A name whose text is the source of a token alias takes
+   the alias target as its spelling, so `λ` parses as `lambda` while the concrete tree keeps
+   `λ`.
+
+A `Token` records its kind, its `TextRange` and its spelling. The lexer keeps no state between
+calls. The parser buffers tokens lexed with the current rules and drops the unread part of the
+buffer at each scope change.
+
+### Layout events
+
+A `LayoutCursor` wraps the lexer and turns line structure into three virtual tokens: `LineBreak`
+between sibling lines, `GroupStart` before a line indented more than the line above it, and
+`GroupEnd` when indentation returns to an enclosing level. All lines of a group share the
+indentation of its first line, and a line whose indentation falls between two open levels is
+an error. Inside parens and brackets the cursor emits nothing, and newlines are trivia. Blank
+lines and comment-only lines emit nothing either.
+
+At a newline outside parens and brackets, the cursor looks past blank and comment-only lines to
+the next line with content and compares its indentation with the stack of open levels. It
+classifies comment-only lines with the rules in effect at the start of the line it is ending.
+So the line right after a binding that changes the comment marker is classified with the old
+marker, and trivia lines between the end of a nested block and the next outer line are
+classified with the nested block's rules, since the reader has not left that block yet. Both
+follow from the rule that scope changes only at points the reader has already passed.
+
+The parser decides how a group is read. A hole of category `block` or `bindings` that begins at
+`GroupStart` reads the group one line at a time, as a block or as a list of bindings. Anywhere
+else the group continues the line above it: a `LineBreak` inside it is whitespace, and its
+`GroupEnd` closes every hole opened inside the group. The clause lines below continue the line
+`area shape = match shape`, and each `|` starts a new repetition of the clause rule:
+
+```haskell
+area shape = match shape
+  | Square side => side * side
+  | Rectangle width height => width * height
+```
+
+A `where` group works the same way: the expression before `where` continues into the group,
+the `where` rule ends it, and the rule's `bindings` hole reads the nested group that follows.
+
+### Why one pass is enough
+
+The tokens at an offset depend only on the `TokenRules` in effect there, and the parse of a
+line depends only on the `NotationScope` in effect there. Both are fixed by earlier text: a
+`syntax`, fixity, `%token` or `open` binding takes effect after its line, and a local open
+`Module.( ... )` takes effect after its `(`. Value bindings are mutually recursive, but no value
+binding changes notation, so nothing later in a file can change how an earlier line reads. One
+left-to-right pass therefore lexes and parses every token once, with no fixpoint iteration.
+
+Apart from the indentation lookahead above, the parser's lookahead never crosses a scope change
+point. A line is complete before the next line's tokens are needed, and the token after
+`Module.` is `(`, which lexes the same under every rule set, so the parser commits to the local
+open before it lexes the group's contents with the module's rules. Comment syntax can therefore
+change in the middle of a file, and comments may contain parens, because the lexer knows which
+comment marker applies before it reaches a comment.
+
+## Lossless tree
+
+The parser builds two trees from the same tokens. The concrete tree records the text exactly.
+The shared form tree records meaning in the one tree type every surface shares, and it carries
+comments and blank lines with it.
+
+### Concrete tree
+
+The concrete tree is a green and red tree in the style of rust-analyzer's rowan. Green nodes
+are immutable and shared through `Rc`; each holds a `NodeKind`, its text length and its
+children, and each green token holds a `TokenKind` and its text. Red nodes (`ConcreteNode`) are
+created on demand during a walk and add a parent pointer and an absolute offset. Trivia are
+ordinary tokens in the green tree, as in rowan, so the leaves of a file's tree concatenate to
+the file byte for byte, including text that failed to parse.
+
+Node kinds name what the reader and parser found: `Line`, `Block`, `Parenthesized`,
+`Bracketed`, `Rule(RuleReference)` for a node built by a syntax rule or a mixfix operator,
+`Hole(Category)` and `Error`. A `RuleReference` is the defining module and the rule's index in
+that module.
+
+The tree is a custom implementation. The rowan and cstree crates identify node kinds by a small
+integer fixed when the compiler is built, and here every syntax rule in every loaded module is a
+node kind, so the set grows as modules load. The parts of rowan this compiler needs (green
+nodes, red cursors, text ranges from `text-size`) come to a few hundred lines without `unsafe`.
+They keep rowan's shape, so a later incremental reparser for the language server can follow
+rust-analyzer's design.
+
+### Shared form tree
+
+The shared form tree is made of `Syntax` values, the same values procedural macros receive. A
+form such as `define`, `lambda` or an application is a group whose first element names it, as
+in Lisp. The notation parser builds the tree by instantiating each rule's template on the
+rule's hole contents.
+
+```rust
+/// Node of the shared form tree and the Rust form of the Meta Lisp `Syntax` type.  Programs
+/// see the shape; the properties are hidden from them.
+#[derive(Clone, Debug)]
+pub struct Syntax {
+    pub shape: SyntaxShape,
+    pub properties: Rc<SyntaxProperties>,
+}
+
+#[derive(Clone, Debug)]
+pub enum SyntaxShape {
+    Name(Symbol),
+    IntegerLiteral(Rc<BigInt>),
+    FloatLiteral(f64),
+    TextLiteral(Rc<str>),
+    Group(Rc<[Syntax]>),
+}
+
+#[derive(Clone, Debug)]
+pub struct SyntaxProperties {
+    pub origin: Origin,
+    pub scopes: ScopeSet,
+    pub leading_trivia: Rc<[Trivia]>,
+    pub trailing_trivia: Rc<[Trivia]>,
+    // Surface and mixfix setting of the scope the node was read in
+    pub surface: SurfaceReference,
+    pub mixfix: MixfixSetting,
+}
+```
+
+Each comment and each run of blank lines attaches to exactly one node:
+
+- A comment on a line of its own is leading trivia of the outermost node that starts at the
+  next token, so a comment above a definition belongs to the whole binding.
+- A comment after code on the same line is trailing trivia of the outermost node that ends at
+  the last token before it.
+- A comment before a literal token that has no node of its own (such as `else`) attaches to the
+  node of the hole after the literal, or to the node before it when the literal ends the rule.
+- A comment at the end of a block is trailing trivia of the block's last line.
+- Blank lines are a count in the leading trivia of the node after them.
+
+`Symbol` wraps an `Rc<str>` in version 1, which keeps symbols free of global state; interning
+can come later behind the same type.
+
+### Spans through expansion
+
+Every `Syntax` node and every kernel term has an `Origin`, which is either `Source(Span)` or
+`Expansion(Rc<ExpansionStep>)`. An `ExpansionStep` holds the call site (itself an `Origin`),
+the rule or macro that expanded, and the span of the template node or macro definition. Hole
+contents keep the origin they were read with, and nodes that come from a template or a macro's
+result get an `Expansion` origin. A nested expansion's call site is itself an expansion, so the
+chain always ends at source text, and a diagnostic about an introduced term can report the
+outermost source span and list the chain as notes.
+
+## Notation parser
+
+### Scoped rule tables
+
+A `NotationScope` holds `TokenRules`, one `RuleTable` per category, the fixity of each spelling,
+the mixfix setting and the provenance of every rule. It is a persistent value built from `imbl`
+maps, so a binding line produces a new scope that shares almost all its structure with the old
+one, and leaving a block restores the outer scope by dropping the inner value.
+
+A `RuleTable` indexes its rules two ways. Rules that start with a literal token are keyed by
+its spelling: `{`, `[`, `type`, `open`, `infix`, or `if` for the mixfix name `if_then_else_`.
+Rules that start with a hole are keyed by the first literal after their leading holes: `.` for
+projection and local open, `where`, `=>` for the lambda, `+` for `_+_`, and `=` or `:` for
+binding rules. A rule must contain at least one literal token, since a rule made only of holes
+has no key.
+
+Rules that share a key are merged into a trie over their pieces, so a shared prefix is read
+once and the parser branches where the rules differ. Repetitions `(...)+`, `(...)*`, `(...)?`
+and `separated(category, ",")` compile to loops in the trie, and an alternation
+`("lambda" | "λ")` compiles to parallel edges. Where two rules diverge only at holes of
+different categories, the parser tries them in definition order over the buffered tokens of the
+current paren or bracket group and keeps the longest parse. Two rules that could only be told
+apart after reading a whole layout group conflict, and the conflict is reported when the second
+rule enters scope.
+
+Each mixfix name with a fixity becomes a rule. `_+_` at `infix left 6` is keyed on `+` with a
+leading hole, and `if_then_else_` at `prefix 0` is keyed on `if`, with closed inner holes and a
+last hole open at level 0. The parser learns an operator's parts from the fixity declarations
+and mixfix bindings it has already read. In a scope with `%mixfix off` no operator rules are
+built, and operator parts read as ordinary names.
+
+### Mixfix Pratt parsing
+
+`parse(category, minimum)` follows Pratt's loop, extended for mixfix operators as Danielsson and
+Norell describe in "Parsing Mixfix Operators":
+
+1. Read a prefix: a rule keyed on the current token, or an atom (name, literal, paren group,
+   bracket group).
+2. In `expression` and `pattern` with mixfix on, collect further atoms as an application, which
+   binds tighter than every operator. Rules placed above application, such as projection, apply
+   to each atom before it joins, so `f record.field` reads as `f (record.field)`.
+   [Notation](notation.md) defines how a rule is placed there; the parser uses only the order.
+3. While the next token keys a hole-leading rule whose level is above `minimum`, apply it with
+   the result so far as its leading hole.
+
+A closed hole, between two literal parts, is parsed with the lowest minimum and ends at the
+next literal part. An open hole at the end of a rule is parsed at the rule's level, adjusted by
+its associativity, so the last hole of `if_then_else_` accepts another `if` and `else if` needs
+no special case. When the loop meets an operator at the level of the operator that built its
+left operand, it continues only if both are left-associative. A non-associative operator there
+(`a == b == c`), or a mix of left and right associativity at one level, is a parse error that
+names both operators and their fixity declarations.
+
+Levels are compared through `Precedence::compare`, which returns an `Option<Ordering>`. Numeric
+levels compare as integers. If relative fixity declarations are adopted ([open
+questions](open-questions.md)), the same function becomes reachability in a precedence graph,
+and an incomparable pair becomes a parse error that asks for parentheses.
+
+### Contextual literals
+
+The parser keeps a terminator set: the literal tokens that the enclosing rules in progress
+expect next. A name token whose spelling is in the set ends the current hole, which is how a
+literal part wins over a same-spelled name inside a rule's parse. Entering a paren group starts
+an empty set, so `(then)` inside an `if` is a name, and outside any rule `then = 3` is an
+ordinary binding.
+
+### Cover grammar
+
+The lambda `patterns:pattern+ "=>" body:expression` and the binding rules keyed on `=` begin
+with pattern holes, and the parser cannot know it is reading patterns until it reaches the
+literal. It parses the left side as an expression and converts it there, as JavaScript parsers
+do for arrow functions. The `=>` rule has the lowest left binding power, so its left operand
+reaches back to the start of the enclosing group or hole. The conversion keeps names, `_`,
+literals and parenthesized parts, splits an application into a sequence of patterns, keeps
+operator applications as operator patterns (`x :: rest`), and rejects anything else with an
+error that names the rule. The left side's concrete nodes are re-tagged as pattern holes.
+Leading holes of category `pattern` or `name` are read through this conversion, and a rule
+whose leading hole has any other category that differs from the rule's own is rejected when it
+is defined.
+
+A line in a block is parsed the same way, with a terminator set holding the literals that key
+hole-leading binding rules (`=` and `:` in the standard surface). If the line's first token keys
+a literal-leading binding rule (`type`, `open`, `infix`), that rule reads the line. Otherwise
+the parser reads a cover expression, and if a binding rule's literal follows, the line is a
+binding. A line that matches no binding rule is an expression, which only the last line of a
+block may be.
+
+Juxtaposed patterns are ambiguous before resolution: `| Circle radius =>` is one pattern and
+`x y =>` is two, and only scope says which names are constructors. The parser produces a flat
+sequence, and the resolver groups it. The standard surface's definition and destructuring rules
+are both keyed on `=` and match the same tokens; [prelude](prelude.md) chooses by whether the
+head of the left side is a constructor in scope. The parser keeps the cover expression, the
+expander makes the choice with the binding table as it stands at the line, and the end-of-block
+check in [reading interleaved with name resolution](#reading-interleaved-with-name-resolution)
+confirms it.
+
+### Error recovery
+
+- A line that fails to parse becomes an error node up to the next `LineBreak` or `GroupEnd` at
+  its depth, and the next line is read in the same scope.
+- A failure inside a paren or bracket group turns the group into an error node, and parsing
+  resumes after its closing token.
+- When a hole ends at a literal that a rule further out expects, the inner rules close with
+  error nodes for their missing pieces, so one missing `else` produces one message.
+- Newlines inside parens are whitespace, so a missing `)` swallows the rest of the file. The
+  diagnostic points at the opening paren and suggests the first later line indented no deeper
+  than the line where it opened.
+- When a failed line starts with the key of a notation-defining rule (`infix`, `syntax`), later
+  parse errors in the block carry a note that points to it.
+
+Error nodes expand to an error expression that type checking accepts at any type, so later
+stages report their own errors without cascades.
+
+### Diagnostics that name rules
+
+Every rule carries a `RuleProvenance`: the module and span of its definition, and the span of
+the line that brought it into scope (an `open`, the manifest's prelude, or a local open). A
+parse error names the rule by spelling, category and level, and gives both locations:
+
+```text
+error: _==_ cannot be chained without parentheses
+  at source/compare.mlisp, line 4, column 15
+    same = a == b == c
+  _==_ is non-associative (infix 4). It is declared in Standard.Notation at
+  library/standard/syntax.mlisp, line 61, and is in scope through the prelude.
+  Hint: write (a == b) == c or a == (b == c).
+```
+
+## Reading interleaved with name resolution
+
+Parsing depends on scope. The tree for `a + b * c` depends on the fixities of `_+_` and `_*_`,
+`then = 3` is a binding because no `if` rule is in progress, `Lisp.Notation.( ... )` turns mixfix
+parsing off and changes the comment marker, and an imported module can add a rule that changes
+how `[1, 2]` reads. All of these come from bindings, so the driver feeds each binding line's
+effect back into the parser before the next line is read. For one module:
+
+1. The driver loads the manifest's prelude modules, compiling them first when their cached
+   interfaces are stale, and builds the starting `NotationScope` and `BindingTable` from their
+   interfaces. Prelude modules start from the kernel scope, and so does a user's file under
+   `prelude = "none"`.
+2. The parser reads one line and produces its concrete node and its shared form.
+3. The expander expands the shared form until its kernel binding fragments are known.
+4. The parser calls `NotationResolver::advance(scope, fragments)` for the scope after the line.
+   `%syntax`, `%fixity`, `%token`, `%alias`, `%hide` and `%mixfix` change the scope directly.
+   For `%open module` the driver evaluates `module` as a static module expression, makes sure
+   that module is compiled, and merges its exported names and notations (only the listed names
+   for `open M only ...`), warning when a fixity differs from one already in scope.
+5. Steps 2 to 4 repeat for every line. A nested block runs the same loop inside step 2 with its
+   own scope, which is dropped at the block's `GroupEnd`.
+6. When a recursive group's last line has been read, the expander expands the expression
+   positions of the group, so a macro call there sees every binding of the group, as
+   [macros](macros.md) requires. After the last line, the module's kernel terms go to the
+   resolver.
+
+Version 1 accepts these static module expressions: a name that resolves to the kernel form
+`%import` applied to a string literal, a name bound on an earlier line to a static module
+expression, and a projection of a module-valued export of a static module. Anything else after
+`open` or before `.(` is an error explaining that first-class modules come later. An import path
+must be a literal string, because the compiler reads the imported module before the rest of the
+file.
+
+Imports are discovered while reading. When step 3 meets `%import "path"`, the driver compiles
+that module, depth-first, before the next line is read. It keeps the stack of modules being
+read; importing a module already on the stack is a cycle, and the error lists each module in
+the cycle with its import line. An interface is complete only after its module's last line is
+checked, so an importer always sees the imported types and notations whole.
+
+On a binding line the expander decides whether a group's head is a form or a macro while the
+block is still being read, yet a value binding later in the block is in scope for earlier
+lines. At the end of each block the resolver checks every such head, and if the finished
+binding table resolves it to a binding of the block, reports an error naming both lines. The
+same check confirms each choice between a definition and a destructuring line, and it enforces
+the phase rule for macros defined in the module itself.
+
+## Expander
+
+The expander turns shared forms into kernel terms: each binding line as soon as it is read, and
+the expression positions of a recursive group once the group is complete. For a group it
+resolves the head name with the binding table. A head bound to a kernel form has its shape
+checked, and its parts are expanded in the contexts the form defines: patterns in a `%clause`,
+types in `%annotate` and `%signature`, binding fragments in `%let`. A head bound to a template
+or a procedural macro is expanded and the result examined again. Any other group is an
+application.
+
+The expander also applies the block rule. Each line becomes a `%let` whose body is the rest of
+the block, and a run of consecutive definition lines becomes one `%let` with several fragments,
+which the resolver treats as one recursive group. Following [kernel](kernel.md#recursive-groups),
+only definition, signature and data type lines extend the run; any other binding line (`open`,
+`hide`, `alias`, fixity, `syntax`, token rules, macros) is a step of its own and ends it. When a
+file's last line is a binding, the expander adds a final body: the record of every binding in
+the file.
+
+### Template rules
+
+A template rule pairs its pieces with a template. Instantiation substitutes the hole matches
+into the template and repeats template parts under a repetition once per match, to the
+repetition's depth, as `syntax-rules` ellipses do. It adds a fresh introduction scope to every
+node that came from the template and leaves hole contents alone. The template was read in the
+module that defines the rule, so its names already carry that module's scopes and resolve at
+the definition site.
+
+The same pieces and template are the rule's printer ([formatter and surface
+converter](#formatter-and-surface-converter)). A template that drops a hole or uses one twice
+cannot be matched in reverse, so the rule is marked one-way and printers fall back for its
+nodes.
+
+### Procedural macros
+
+`%macro name expression` binds `name` to a macro of type `Syntax -> Syntax`, optionally with a
+`Context` argument. Using a macro in the module that defines it is an error. At a use in
+another module the expander calls `MacroRunner::run`, which the driver implements:
+
+1. Initialize the defining module's lowered code in the evaluator, once per compiler run.
+2. Add a fresh introduction scope to the argument, convert it to a `Value`, apply the macro and
+   convert the result back to `Syntax`.
+3. Flip the introduction scope on the result, so only nodes the macro introduced keep it.
+
+A node the macro builds without `quote` gets the scopes of the macro's definition site, so it
+resolves like a template name; `Syntax.introduceAtUseSite` gives a node the call site's scopes
+instead. Each call runs under the step limit, and an abort or an exhausted limit becomes a
+diagnostic at the call site that names the macro and its definition. The `Context` value is a
+read-only record built before the call with the fields [macros](macros.md) lists. Its answers
+come from the binding table, and its name supply is seeded from the module path, the call's
+position and the expansion chain, so they depend on source positions alone.
+
+### Hygiene data structures
+
+The model is Flatt's sets of scopes, as in Racket.
+
+- `Scope` is a module index plus a serial number. Serials come from a `ScopeSupply` value that
+  is passed in and returned updated, so expansion is deterministic. The module index keeps
+  scopes from different modules apart when their interfaces are loaded together.
+- `ScopeSet` is a sorted `Rc<[Scope]>`. Adding, removing and flipping a scope return new sets,
+  which stay small because their size follows nesting depth.
+- `BindingTable` is a persistent map from `Symbol` to `(ScopeSet, Binding)` pairs, plus the
+  sort of each binding: value, constructor with its arity, type, macro, kernel form or static
+  module.
+- Resolution collects the bindings whose scope set is a subset of the reference's and picks the
+  one with the largest set. No candidate is an unbound name; two largest candidates that are not
+  subsets of each other are an ambiguity, which only macros can produce.
+
+Each `%lambda` clause and each `%let` creates a scope for its body, and an `open` creates one
+for the rest of its block. A module's interface stores the module-level part of its binding
+table, hidden names included, and an importer's table is the union of the tables it loads, so a
+name introduced by an imported template resolves in the defining module, even to a helper that
+module hides.
+
+`CompilerOptions` carries the expansion limits from the manifest: the depth of one expansion
+chain (default 1,000) and the evaluator steps of one transformer run (default 100,000,000), as
+[macros](macros.md) defines them under the manifest's `[expansion]` table. Both count work,
+never time, and
+exceeding one produces a diagnostic that lists the last steps of the expansion chain.
+
+## Kernel terms
+
+The expander's output is immutable, shared through `Rc`, and every node keeps its `Origin`.
+
+```rust
+/// Kernel node together with the origin it was expanded from.
+#[derive(Clone, Debug)]
+pub struct Node<Kind> {
+    pub kind: Rc<Kind>,
+    pub origin: Origin,
+}
+
+pub type Expression = Node<ExpressionKind>;
+pub type Pattern = Node<PatternKind>;
+pub type Type = Node<TypeKind>;
+
+/// Name as the expander leaves it.  The resolver maps it to a binding by comparing scope
+/// sets.
+#[derive(Clone, Debug)]
+pub struct Identifier {
+    pub symbol: Symbol,
+    pub scopes: ScopeSet,
+    pub origin: Origin,
+}
+
+#[derive(Clone, Debug)]
+pub enum ExpressionKind {
+    Variable(Identifier),
+    Literal(Literal),
+    Lambda(Rc<[Clause]>),
+    // Curried in meaning, n-ary so that saturated calls stay cheap
+    Application { function: Expression, arguments: Rc<[Expression]> },
+    Let { bindings: Rc<[BindingFragment]>, body: Expression },
+    Record(Rc<[FieldValue]>),
+    Field { record: Expression, label: Label },
+    Update { record: Expression, fields: Rc<[FieldValue]> },
+    Annotate { expression: Expression, annotation: Type },
+    Quote(Rc<QuoteTemplate>),
+    Import(ModulePath),
+    Primitive(Primitive),
+    // Stands in for text that failed to read or expand
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct Clause {
+    // Flat sequence; the resolver groups it by constructor arity
+    pub patterns: Rc<[Pattern]>,
+    pub guard: Option<Expression>,
+    pub body: Expression,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    // Constructor or new variable, decided by the resolver
+    Name(Identifier),
+    Wildcard,
+    Literal(Literal),
+    Application { constructor: Identifier, arguments: Rc<[Pattern]> },
+    As { name: Identifier, pattern: Pattern },
+    Or(Rc<[Pattern]>),
+}
+
+#[derive(Clone, Debug)]
+pub enum BindingFragment {
+    Define { name: Identifier, expression: Expression },
+    Signature { name: Identifier, signature: Type },
+    Data { name: Identifier, parameters: Rc<[Identifier]>, constructors: Rc<[Constructor]> },
+    Open { module: Expression },
+    Alias { new_name: Identifier, existing_name: Identifier },
+    Hide { names: Rc<[Identifier]> },
+    Macro { name: Identifier, expression: Expression },
+    // Syntax, fixity, token and mixfix bindings, already applied while reading
+    Notation(Rc<NotationBinding>),
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeKind {
+    // Type constructor or type variable, decided by the resolver
+    Name(Identifier),
+    Application { function: Type, arguments: Rc<[Type]> },
+    Arrow { parameter: Type, result: Type },
+    Lazy(Type),
+    Integer,
+    Float,
+    String,
+    Record { fields: Rc<[(Label, Type)]>, rest: Option<Identifier> },
+}
+```
+
+`Literal` is an integer (`Rc<BigInt>`), a float or a string (`Rc<str>`). `Primitive` is a
+fieldless enum with one variant per kernel primitive (`IntegerAdd`, `FloatMultiply`,
+`StringAppend`, `Equal`, `Compare` and the rest of the list in [kernel](kernel.md)), plus
+`Abort` for the explicit abort. A `QuoteTemplate` is a tree of fixed `Syntax` parts, `%unquote`
+expressions to evaluate and splice in, and groups that keep their `SyntaxProperties`. `Label`,
+`FieldValue`, `Constructor` and `ModulePath` are small structs holding a `Symbol` or a path, an
+origin, and a value or field types where needed.
+
+`kernel` also prints these terms as raw kernel s-expressions for `mlisp expand`. Where two
+bindings would print with one name, the printer appends a suffix that no other name in the
+module uses, so the output reads back to the same terms under `prelude = "none"`.
+
+## Resolver
+
+The resolver turns kernel terms into a `ResolvedModule` in which every name is a `Binding`, a
+module index plus a binding number.
+
+- It resolves every `Identifier` with the scope-set algorithm. An unbound name is an error that
+  suggests in-scope names within edit distance 2 (`strsim`).
+- A pattern name that resolves to a constructor is a constructor pattern; any other name binds a
+  new variable. A flat pattern sequence is grouped by arity: a constructor of arity k takes the
+  next k patterns, so `Circle radius` is one pattern and `x y` is two.
+- In a scope read with mixfix off, an unbound name `n` resolves to the unique mixfix name in
+  scope whose first part that is not a hole is `n`, so `*` becomes `_*_`. Two candidates are an
+  error unless the layer settles them with an alias.
+- Consecutive `%define` fragments of one name whose expressions are `%lambda` forms merge into
+  one lambda with their clauses in order, and every clause must take the same number of
+  patterns. Any other repeated name in one group is an error.
+- Each `%let` group is split into strongly connected components with Tarjan's algorithm, in
+  dependency order, which keeps inferred types as general as possible. A recursive component
+  must consist of `%lambda` definitions only. Anything else, such as `ones = 1 :: ones`, is an
+  error that names the cycle. The output marks each component as a `RecursiveGroup`.
+- It reports duplicates: a variable bound twice in one clause, `%or` branches that bind
+  different names, a label repeated in a record or record type, a constructor repeated in a data
+  type, and a signature with no definition in its group.
+
+## Type inference
+
+### Algorithm
+
+Inference is Hindley-Milner with level-based generalization, the technique Rémy introduced and
+OCaml uses. Each type variable records the let-level at which it was created, unification lowers
+levels, and a group generalizes the variables whose level is deeper than its own, so no step
+scans the environment. Type variables live in an `ena` union-find table with path compression.
+The table belongs to one call of `infer_module`, so its mutation stays inside that function, and
+callers see a pure function from a `ResolvedModule` and the imported interfaces to a
+`TypedModule`.
+
+Each strongly connected component is inferred and generalized on its own. A definition with a
+signature uses its declared scheme for every use inside the group, which also permits polymorphic
+recursion. The definition is then checked against the signature with the signature's variables
+made rigid, and a rigid variable that unifies with anything but itself produces an error that
+quotes the signature. The language is pure, so there is no value restriction.
+
+### Rows
+
+Records use Leijen's scoped labels, as [types](types.md) specifies. Scoped labels need no
+presence flags and no lacks constraints, so row variables are ordinary variables in the same
+union-find table, with the same levels. A row is `Empty`, `Extend { label, field, rest }` or a
+variable. To unify an extension with a row, the unifier rewrites the other row until the label
+is at its head: a variable tail is bound to a fresh extension, and an `Empty` tail is a missing
+field error. Leijen's side condition on the two tails keeps rewriting finite. A record literal
+has a closed row, `record.name` has type `{ name : a | rest } -> a`, and update keeps the set of
+labels but may change a field's type.
+
+### Equality constraints
+
+Until overloading is decided, `%equal` and `%compare` carry the built-in constraints that
+[types](types.md) calls `Equatable` and `Comparable`, in the style of Standard ML equality
+types. In version 1 both admit the same types, so one flag on each type variable serves both.
+When a flagged variable is bound, the requirement moves into the bound type, and an open row
+passes it to its row variable. Admission for each data type is computed once per declaration,
+as a fixed point over its constructor fields, and stored in the interface. Function types and
+abstract types never admit the constraint, so comparing functions is a type error that names
+the function type. Flagged variables stay flagged in generalized schemes.
+
+### Lazy elaboration
+
+[Types](types.md) states the rules; the checker implements them during its bidirectional
+walk, and the output carries explicit `Delay` and `Force` nodes for lowering:
+
+1. At an application the checker infers the function's type first and resolves it through the
+   union-find table. An argument whose parameter type is `Lazy t` is checked against `t` and
+   wrapped in `Delay`, unless the argument already has type `Lazy t2`, in which case `t` is
+   unified with `t2` and the existing thunk passes through.
+2. Any other occurrence of an expression of type `Lazy t` gets a `Force` node and type `t`.
+3. A function whose type is unknown at the call (a member of the current group without a
+   signature) has no lazy parameters there. The checker marks the type variables of such a
+   call's parameters, and binding a marked variable to `Lazy t` later is an error that asks for
+   a signature, so the result never depends on unification order.
+4. A type variable never stands for `Lazy t`; the unifier rejects that binding and names the
+   function that takes a lazy parameter, as in the `foldRight _&&_` example in
+   [types](types.md).
+
+A pattern in a position of type `Lazy t` must be a variable or `_`, so decision trees never
+force a thunk.
+
+### Exhaustiveness and redundancy
+
+The `patterns` crate runs after inference, when every scrutinee's type is known, and uses
+Maranget's usefulness algorithm over pattern matrices. A match is exhaustive when the wildcard
+row is not useful after all clauses; clauses with guards do not count. Integer and string
+literals have no complete set of constructors, so a match on them needs a variable or `_`, and
+float literal patterns are rejected, as [types](types.md) specifies. A non-exhaustive match is
+an error whose witness is printed in the file's surface, for example
+`missing case: Triangle _ _ _`. A clause that is not useful given the clauses before it is an
+unreachable-clause error. When its first pattern is a variable spelled close to a constructor of
+the scrutinee's type, the message suggests that constructor, so `(Nnoe 0)` suggests `None`.
+
+### Error reporting
+
+Every constraint records the origin of the expression that produced it and a reason (argument
+of a function, branch of a lambda, field of a record). The checking direction decides which type
+is expected and which is found. An error type unifies with everything, so one mistake gives one
+message. Types print in the file's surface, with the user's variable names when they come from a
+signature, and an error in expanded code reports the call site and notes the rule or macro.
+
+## Lowering
+
+Lowering turns a `TypedModule` into a `LoweredModule`: a table of `FunctionCode` values, the
+module's initializer and its export list. The format derives `serde` traits for the cache.
+
+- The `patterns` crate builds each lambda's decision tree with Maranget's algorithm from
+  "Compiling pattern matching to good decision trees", choosing columns by the necessity
+  heuristic. Constructor tests switch on tags, literal tests switch with a default, and a guard
+  is a node whose failure continues with the rest of the matrix. Lowering turns clause bodies
+  into join points that the leaves jump to, so a body appears once however many leaves reach
+  it.
+- A `Delay` node becomes a thunk allocation that captures the free variables of its expression,
+  and a `Force` node becomes a force instruction.
+- Closure conversion uses flat closures. Each variable becomes `Local(slot)`,
+  `Captured(index)`, `GroupMember(index)` or `Global(index)`.
+- A recursive group shares one environment, built once per evaluation of its `%let`, holding the
+  variables the group captures from outside and never the group's own functions. A reference
+  from one member to another is `GroupMember(index)`, which the evaluator turns into a function
+  value with the same shared environment.
+- A lambda with k patterns is a function of arity k. A call with k arguments enters it directly,
+  fewer build a partial application, and more call with k and apply the result to the rest.
+  Lowering marks every call in tail position.
+
+## Evaluator
+
+The evaluator is a CEK-style machine. Its state is a control (code with an environment, or a
+value being returned) and a continuation stack of frames: argument evaluation, application of a
+result to further arguments, the body of a `let`, a pending decision tree test, and a thunk
+update. The machine loop is one function, `evaluate`, whose registers are local mutable
+variables. A call in tail position pushes no frame, so tail calls run in constant space, and
+recursion that is not a tail call grows a heap-allocated stack, so it cannot overflow the Rust
+stack. A configurable maximum depth turns runaway recursion into an abort.
+
+```rust
+#[derive(Clone, Debug)]
+pub enum Value {
+    SmallInteger(i64),
+    BigInteger(Rc<BigInt>),
+    Float(f64),
+    String(Rc<str>),
+    // Constructor without fields, which needs no allocation
+    Nullary(ConstructorTag),
+    Constructor(Rc<ConstructorValue>),
+    Record(Rc<RecordValue>),
+    Function { group: Rc<FunctionGroup>, member: u32 },
+    PartialApplication(Rc<PartialApplication>),
+    Thunk(Rc<Thunk>),
+    // Hidden part of a Syntax node that programs cannot construct or inspect
+    SyntaxProperties(Rc<SyntaxProperties>),
+}
+
+/// Shared environment of one recursive group.  It holds the values the group captures from
+/// outside and never the group's own functions, which keeps the heap acyclic.
+#[derive(Debug)]
+pub struct FunctionGroup {
+    pub code: Rc<GroupCode>,
+    pub captured: Box<[Value]>,
+}
+```
+
+A `Thunk` is a `RefCell<ThunkState>`, where the state is `Pending` with code and captured
+values, `Evaluating`, or `Evaluated` with the value; forcing an `Evaluating` thunk is a compiler
+bug and stops with an internal error. Integers in the `i64` range are always `SmallInteger`;
+arithmetic uses checked `i64` operations and promotes to `BigInteger` on overflow, and the
+canonical form lets equality compare variants directly. The large case uses `num-bigint`, with
+`num-integer` for division and remainder. It is pure Rust, needs no C toolchain, and is licensed
+MIT or Apache 2.0 like the workspace; its speed matters only for very large numbers, which the
+small-integer path keeps rare. `malachite` is faster on large numbers but is licensed LGPL 3.0,
+and `rug` wraps GMP, which adds a C dependency and the same license question. Rounding of
+division follows [kernel](kernel.md), and `num-integer` provides both truncated and floored
+division.
+
+Floats are `f64`. On floats `%equal` and `%compare` use the IEEE 754 total order, as
+[prelude](prelude.md) states, which is what `f64::total_cmp` implements. Strings are `Rc<str>`
+holding UTF-8; `%string.append` allocates, and `%string.length` counts in the unit that
+[kernel](kernel.md) specifies. A record is a shape (a sorted list of labels, shared by every
+record with those labels) and an array of values, and field access is a binary search on the
+shape. The kernel has no record extension, so a record value never holds one label twice. A
+`Syntax` value is a constructor value whose last field holds its properties, and decision trees
+skip that field.
+
+Forcing a pending thunk pushes an update frame, runs the thunk's code with its captured values,
+stores the result and returns it. This memoization is the only mutation of heap values, as
+[goals](goals.md) requires. An abort ends evaluation with `Err(Abort)`, which holds the reason
+(division by zero, an explicit abort with its message, an exhausted stack or step budget), the
+origin of the operation and the origins of the frames still on the stack. Nothing can catch it.
+
+`mlisp run` converts the value of `main` into `Syntax` (constructors become groups, records
+become record forms, literals stay) and prints it with the derived printer of the main module's
+surface. A function prints as a placeholder that names its definition site.
+
+## Memory
+
+Reference counting reclaims every object when the heap has no cycles, and the Meta Lisp heap
+has none. Every pointer is created in one of three ways:
+
+1. A constructor, record, closure, partial application or pending thunk points at values that
+   exist before it is allocated and is never changed afterwards. Data is immutable and
+   evaluation is strict, so these pointers go from newer objects to older ones.
+2. A recursive group's functions point at a `FunctionGroup` that holds only values captured from
+   outside the group. A reference from one member to another creates a new `Function` value with
+   the same environment, so the environment never points at its own functions. The resolver
+   rejects recursive values that are not functions, so nothing else needs a pointer to itself.
+3. Memoization makes a thunk T point at its value, which can be newer than T. Evaluating T
+   reaches only T's captured values, which are older than T, and objects allocated during the
+   evaluation. An older object can come to reach T only through a memoization that stores a
+   value reaching T. The first such memoization, in time order, would have to reach T from its
+   own thunk's captured values, which are older than T and so cannot reach it yet. No such
+   memoization exists, T's evaluation never reaches T, and its stored value cannot point back
+   at it.
+
+The pointer graph is therefore acyclic, and `Rc` needs no cycle collector. Version 1 evaluates
+on one thread, so values use `Rc`; moving to `Arc` later is mechanical. Dropping a long list
+with the derived `Drop` would recurse once per element and overflow the Rust stack, so
+`ConstructorValue` and the other containers implement `Drop` with an explicit work list.
+
+The same invariants allow in-place reuse later. Perceus, as implemented in Koka, inserts precise
+reference count operations and reuses a cell whose count is one for the next allocation of the
+same size, so functional updates of unique data run in place. The interpreter can take a first
+step already: `%update` and `%string.append` can use `Rc::get_mut` to write into a unique
+record or string.
+
+## Incrementality and caching
+
+Version 1 uses a module-level cache of compiled interfaces and code, with no query framework.
+Reading is sequential within a module and every line's parse depends on all earlier lines, so
+the natural unit of reuse is the module, which matches the import graph. A query system such as
+salsa pays off when an editor recomputes fragments of a file, which is the language server's
+problem, and salsa's API has changed often. Every stage is already a pure function of its
+inputs, so the language server can wrap the same functions as salsa queries.
+
+[Modules](modules.md) places one pair of files per source file in the `build` directory next to
+the manifest, mirroring the source path: `build/source/score.interface` and
+`build/source/score.code`; bundled library modules are cached the same way under
+`build/bundled/`. Both files start with a header (the tag `mlisp-interface` or `mlisp-code`, a
+format version and the compiler version) followed by a `postcard` encoding of a `serde` struct;
+`postcard`'s wire format is documented and stable. The interface holds the items listed there,
+in these Rust forms:
+
+- the cache key: `blake3` hashes of the source text, of the manifest settings that affect the
+  module, and of the interface of each direct import,
+- the type scheme of every module-level binding, hidden ones included, with the exported names,
+  type members, data types with their constructors, and each data type's equality admission,
+- the notation in declaration order: `SyntaxRule` values with pieces, templates as `Syntax`
+  with scope sets and `RuleProvenance`, fixities, token rules and the mixfix setting,
+- macro bindings, as references into the code file plus the modules that code depends on,
+- the module-level part of the binding table, and the spans of exported bindings.
+
+The code file holds the `LoweredModule`. A module is recompiled when its key changes, and its
+importers only when its interface hash changes, so editing a function body without changing its
+type or any notation recompiles one module (early cutoff). Importers link to the new code by
+name when it loads.
+
+## Driver and the `mlisp` tool
+
+| Command | Does | Writes |
+|---|---|---|
+| `mlisp run [file]` | Checks the program, evaluates the module, prints `main` | Cache, standard output |
+| `mlisp check [files]` | Reads, expands, resolves, infers and checks patterns in every module | Cache, diagnostics |
+| `mlisp expand <file>` | Prints kernel terms as raw kernel s-expressions; `--scopes` adds scope sets | Standard output |
+| `mlisp format [files]` | Reprints files in their own surface; `--check` only lists files that would change | Source files |
+| `mlisp convert --to <surface> <file>` | Prints a file in another surface (`lisp`, `standard` or a path) | Standard output, or `--output` |
+
+`mlisp run` without a file runs the manifest's `package.main`. The tool finds `mlisp.toml` by
+searching upward from the current directory and uses `prelude = "standard"` when there is none.
+The exit status is 0 on success, 1 when there are errors (or `format --check` finds changes), 2
+when evaluation aborts, and 3 when the tool itself fails, for example on an unreadable file.
+
+The driver works on a `ProjectSnapshot`: the parsed manifest, the text of every `.mlisp` file in
+the package's source directories and in its dependencies, the embedded library, and the files
+under `build`. Git dependencies are checked out under `build/dependencies/` at their pinned
+commits, and fetching a missing one is part of loading. Import paths resolve inside the
+snapshot as [modules](modules.md) specifies. Compilation is a pure function from the snapshot
+and `CompilerOptions` to an `Outcome`, which holds diagnostics, text for standard output, cache
+files to write and files to reformat. Reads happen in `ProjectSnapshot::load` and every write
+happens in `Outcome::save`, and only the `command-line` crate calls them:
+
+```rust
+/// Runs one command.  Loading the project and saving the outcome are the only side effects,
+/// and both happen here.
+fn execute(arguments: &Arguments) -> std::io::Result<ExitCode> {
+    let root = arguments.project_root();
+    let snapshot = ProjectSnapshot::load(&root)?;
+    let outcome = CompilerOptions::from_manifest(&snapshot.manifest)
+        .warnings_as_errors(arguments.warnings_as_errors)
+        .compiler()
+        .execute(&arguments.command, &snapshot);
+    outcome.save(&root)?;
+    Ok(outcome.exit_status())
+}
+```
+
+Version 1 compiles modules one at a time, in the order the reader discovers imports.
+
+## Formatter and surface converter
+
+Both tools print a shared form tree with the rules of a target surface: `mlisp format` uses the
+file's own surface, and `mlisp convert` uses another one.
+
+Each invertible template rule gives a printer. The template, read as a pattern over shared
+forms, matches a node and binds the holes, and the rule's pieces say what to print, with each
+hole printed recursively in its category. Mixfix operators print from their fixity, with
+parentheses where an operand's level is too low for its hole. When several rules in the target
+scope match a node, the printer prefers the template with the most fixed structure, then the
+rule defined latest; in the source surface it prefers the rule that produced the node. A group
+that no rule matches prints as an application with mixfix on and as an s-expression with mixfix
+off. A form the target surface cannot print at all stays in its source surface inside a local
+open such as `Standard.Notation.( ... )`, so conversion is total. Procedural macro calls print
+unexpanded, since the shared form tree is built before procedural expansion.
+
+Layout uses a document algebra after Wadler's "A prettier printer", in the strict formulation of
+Lindig's "Strictly Pretty", which suits a strict host language: text, line breaks that may
+flatten, hard line breaks, nesting and groups, as immutable `Rc` documents. Blocks print with
+hard line breaks at the block's indentation, so the reader's layout rules recover the same
+structure. The default width is 100 columns, set by `--width`.
+
+Comments print where they are attached, with the comment marker of the target scope at that
+point, so `-- note` becomes `; note` in the Lisp surface. Runs of blank lines print as at most
+one. A bound local whose name would read differently in the target surface, such as a variable
+named `define` in Lisp, gets a fresh name. An exported name is never renamed; where a literal
+token would claim it, it is wrapped in parentheses.
+
+Every printed file passes a round-trip check before it is accepted: reading the output must give
+a shared form tree equal to the input, ignoring origins and trivia positions. A node that fails
+the check is printed again through the fallback local open.
+
+## Diagnostics
+
+```rust
+#[derive(Clone, Debug)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    // Stable spelled-out identifier such as "non-exhaustive-match"
+    pub code: &'static str,
+    pub message: String,
+    pub primary: LabeledSpan,
+    pub secondary: Rc<[LabeledSpan]>,
+    pub notes: Rc<[String]>,
+    pub suggestions: Rc<[Suggestion]>,
+    pub expansion: Rc<[ExpansionNote]>,
+}
+```
+
+A diagnostic is built with chained calls such as
+`Diagnostic::error("unreachable-clause", message, span).with_note(text).with_suggestion(fix)`,
+each returning a new value. Codes are spelled-out kebab-case names, following the
+no-abbreviation rule. `Severity` is `Error` or `Warning`.
+
+When the primary location was introduced by a template or a macro, the diagnostic points at the
+outermost source span (usually the call site), and `expansion` lists each step, as in "in the
+expansion of `match`, defined in Standard.Notation at ...". Notations are named by spelling
+(`_==_`, `if_then_else_`) with their category, level and the place they entered scope. Messages
+use whole words ("expected an expression after `then`", "this argument has type String, but
+`_+_` expects Integer"), and types, patterns and witnesses print in the file's surface.
+
+A small renderer in `diagnostics` turns a diagnostic into the spelled-out text format that
+[types](types.md) and [modules](modules.md) show: the message, the file with line and column
+in words, the source line, explanations, a `Hint:` line, and one line per expansion step,
+innermost first. The code is left out of that text; golden tests and doc-example directives
+match on it. Rendering happens inside `Outcome`, and `Outcome::save` writes the text to
+standard error.
+
+## Testing
+
+Golden tests cover each stage and run with `insta`'s `glob!`, one snapshot per input file. Each
+stage has a directory under `tests/golden/`: tokens with trivia, layout events, concrete trees
+and shared forms, kernel terms, resolved bindings, inferred schemes, decision trees, lowered
+code, values and rendered diagnostics. `cargo insta review` accepts changes.
+
+Round-trip property tests use `proptest`. Reading any text and concatenating the concrete tree
+must give the text back. For every syntax rule in the standard and Lisp layers, a strategy built
+from the rule's pieces generates shared forms of bounded depth, and the test checks that reading
+the printed form gives the same tree. Formatting must be idempotent.
+
+The kernel-only suite under `tests/kernel/` has a manifest with `prelude = "none"` and exercises
+every kernel form and primitive in raw kernel syntax. It runs from M0 onward, so no core feature
+can come to depend on the prelude.
+
+`cargo xtask prelude-names` enforces the nothing-reserved rule. It compiles `library/`, collects
+every exported name and operator part (`if`, `then`, `match`, `=`, `->`, `|`, `.`, `[`), parses
+the Rust sources of the compiler crates with `syn`, and fails when a string or character literal
+equals one of them. Its allow list holds the kernel's own spellings (`(`, `)`, `"`, `_`, the `%`
+names, and in the reader the point, exponent letter and sign of number literals), the manifest
+values `standard`, `lisp` and `none`, and the reserved package names `kernel` and `unicode`,
+each with a comment saying why. Test code and test data are excluded.
+
+`cargo xtask doc-examples` extracts every `haskell` and `scheme` block from `doc/*.md` with
+`pulldown-cmark` and compiles it in memory: `haskell` blocks with the standard prelude, `scheme`
+blocks with the Lisp prelude, or with `prelude = "none"` when the first form starts with `(%`.
+An HTML comment before a block changes what is checked: `<!-- example: skip -->` for grammar
+shapes, `<!-- example: error unreachable-clause -->` for a block that must fail with that code,
+and `<!-- example: value 3 -->` for a block whose `main` must print that value. Until M5,
+`xtask/known-failures.txt` lists examples that need later milestones, and the list may only
+shrink.
+
+The reader and parser are fuzzed with `cargo-fuzz`. Targets in `fuzz/` read arbitrary UTF-8 with
+kernel token rules, with the standard prelude's token rules, and through the full notation
+parser with the standard scope loaded from its embedded interface. Each checks that nothing
+panics, that the concrete tree reproduces the input, and that every diagnostic span lies inside
+the input. A fourth target checks format idempotence on inputs that read without errors.
+Continuous integration fuzzes each target every night for a fixed time, starting from a corpus of
+the test programs and doc examples. `criterion` benchmarks read a generated 10,000-line file in
+each surface and check a 100-module project.
+
+## Rust style
+
+Code is expression-oriented: iterator chains with `map`, `filter` and `fold`, method chains and
+`match` expressions, as long as the result stays readable. Bindings are immutable, and a method
+that produces a changed value returns a new `Self` built with struct update syntax. A local
+`let mut` is acceptable inside a contained expression when an API requires it (the `ena` table,
+the machine loop), and no public function takes `&mut self`. Each stage returns its diagnostics
+as values next to its result, and side effects happen only in `ProjectSnapshot::load` and
+`Outcome::save`. Configuration types use hand-written builders whose setters take `self` and
+return `Self` and that end in a method producing the configured thing. Names are spelled out
+(`Expression`, `Environment`, `Identifier`, `Configuration`). Short label comments omit the
+leading article, start with a capital and have no final period; doc comments are full sentences
+with two spaces after each full stop. Code and comments use no dashes other than hyphens and
+no emojis. Every crate sets `unsafe_code = "forbid"` through the workspace lint table.
+
+```rust
+/// Settings that choose the prelude and bound the work one compilation may do.  The
+/// command-line crate builds them from the manifest and the flags, and tests build them
+/// directly.
+#[derive(Clone, Debug)]
+pub struct CompilerOptions {
+    prelude: PreludeChoice,
+    expansion_depth_limit: usize,
+    warnings_as_errors: bool,
+}
+
+impl CompilerOptions {
+    pub fn new() -> Self {
+        Self {
+            prelude: PreludeChoice::Standard,
+            expansion_depth_limit: 1000,
+            warnings_as_errors: false,
+        }
+    }
+
+    pub fn prelude(self, prelude: PreludeChoice) -> Self {
+        Self { prelude, ..self }
+    }
+
+    pub fn expansion_depth_limit(self, expansion_depth_limit: usize) -> Self {
+        Self { expansion_depth_limit, ..self }
+    }
+
+    pub fn warnings_as_errors(self, warnings_as_errors: bool) -> Self {
+        Self { warnings_as_errors, ..self }
+    }
+
+    /// Finishes the configuration and returns a compiler that uses it.
+    pub fn compiler(self) -> Compiler {
+        Compiler::new(self)
+    }
+}
+
+// Kernel-only test setup
+let outcome = CompilerOptions::new()
+    .prelude(PreludeChoice::None)
+    .expansion_depth_limit(64)
+    .compiler()
+    .check(&snapshot);
+```
+
+Iterator chains carry most of the logic in the checking stages, as in the redundancy check:
+
+```rust
+/// Reports every clause that no value can reach, given the clauses before it.
+fn unreachable_clauses(matrix: &PatternMatrix) -> Vec<Diagnostic> {
+    matrix
+        .rows()
+        .iter()
+        .enumerate()
+        .filter(|(index, row)| !matrix.unguarded_prefix(*index).is_useful(row))
+        .map(|(_, row)| unreachable_clause(row, matrix.constructors()))
+        .collect()
+}
+```
+
+## Milestones
+
+A milestone ends when its listed tests pass in continuous integration together with the tests
+of every earlier milestone.
+
+M0 covers the reader, layout, raw kernel forms and an untyped interpreter: the concrete tree,
+expansion of kernel forms, enough of the resolver for scopes, constructors and recursive groups,
+clause-by-clause matching, and the evaluator. It is done when:
+
+- the `tests/kernel/` programs pass under `prelude = "none"`: `factorial.mlisp` prints 30!
+  exactly, `even-odd.mlisp` makes ten million mutually recursive tail calls with a constant
+  continuation stack, `long-list.mlisp` builds and drops a million-element list, and
+  `records.mlisp`, `strings.mlisp` and `data.mlisp` give their golden values,
+- `divide-by-zero.mlisp` aborts with exit status 2 and the location of the division,
+- `comment-change.mlisp` switches comment markers with `%token comment` mid-file and has parens
+  inside comments,
+- every file under `tests/` reads losslessly, and `mlisp expand` output reads back to the same
+  kernel terms,
+- each reader fuzz target runs for one hour without a failure.
+
+M1 adds `syntax` rules, fixity, mixfix parsing, template hygiene and the standard syntax layer,
+with a first form of `Lazy` elaboration that uses declared signatures only, since inference
+arrives in M2. It is done when:
+
+- `library/standard/` reads, starting from its raw kernel bootstrap lines,
+- `tests/standard/precedence.mlisp` evaluates `1 + 2 * 3 == 7`, `- 1 + 2`, `x |> f` and the
+  right-associative `::` and `++` as the operator table says,
+- `tests/standard/if-chains.mlisp` runs `else if` chains, and an `abort` in a branch not taken
+  never runs,
+- `tests/standard/contextual-literals.mlisp` binds `then = 3` and uses it outside an `if`,
+- `tests/standard/template-hygiene.mlisp` shadows a name that the template of the `| ... =>`
+  clause rule uses, and `match` still works,
+- `tests/standard/area.mlisp`, the `area` example from [goals](goals.md) with `open Float`, runs,
+- golden diagnostics cover `a == b == c`, mixed associativity at one level and a missing `then`.
+
+M2 adds types, data types, pattern compilation and exhaustiveness. It is done when:
+
+- `tests/types/` golden schemes show let-polymorphism, rigid signature variables, and `greet`
+  inferred as `{ formal : Boolean, name : String | rest } -> String`,
+- `equality-on-functions.mlisp` and `recursive-value.mlisp` (`ones = 1 :: ones`) fail with their
+  golden messages,
+- `lazy-without-signature.mlisp` shows that `_?_:_` without a signature evaluates both branches,
+  and with the signature only one,
+- `tests/patterns/non-exhaustive.mlisp` reports its witness, and `constructor-typo.mlisp`
+  reports the unreachable clause and suggests `None`,
+- decision tree golden files cover nested constructors, literals, guards and or-patterns,
+- every `haskell` example in [tour](tour.md) and [types](types.md) that uses no imports or
+  macros type checks.
+
+M3 adds modules, `import`, `open` and notation export. It is done when:
+
+- `tests/modules/stack/` uses `Stack = import "stack"`, `Stack.push`, and an `open Stack` that
+  brings in a fixity and a syntax rule,
+- `tests/modules/cycle/` reports the cycle with each import line,
+- `tests/modules/fixity-conflict/` produces the warning,
+- `tests/modules/local-open.mlisp` evaluates `Float.(a * b)`,
+- `tests/modules/hidden-helper/` uses an imported rule whose template refers to a hidden name,
+- a second `mlisp check` of an unchanged project compiles no module, and editing one function
+  body without changing its type recompiles only that module, as driver statistics in the golden
+  output show.
+
+M4 adds the Lisp surface, mixing, conversion and the formatter. It is done when:
+
+- `library/lisp/` is complete, and every `scheme` example in [surfaces](surfaces.md) runs; until
+  M5 the variadic `+`, `*`, `++`, `and` and `or` are recursive template rules, and M5 replaces
+  them with the procedural macros that [macros](macros.md) describes,
+- `tests/surfaces/area/` holds standard and Lisp versions of one program, and `mlisp expand`
+  prints identical kernel terms for both,
+- `mlisp convert` passes the round-trip check in both directions on every file under `tests/`,
+  with comments kept and comment markers translated,
+- `mlisp format` is idempotent on every test file and on `library/`,
+- mixing tests pass per module, per scope and per expression,
+- the round-trip property tests run 10,000 cases per rule for both syntax layers.
+
+M5 adds procedural macros. It is done when:
+
+- the `debug` example from [macros](macros.md) prints its expected text,
+- `tests/macros/same-module.mlisp` fails with the phase error,
+- `tests/macros/runaway/` stops at the expansion limit with the chain in its diagnostic,
+- `tests/macros/hygiene/` shows that a binding a macro introduces does not capture a user's
+  variable, and that a user's binding does not capture a name the macro introduces,
+- `xtask/known-failures.txt` is empty.
+
+Later work: overloading (type classes or modular implicits), first-class modules with type
+members through 1ML-style elaboration into System F-omega, effects through the `Effect` type, kept out of macros,
+a compiled backend (bytecode first, then Cranelift), Perceus-style reuse, parallel compilation,
+and the language server.
+
+## Risks and mitigations
+
+| Risk | Mitigation |
+|---|---|
+| Parsing with scoped notation is slow, since every binding line can change the rule tables | Persistent `imbl` maps make a new scope cost a few allocations; rule tries are built once per scope change; tokens are never lexed twice; `criterion` benchmarks run in continuous integration |
+| Mixfix parse errors are hard to explain, as Agda's experience shows | Errors name the rule, its fixity and where it entered scope; expected-token sets come from the rule trie; recovery stays inside one line or group; golden tests cover the messages |
+| Hygiene is subtle, especially for recursive blocks and imported templates | Implement Flatt's model as published before optimizing; port applicable cases from Racket's hygiene tests; `mlisp expand --scopes` shows scope sets for debugging |
+| Rows, levels and equality flags interact inside one unifier | Keep row rewriting in one module with its own property tests; compare inferred schemes with annotated variants to check principality; equality flags touch rows only by propagation |
+| Formatting and conversion need the full front end, because notation and constructor arity depend on imports | The interface cache makes imports cheap; macros are pure, so running them while formatting is safe; a file whose imports fail is left unchanged, with a diagnostic |
+| Imports are found during reading, which limits parallel compilation | The cache records each module's imports; a later build compiles stale modules from that record in parallel and falls back to discovery for changed files |
