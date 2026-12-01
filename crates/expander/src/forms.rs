@@ -21,8 +21,11 @@ use meta_lisp_tree::{
 
 use crate::{
     ModuleExports, ModuleLoader, Path, State, bind_exports,
-    steps::{Source, has_more, next_line},
+    steps::{NextLine, Source, has_more, next_line},
 };
+
+/// How many expansions one call may go through before the expander gives up.
+const MACRO_DEPTH: usize = 1000;
 
 pub(crate) struct Module<'loader> {
     pub(crate) id: ModuleId,
@@ -184,7 +187,7 @@ impl Module<'_> {
             // them in
             fields: values
                 .iter()
-                .filter(|(_, target)| !matches!(target, Target::Form(_)))
+                .filter(|(_, target)| !matches!(target, Target::Form(_) | Target::Macro { .. }))
                 .map(|(name, _)| {
                     let label = Identifier::new(name.clone(), ScopeSet::empty(), None);
                     let reference = Identifier::new(name.clone(), final_scopes.clone(), None);
@@ -204,6 +207,7 @@ impl Module<'_> {
             types,
             notation: steps.notation,
             bindings: state.bindings.clone(),
+            final_scopes: final_scopes.clone(),
         };
         Ok((expression, exports, state))
     }
@@ -233,6 +237,11 @@ impl Module<'_> {
             sources = line.rest;
             let line_path = path.child(index);
             index += 1;
+            let line = NextLine {
+                syntax: self.expand_macros(line.syntax, &state, line_path, 0)?,
+                span: line.span,
+                rest: Vec::new(),
+            };
             match self.fragment_form(&line.syntax, &state) {
                 Some(form) => {
                     let step_scope = line_path.scope("step");
@@ -272,6 +281,8 @@ impl Module<'_> {
                     } else {
                         group_names.clear();
                         added = added.with(step_scope);
+                        // A macro definition also defines its hidden function
+                        fragments.extend(outcome.fragment);
                         fragments.push(Fragment::Step {
                             form: Symbol::from(form.name()),
                             span: line.span.clone(),
@@ -401,16 +412,114 @@ impl Module<'_> {
                     )),
                 }
             }
-            KernelForm::Macro => Err(error(
-                "unsupported-macro",
-                "procedural macros are not implemented yet",
-                span,
-            )),
+            KernelForm::Macro => self.macro_definition(&items, span, state, path),
             other => Err(error(
                 "internal",
                 format!("`{}` is not a binding fragment", other.name()),
                 span,
             )),
+        }
+    }
+
+    /// `(%macro name function)`: the function becomes a hidden definition, and the name a
+    /// macro that importing modules can call.
+    fn macro_definition(
+        &self,
+        items: &[Syntax],
+        span: Option<&Span>,
+        state: State,
+        path: Path,
+    ) -> Outcome<FragmentOutcome> {
+        let [_, name, function] = items else {
+            return Err(error(
+                "malformed-macro",
+                "`%macro` takes a name and a function",
+                span,
+            ));
+        };
+        let name = require_name(name, "the name of the macro")?;
+        let hidden = Identifier::new(
+            Symbol::from(format!("%macro:{}", name.name)),
+            name.scopes.with(path.scope("macro")),
+            name.span.clone(),
+        );
+        let (value, state) = self.expression(function, state, path.child("function"))?;
+        let id = path.variable();
+        let state = self.bind_value(state, &hidden, Target::Variable(id));
+        let state = self.bind_value(
+            state,
+            &name,
+            Target::Macro {
+                module: self.id.clone(),
+                function: id,
+            },
+        );
+        Ok(FragmentOutcome {
+            defined: vec![Defined::Value(name.name.clone())],
+            fragment: Some(Fragment::Define {
+                name: hidden,
+                value,
+                span: span.cloned(),
+            }),
+            ..FragmentOutcome::of(state)
+        })
+    }
+
+    /// The macro a group's head names, if it names one.
+    fn head_macro(
+        &self,
+        syntax: &Syntax,
+        state: &State,
+    ) -> Option<(ModuleId, meta_lisp_kernel::VariableId)> {
+        let head = identifier(syntax.as_group()?.first()?)?;
+        match state.bindings.resolve(&head) {
+            Resolution::Found(Binding {
+                target: Target::Macro { module, function },
+                ..
+            }) => Some((module.clone(), *function)),
+            _ => None,
+        }
+    }
+
+    /// The tree with calls of macros at its head expanded, until its head names no macro.
+    /// A macro runs on its arguments with a fresh introduction scope, which is flipped on its
+    /// result: names the macro introduces get the scope, and names from the call lose it, so
+    /// neither can capture the other.
+    fn expand_macros(
+        &self,
+        syntax: Syntax,
+        state: &State,
+        path: Path,
+        depth: usize,
+    ) -> Outcome<Syntax> {
+        match self.head_macro(&syntax, state) {
+            None => Ok(syntax),
+            Some((module, function)) => {
+                if module == self.id {
+                    return Err(error(
+                        "macro-phase",
+                        "a macro can be used only in modules that import the module defining it",
+                        syntax.span.as_ref(),
+                    ));
+                }
+                if depth > MACRO_DEPTH {
+                    return Err(error(
+                        "expansion-limit",
+                        format!("macro expansion went {MACRO_DEPTH} levels deep without finishing"),
+                        syntax.span.as_ref(),
+                    ));
+                }
+                let introduction = path.child(("macro", depth)).scope("introduction");
+                let arguments = syntax.as_group().expect("a macro call is a group")[1..]
+                    .iter()
+                    .map(|argument| argument.with_scope(introduction))
+                    .collect();
+                let result = self
+                    .loader
+                    .run_macro(&module, function, arguments, syntax.span.clone())?
+                    .flip_scope(introduction);
+                self.expand_macros(result, state, path, depth + 1)
+            }
         }
     }
 
@@ -698,8 +807,18 @@ impl Module<'_> {
                         )
                     })?;
                     let exports = self.loader.load(path, &self.id, syntax.span.clone())?;
+                    // The module's bindings come along, so that trees its macros and templates
+                    // build resolve where they were written
                     let imports = state.imports.clone() + imbl::Vector::unit(exports.id.clone());
-                    Ok((exports, State { imports, ..state }))
+                    let bindings = state.bindings.union(&exports.bindings);
+                    Ok((
+                        exports,
+                        State {
+                            imports,
+                            bindings,
+                            ..state
+                        },
+                    ))
                 }
                 _ => Err(error(
                     "malformed-import",
@@ -1321,6 +1440,10 @@ impl Module<'_> {
                 [single] if self.head_form(syntax, &state).is_none() => {
                     self.expression(single, state, path)
                 }
+                _ if self.head_macro(syntax, &state).is_some() => {
+                    let expanded = self.expand_macros(syntax.clone(), &state, path, 0)?;
+                    self.expression(&expanded, state, path.child("expanded"))
+                }
                 [head, arguments @ ..] => match self.resolve_form(head, &state) {
                     Some(form) => self.form(form, items, syntax, state, path),
                     None => {
@@ -1454,7 +1577,25 @@ impl Module<'_> {
                     state,
                 ))
             }
-            (KernelForm::Quote, [_, item]) => Ok((Expression::Quote(item.clone()), state)),
+            (KernelForm::Quote, [_, item]) => {
+                let (template, unquoted) = self.unquotes(item, &state, 0, Vec::new());
+                let (splices, state) = unquoted.iter().enumerate().try_fold(
+                    (Vec::new(), state),
+                    |(splices, state), (index, expression)| {
+                        let (expression, state) =
+                            self.expression(expression, state, path.child(("splice", index)))?;
+                        Ok::<_, Box<Diagnostic>>((pushed(splices, expression), state))
+                    },
+                )?;
+                Ok((
+                    Expression::Quote {
+                        template,
+                        splices: splices.into(),
+                        span,
+                    },
+                    state,
+                ))
+            }
             (KernelForm::Import, [_, _]) => {
                 let (exports, state) = self.static_module(syntax, state)?;
                 Ok((
@@ -1493,6 +1634,50 @@ impl Module<'_> {
                 ),
                 span.as_ref(),
             )),
+        }
+    }
+
+    /// A quoted tree with its own unquotes replaced by `(%splice n)` placeholders, and the
+    /// expressions they held.  An unquote inside a nested quote belongs to that quote.
+    fn unquotes(
+        &self,
+        syntax: &Syntax,
+        state: &State,
+        depth: usize,
+        found: Vec<Syntax>,
+    ) -> (Syntax, Vec<Syntax>) {
+        match (self.head_form(syntax, state), syntax.as_group()) {
+            (Some(KernelForm::Unquote), Some([_, inner])) if depth == 0 => {
+                let index = found.len();
+                let placeholder = Syntax::group(
+                    [
+                        Syntax::name("%splice", syntax.span.clone(), ScopeSet::empty()),
+                        Syntax::new(
+                            SyntaxKind::Integer(Arc::new(meta_lisp_tree::Integer::from(index))),
+                            syntax.span.clone(),
+                            ScopeSet::empty(),
+                        ),
+                    ],
+                    syntax.span.clone(),
+                );
+                (placeholder, pushed(found, inner.clone()))
+            }
+            (form, Some(items)) => {
+                let depth = match form {
+                    Some(KernelForm::Quote) => depth + 1,
+                    Some(KernelForm::Unquote) => depth.saturating_sub(1),
+                    _ => depth,
+                };
+                let (items, found) =
+                    items
+                        .iter()
+                        .fold((Vec::new(), found), |(items, found), item| {
+                            let (item, found) = self.unquotes(item, state, depth, found);
+                            (pushed(items, item), found)
+                        });
+                (Syntax::group(items, syntax.span.clone()), found)
+            }
+            _ => (syntax.clone(), found),
         }
     }
 

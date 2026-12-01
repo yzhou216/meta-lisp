@@ -411,6 +411,67 @@ impl ModuleLoader for Session<'_> {
         self.module(&id, origin, Some(importer), span)
             .map(|compiled| compiled.exports.clone())
     }
+
+    fn run_macro(
+        &self,
+        module: &ModuleId,
+        function: meta_lisp_kernel::VariableId,
+        arguments: Vec<meta_lisp_tree::Syntax>,
+        span: Option<Span>,
+    ) -> Outcome<meta_lisp_tree::Syntax> {
+        let context = lock(&self.runtime).clone();
+        let defining = lock(&self.modules).done(module).cloned();
+        let scopes = match defining {
+            Some(Ok(compiled)) => compiled.exports.final_scopes.clone(),
+            _ => meta_lisp_tree::ScopeSet::empty(),
+        };
+        let function = context.globals.get(&function).cloned().ok_or_else(|| {
+            Box::new(
+                Diagnostic::error("internal", "the macro's function has no value")
+                    .at_optional(span.clone()),
+            )
+        })?;
+        let arguments = arguments.into_iter().map(Value::Syntax).collect();
+        match meta_lisp_evaluator::apply_value(function, arguments, &context) {
+            // Names a macro builds from text resolve where the macro is defined
+            Ok(Value::Syntax(tree)) => Ok(with_scopes_where_missing(&tree, &scopes)),
+            Ok(other) => Err(Box::new(
+                Diagnostic::error(
+                    "macro-result",
+                    format!("a macro must build a syntax tree, but this one returned {other}"),
+                )
+                .at_optional(span),
+            )),
+            Err(abort) => Err(Box::new(
+                Diagnostic::error("macro-abort", format!("a macro aborted: {}", abort.message))
+                    .at_optional(span.or(abort.span)),
+            )),
+        }
+    }
+}
+
+/// The tree with every name that carries no scopes given these.
+fn with_scopes_where_missing(
+    tree: &meta_lisp_tree::Syntax,
+    scopes: &meta_lisp_tree::ScopeSet,
+) -> meta_lisp_tree::Syntax {
+    use meta_lisp_tree::SyntaxKind;
+    match &tree.kind {
+        SyntaxKind::Name(_) if tree.scopes.is_empty() => meta_lisp_tree::Syntax {
+            scopes: scopes.clone(),
+            ..tree.clone()
+        },
+        SyntaxKind::Group(items) => meta_lisp_tree::Syntax {
+            kind: SyntaxKind::Group(
+                items
+                    .iter()
+                    .map(|item| with_scopes_where_missing(item, scopes))
+                    .collect(),
+            ),
+            ..tree.clone()
+        },
+        _ => tree.clone(),
+    }
 }
 
 /// Several modules' values, types and bindings as one, with the given notation, as the
@@ -436,6 +497,7 @@ fn combined(
             .fold(meta_lisp_kernel::BindingTable::new(), |bindings, part| {
                 bindings.union(&part.bindings)
             }),
+        final_scopes: meta_lisp_tree::ScopeSet::empty(),
     }
 }
 

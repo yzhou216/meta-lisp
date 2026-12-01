@@ -80,7 +80,13 @@ pub enum Expression {
         annotation: TypeSyntax,
         span: Option<Span>,
     },
-    Quote(Syntax),
+    /// A quoted tree.  Each `(%unquote e)` at the quote's own depth is replaced by a
+    /// placeholder `(%splice n)`, and the expressions are evaluated to fill them.
+    Quote {
+        template: Syntax,
+        splices: Arc<[Expression]>,
+        span: Option<Span>,
+    },
     Import {
         module: ModuleId,
         span: Option<Span>,
@@ -93,7 +99,7 @@ impl Expression {
     pub fn span(&self) -> Option<&Span> {
         match self {
             Expression::Name(identifier) => identifier.span.as_ref(),
-            Expression::Quote(syntax) => syntax.span.as_ref(),
+            Expression::Quote { span, .. } => span.as_ref(),
             Expression::Literal(_, span)
             | Expression::Apply { span, .. }
             | Expression::Lambda { span, .. }

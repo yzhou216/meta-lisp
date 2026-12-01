@@ -30,6 +30,16 @@ pub trait ModuleLoader: Sync {
         importer: &ModuleId,
         span: Option<Span>,
     ) -> Outcome<Arc<ModuleExports>>;
+
+    /// Runs a macro: applies the function, defined at the top level of a compiled module, to
+    /// the trees of a call's arguments, and returns the tree it builds.
+    fn run_macro(
+        &self,
+        module: &ModuleId,
+        function: meta_lisp_kernel::VariableId,
+        arguments: Vec<meta_lisp_tree::Syntax>,
+        span: Option<Span>,
+    ) -> Outcome<meta_lisp_tree::Syntax>;
 }
 
 /// What another module needs from a compiled module in order to expand code that uses it.
@@ -41,6 +51,8 @@ pub struct ModuleExports {
     pub notation: Vec<NotationBinding>,
     /// Every binding of the module, which templates from it resolve against
     pub bindings: BindingTable,
+    /// The scopes at the end of the module, where its top-level names are all visible
+    pub final_scopes: ScopeSet,
 }
 
 /// How a module's outermost scope starts.
@@ -136,6 +148,7 @@ pub fn kernel_exports() -> ModuleExports {
         types,
         notation: Vec::new(),
         bindings: BindingTable::new(),
+        final_scopes: ScopeSet::empty(),
     }
 }
 

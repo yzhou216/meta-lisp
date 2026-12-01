@@ -599,3 +599,67 @@ fn surfaces_share_values_across_modules() {
         "[3, 4]"
     );
 }
+
+fn with_macros(main: &str) -> Result<String, String> {
+    let macros = "macro twice (expression : Syntax) : Syntax = quote (unquote expression + unquote expression)
+
+macro withOne (body : Syntax) : Syntax = quote ((temporary => unquote body) 1)
+
+macro bindTemporary (body : Syntax) : Syntax = quote ((temporary => unquote body) 100)
+
+macro width (tree : Syntax) : Syntax = match tree
+  | Group items => IntegerLiteral (length items)
+  | _ => IntegerLiteral 1
+";
+    let memory = Memory(HashMap::from([
+        (PathBuf::from("/project/macros.mlisp"), macros.to_owned()),
+        (PathBuf::from("/project/main.mlisp"), main.to_owned()),
+    ]));
+    let session = Session::new("/project", Manifest::default(), &memory);
+    session
+        .compile_file(Path::new("main.mlisp"))
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.render()))
+}
+
+#[test]
+fn macros_run_at_compile_time() {
+    assert_eq!(
+        with_macros("open (import \"./macros\")\nmain = twice 21").unwrap(),
+        "42"
+    );
+    assert_eq!(
+        with_macros("open (import \"./macros\")\nmain = width (f x y)").unwrap(),
+        "3"
+    );
+}
+
+#[test]
+fn macros_are_hygienic() {
+    // The macro's own binder does not capture the caller's variable
+    assert_eq!(
+        with_macros("open (import \"./macros\")\ntemporary = 5\nmain = withOne temporary").unwrap(),
+        "5"
+    );
+    // And the caller's binder does not capture the macro's use of the parameter it binds
+    assert_eq!(
+        with_macros("open (import \"./macros\")\nmain = (temporary => bindTemporary temporary) 7")
+            .unwrap(),
+        "7"
+    );
+}
+
+#[test]
+fn a_macro_cannot_be_used_where_it_is_defined() {
+    let program = "macro identityMacro (tree : Syntax) : Syntax = tree\nmain = identityMacro 1";
+    assert_eq!(standard_error(program), "macro-phase");
+}
+
+#[test]
+fn quotes_are_values() {
+    assert_eq!(standard("main = show (quote (x + 1))"), "\"(_+_ x 1)\"");
+    assert_eq!(
+        standard("main = match (quote (f a b)) | Group items => length items | _ => 0"),
+        "3"
+    );
+}

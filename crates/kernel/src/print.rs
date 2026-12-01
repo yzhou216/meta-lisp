@@ -72,7 +72,7 @@ impl fmt::Display for Expression {
                 annotation,
                 ..
             } => write!(formatter, "(%annotate {expression} {annotation})"),
-            Expression::Quote(syntax) => write!(formatter, "(%quote {syntax})"),
+            Expression::Quote { template, .. } => write!(formatter, "(%quote {template})"),
             Expression::Import { module, .. } => {
                 write!(formatter, "(%import {})", text_literal(module))
             }

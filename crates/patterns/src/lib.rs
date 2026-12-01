@@ -116,8 +116,8 @@ fn children(term: &Term) -> Vec<Child<'_>> {
         | Term::Primitive(..)
         | Term::PrimitiveRecord(_)
         | Term::Module(_)
-        | Term::Literal(..)
-        | Term::Quote(_) => Vec::new(),
+        | Term::Literal(..) => Vec::new(),
+        Term::Quote { splices, .. } => splices.iter().map(Child::Term).collect(),
         Term::Apply {
             function,
             arguments,

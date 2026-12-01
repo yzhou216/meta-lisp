@@ -83,6 +83,13 @@ syntax binding "type" typeName:name parameters:name* "=" aliased:type =
 syntax binding "type" typeName:name parameters:name* "=" constructors:("|" constructor:type)+ =
   %data typeName (parameters) (%each constructors constructor)
 
+-- Quotation and procedural macros.  A macro is a function from syntax trees to a syntax tree
+-- that runs at compile time; it can be used in the modules that import the one defining it.
+syntax expression "quote" body:expression = %quote body
+syntax expression level 11 "unquote" body:expression = %unquote body
+syntax binding "macro" macroName:name parameters:pattern+ ":" result:type "=" body:block =
+  %macro macroName (%lambda (%clause (parameters) body))
+
 -- Modules and bindings
 syntax binding "open" module:expression = %open module
 syntax binding "hide" targets:group+ = %hide targets
@@ -102,6 +109,13 @@ type Unit = {}
 
 alias Nil %nil
 alias _::_ %cons
+
+type Syntax = %tree
+alias Name %name
+alias IntegerLiteral %integerLiteral
+alias FloatLiteral %floatLiteral
+alias TextLiteral %textLiteral
+alias Group %group
 
 type Pair a b = | _,_ a b
 type Option a = | None | Some a

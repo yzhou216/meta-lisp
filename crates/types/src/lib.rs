@@ -69,6 +69,7 @@ pub fn check_module(
                 Target::Module(_)
                 | Target::Form(_)
                 | Target::PrimitiveRecord(_)
+                | Target::Macro { .. }
                 | Target::Hidden => None,
             };
             scheme.map(|scheme| (name.clone(), scheme))

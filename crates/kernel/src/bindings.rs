@@ -74,6 +74,12 @@ pub enum Target {
     Module(ModuleId),
     /// A field of a module's record, which `open` binds
     ModuleField(ModuleId, Symbol),
+    /// A procedural macro: the function, defined at the top level of a compiled module, that
+    /// expands a call
+    Macro {
+        module: ModuleId,
+        function: VariableId,
+    },
     Hidden,
 }
 

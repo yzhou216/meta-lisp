@@ -13,9 +13,11 @@ use std::{
 
 use imbl::{HashMap, OrdMap};
 use meta_lisp_diagnostics::Span;
-use meta_lisp_kernel::{KernelConstructor, KernelType, Literal, ModuleId, Primitive};
+use meta_lisp_kernel::{
+    ConstructorId, ConstructorInfo, KernelConstructor, KernelType, Literal, ModuleId, Primitive,
+};
 use meta_lisp_resolver::{Group, Lambda, Pattern, Term};
-use meta_lisp_tree::{Symbol, Syntax, SyntaxKind};
+use meta_lisp_tree::{ScopeSet, Symbol, Syntax, SyntaxKind};
 
 use crate::{
     primitives::{self, Failure},
@@ -84,6 +86,13 @@ enum Frame {
     Field {
         label: Symbol,
         span: Option<Span>,
+    },
+    /// Splices of a quote, evaluated in order
+    Splices {
+        template: Syntax,
+        splices: Arc<[Term]>,
+        values: Vec<Value>,
+        environment: Environment,
     },
     /// A value to force when it is a thunk
     Force,
@@ -348,7 +357,15 @@ fn evaluate_term(
             }),
         )),
         Term::Annotate { term, .. } => Ok(evaluate((*term).clone(), environment, continuation)),
-        Term::Quote(syntax) => Ok(give(tree_value(&syntax), continuation)),
+        Term::Quote {
+            template, splices, ..
+        } => Ok(splice(
+            template,
+            splices,
+            Vec::new(),
+            environment,
+            continuation,
+        )),
         Term::Delay(term) => Ok(give(
             Value::Thunk(Arc::new(Thunk {
                 term: (*term).clone(),
@@ -585,6 +602,18 @@ fn resume(frame: Frame, value: Value, continuation: Continuation) -> Result<Step
                 span.as_ref(),
             )),
         },
+        Frame::Splices {
+            template,
+            splices,
+            values,
+            environment,
+        } => Ok(splice(
+            template,
+            splices,
+            values.into_iter().chain([value]).collect(),
+            environment,
+            continuation,
+        )),
         Frame::Force => match value {
             Value::Thunk(thunk) => match thunk.value.get() {
                 Some(remembered) => Ok(give(remembered.clone(), continuation)),
@@ -715,10 +744,13 @@ fn saturated(
                 Failure::Abort(message) => abort(message, span.as_ref()),
                 Failure::Type(message) => internal(message, span.as_ref()),
             }),
-        Function::Constructor(info) => Ok(give(
-            Value::constructed(info.clone(), arguments),
-            continuation,
-        )),
+        Function::Constructor(info) => match tree_constructor(info, &arguments) {
+            Some(tree) => Ok(give(tree, continuation)),
+            None => Ok(give(
+                Value::constructed(info.clone(), arguments),
+                continuation,
+            )),
+        },
         Function::Partial {
             function: inner,
             arguments: earlier,
@@ -805,6 +837,14 @@ fn bind(pattern: &Pattern, value: &Value, environment: Environment) -> Option<En
                 .try_fold(environment, |environment, (pattern, field)| {
                     bind(pattern, field, environment)
                 }),
+            Value::Syntax(syntax) => tree_fields(syntax, info.id).and_then(|fields| {
+                arguments
+                    .iter()
+                    .zip(fields.iter())
+                    .try_fold(environment, |environment, (pattern, field)| {
+                        bind(pattern, field, environment)
+                    })
+            }),
             _ => None,
         },
         Pattern::As { id, pattern, .. } => bind(pattern, value, environment)
@@ -829,34 +869,139 @@ fn primitive_record(record: KernelType) -> Value {
     Value::Record(Arc::new(fields))
 }
 
-/// A syntax tree as a value of the kernel's `%tree` type.
-fn tree_value(syntax: &Syntax) -> Value {
-    match &syntax.kind {
-        SyntaxKind::Name(name) => Value::kernel(
-            KernelConstructor::Name,
-            vec![Value::Text(Arc::from(&**name))],
+/// Evaluates a quote's next splice, or builds the tree once every splice has a value.
+fn splice(
+    template: Syntax,
+    splices: Arc<[Term]>,
+    values: Vec<Value>,
+    environment: Environment,
+    continuation: Continuation,
+) -> Step {
+    match splices.get(values.len()) {
+        Some(term) => evaluate(
+            term.clone(),
+            environment.clone(),
+            continuation.push(Frame::Splices {
+                template,
+                splices: splices.clone(),
+                values,
+                environment,
+            }),
         ),
-        SyntaxKind::Integer(value) => Value::kernel(
-            KernelConstructor::IntegerLiteral,
-            vec![Value::Integer(value.clone())],
-        ),
-        SyntaxKind::Float(value) => {
-            Value::kernel(KernelConstructor::FloatLiteral, vec![Value::Float(*value)])
-        }
-        SyntaxKind::Text(value) => Value::kernel(
-            KernelConstructor::TextLiteral,
-            vec![Value::Text(value.clone())],
-        ),
-        SyntaxKind::Group(items) => {
-            let nil = Value::kernel(KernelConstructor::Nil, Vec::new());
-            let list = items.iter().rev().fold(nil, |rest, item| {
-                Value::kernel(KernelConstructor::Cons, vec![tree_value(item), rest])
-            });
-            Value::kernel(KernelConstructor::Group, vec![list])
-        }
-        SyntaxKind::Block(_) => Value::kernel(
-            KernelConstructor::Group,
-            vec![Value::kernel(KernelConstructor::Nil, Vec::new())],
-        ),
+        None => give(Value::Syntax(filled(&template, &values)), continuation),
     }
+}
+
+/// A template with its `(%splice n)` placeholders replaced by the trees the splices built.
+fn filled(template: &Syntax, values: &[Value]) -> Syntax {
+    match &template.kind {
+        SyntaxKind::Group(items) => match items.as_ref() {
+            [
+                head,
+                Syntax {
+                    kind: SyntaxKind::Integer(index),
+                    ..
+                },
+            ] if head.is_name("%splice") => usize::try_from(&**index)
+                .ok()
+                .and_then(|index| values.get(index))
+                .map_or_else(|| template.clone(), as_tree),
+            _ => Syntax {
+                kind: SyntaxKind::Group(items.iter().map(|item| filled(item, values)).collect()),
+                ..template.clone()
+            },
+        },
+        _ => template.clone(),
+    }
+}
+
+/// A value as a syntax tree: trees as they are, and literals as literal trees, so that a
+/// macro can splice a number it computed.
+fn as_tree(value: &Value) -> Syntax {
+    let literal = |kind: SyntaxKind| Syntax::new(kind, None, ScopeSet::empty());
+    match value {
+        Value::Syntax(syntax) => syntax.clone(),
+        Value::Integer(integer) => literal(SyntaxKind::Integer(integer.clone())),
+        Value::Float(float) => literal(SyntaxKind::Float(*float)),
+        Value::Text(text) => literal(SyntaxKind::Text(text.clone())),
+        other => literal(SyntaxKind::Text(Arc::from(other.to_string()))),
+    }
+}
+
+/// A tree that a syntax tree constructor builds from its arguments.
+fn tree_constructor(info: &ConstructorInfo, arguments: &[Value]) -> Option<Value> {
+    let literal =
+        |kind: SyntaxKind| Some(Value::Syntax(Syntax::new(kind, None, ScopeSet::empty())));
+    match (info.id, arguments) {
+        (ConstructorId::Kernel(KernelConstructor::Name), [Value::Text(text)]) => Some(
+            Value::Syntax(Syntax::name(&**text, None, ScopeSet::empty())),
+        ),
+        (ConstructorId::Kernel(KernelConstructor::IntegerLiteral), [Value::Integer(integer)]) => {
+            literal(SyntaxKind::Integer(integer.clone()))
+        }
+        (ConstructorId::Kernel(KernelConstructor::FloatLiteral), [Value::Float(float)]) => {
+            literal(SyntaxKind::Float(*float))
+        }
+        (ConstructorId::Kernel(KernelConstructor::TextLiteral), [Value::Text(text)]) => {
+            literal(SyntaxKind::Text(text.clone()))
+        }
+        (ConstructorId::Kernel(KernelConstructor::Group), [list]) => list
+            .list_elements()
+            .map(|items| Value::Syntax(Syntax::group(items.iter().map(as_tree), None))),
+        _ => None,
+    }
+}
+
+/// The fields a syntax tree has when it is seen as the constructor of a tree pattern.
+fn tree_fields(syntax: &Syntax, constructor: ConstructorId) -> Option<Vec<Value>> {
+    match (constructor, &syntax.kind) {
+        (ConstructorId::Kernel(KernelConstructor::Name), SyntaxKind::Name(name)) => {
+            Some(vec![Value::Text(Arc::from(&**name))])
+        }
+        (
+            ConstructorId::Kernel(KernelConstructor::IntegerLiteral),
+            SyntaxKind::Integer(integer),
+        ) => Some(vec![Value::Integer(integer.clone())]),
+        (ConstructorId::Kernel(KernelConstructor::FloatLiteral), SyntaxKind::Float(float)) => {
+            Some(vec![Value::Float(*float)])
+        }
+        (ConstructorId::Kernel(KernelConstructor::TextLiteral), SyntaxKind::Text(text)) => {
+            Some(vec![Value::Text(text.clone())])
+        }
+        (ConstructorId::Kernel(KernelConstructor::Group), SyntaxKind::Group(items)) => {
+            let nil = Value::kernel(KernelConstructor::Nil, Vec::new());
+            Some(vec![items.iter().rev().fold(nil, |rest, item| {
+                Value::kernel(
+                    KernelConstructor::Cons,
+                    vec![Value::Syntax(item.clone()), rest],
+                )
+            })])
+        }
+        _ => None,
+    }
+}
+
+/// Applies a function value to arguments, as the driver does to run a macro.
+pub fn apply_value(
+    function: Value,
+    arguments: Vec<Value>,
+    context: &Context,
+) -> Result<Value, Abort> {
+    let start = Machine {
+        control: Control::Apply {
+            function,
+            arguments,
+            span: None,
+        },
+        continuation: Continuation::empty(),
+    };
+    let finished =
+        std::iter::repeat(()).try_fold(start, |machine, ()| match step(machine, context) {
+            Ok(Step::Continue(next)) => ControlFlow::Continue(next),
+            Ok(Step::Done(value)) => ControlFlow::Break(Ok(value)),
+            Err(error) => ControlFlow::Break(Err(error)),
+        });
+    finished
+        .break_value()
+        .expect("an endless fold only stops by breaking")
 }

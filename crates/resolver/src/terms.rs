@@ -54,7 +54,12 @@ pub enum Term {
         annotation: TypeSyntax,
         span: Option<Span>,
     },
-    Quote(Syntax),
+    /// A quoted tree, whose `(%splice n)` placeholders the splices fill
+    Quote {
+        template: Syntax,
+        splices: Arc<[Term]>,
+        span: Option<Span>,
+    },
     /// An argument passed to a lazy parameter, evaluated when it is first forced
     Delay(Arc<Term>),
     /// A use of a lazy parameter
@@ -75,7 +80,7 @@ impl Term {
             | Term::Annotate { span, .. } => span.as_ref(),
             Term::Lambda(lambda) => lambda.span.as_ref(),
             Term::Let { body, .. } => body.span(),
-            Term::Quote(syntax) => syntax.span.as_ref(),
+            Term::Quote { span, .. } => span.as_ref(),
             Term::Delay(inner) | Term::Force(inner) => inner.span(),
             Term::PrimitiveRecord(_) | Term::Module(_) => None,
         }

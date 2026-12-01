@@ -246,6 +246,14 @@ impl Context {
                     ),
                     span.as_ref(),
                 )),
+                Target::Macro { .. } => Err(error(
+                    "macro-as-value",
+                    format!(
+                        "`{}` is a macro and has no value; call it with arguments",
+                        name.name
+                    ),
+                    span.as_ref(),
+                )),
                 Target::Hidden => Err(error(
                     "hidden-name",
                     format!("`{}` is hidden here", name.name),
@@ -346,7 +354,18 @@ impl Context {
                 annotation: annotation.clone(),
                 span: span.clone(),
             }),
-            Expression::Quote(syntax) => Ok(Term::Quote(syntax.clone())),
+            Expression::Quote {
+                template,
+                splices,
+                span,
+            } => Ok(Term::Quote {
+                template: template.clone(),
+                splices: splices
+                    .iter()
+                    .map(|splice| self.resolve(splice))
+                    .collect::<Outcome<_>>()?,
+                span: span.clone(),
+            }),
             Expression::Import { module, .. } => Ok(Term::Module(module.clone())),
             Expression::Constructor(info, span) => {
                 Ok(Term::Constructor(info.clone(), span.clone()))
@@ -543,8 +562,8 @@ fn direct_references(term: &Term) -> Vec<VariableId> {
         | Term::Primitive(..)
         | Term::PrimitiveRecord(_)
         | Term::Module(_)
-        | Term::Literal(..)
-        | Term::Quote(_) => Vec::new(),
+        | Term::Literal(..) => Vec::new(),
+        Term::Quote { splices, .. } => splices.iter().flat_map(direct_references).collect(),
         Term::Force(inner) => direct_references(inner),
         Term::Apply {
             function,

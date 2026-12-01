@@ -60,6 +60,27 @@ impl ScopeSet {
         }
     }
 
+    /// The set without a scope.
+    pub fn without(&self, scope: Scope) -> Self {
+        Self(
+            self.0
+                .iter()
+                .copied()
+                .filter(|existing| *existing != scope)
+                .collect(),
+        )
+    }
+
+    /// The set with a scope added when it is missing and removed when it is present, as a
+    /// macro's introduction scope is flipped on its result.
+    pub fn flipped(&self, scope: Scope) -> Self {
+        if self.contains(scope) {
+            self.without(scope)
+        } else {
+            self.with(scope)
+        }
+    }
+
     /// The set with every scope of both sets.
     pub fn union(&self, other: &ScopeSet) -> Self {
         other

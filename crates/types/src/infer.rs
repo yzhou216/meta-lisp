@@ -260,7 +260,13 @@ impl Checker<'_> {
                 let state = self.unify(&expected, &found, environment, span.as_ref(), state)?;
                 Ok((expected, state))
             }
-            Term::Quote(_) => Ok((Type::tree(), state)),
+            Term::Quote { splices, .. } => {
+                let state = splices.iter().try_fold(state, |state, splice| {
+                    let (found, state) = self.infer(splice, environment, level, state)?;
+                    self.unify(&Type::tree(), &found, environment, splice.span(), state)
+                })?;
+                Ok((Type::tree(), state))
+            }
             Term::Delay(inner) => {
                 let (inner, state) = self.infer(inner, environment, level, state)?;
                 Ok((Type::Lazy(Arc::new(inner)), state))
@@ -795,8 +801,8 @@ fn references(term: &Term) -> Vec<VariableId> {
         | Term::Primitive(..)
         | Term::PrimitiveRecord(_)
         | Term::Module(_)
-        | Term::Literal(..)
-        | Term::Quote(_) => Vec::new(),
+        | Term::Literal(..) => Vec::new(),
+        Term::Quote { splices, .. } => splices.iter().flat_map(references).collect(),
         Term::Apply {
             function,
             arguments,

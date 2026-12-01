@@ -29,6 +29,9 @@ pub enum Value {
     Function(Arc<Function>),
     /// An argument of a lazy parameter, computed when first forced and then remembered
     Thunk(Arc<Thunk>),
+    /// A syntax tree, with the hygiene scopes of its names, as `%quote` builds it and macros
+    /// take it apart
+    Syntax(meta_lisp_tree::Syntax),
 }
 
 /// A delayed computation.  Memoizing it is the evaluator's only mutation of a value, and no
@@ -207,6 +210,8 @@ pub fn compare(first: &Value, second: &Value) -> Result<Ordering, String> {
                 }
                 other => other,
             },
+            // Trees compare by their structure, whatever scopes their names carry
+            (Value::Syntax(left), Value::Syntax(right)) => left.to_string().cmp(&right.to_string()),
             (Value::Thunk(_), _) | (_, Value::Thunk(_)) => {
                 return Err("lazy values cannot be compared".to_owned());
             }
@@ -256,6 +261,7 @@ pub fn show(value: &Value) -> String {
                 .join(", ")
         ),
         Value::Function(_) => "<function>".to_owned(),
+        Value::Syntax(syntax) => syntax.to_string(),
         Value::Thunk(thunk) => thunk.value.get().map_or_else(|| "<thunk>".to_owned(), show),
         Value::Constructed(constructed) => match value.list_elements() {
             Some(elements) => format!(
