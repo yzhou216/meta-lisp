@@ -19,7 +19,7 @@ use std::{
 };
 
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
-use meta_lisp_evaluator::{Abort, Context, Environment, Value, run, run_groups};
+use meta_lisp_evaluator::{Abort, Context, Environment, Stopped, Value, run, run_groups};
 use meta_lisp_expander::{
     ExpandedModule, MacroCall, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
 };
@@ -33,7 +33,7 @@ use meta_lisp_types::{
 };
 use rayon::prelude::*;
 
-pub use manifest::{Manifest, PreludeChoice};
+pub use manifest::{ExpansionLimits, Manifest, PreludeChoice};
 pub use meta_lisp_printer::Surface;
 
 use crate::modules::{Claim, Modules};
@@ -577,7 +577,12 @@ impl ModuleLoader for Session<'_> {
             .map(Value::Syntax)
             .chain(rest)
             .collect();
-        match meta_lisp_evaluator::apply_value(function, arguments, &context) {
+        match meta_lisp_evaluator::apply_value(
+            function,
+            arguments,
+            &context,
+            self.manifest.expansion.steps,
+        ) {
             // Names a macro builds from text resolve where the macro is defined
             Ok(Value::Syntax(tree)) => Ok(with_scopes_where_missing(&tree, &scopes)),
             Ok(other) => Err(Box::new(
@@ -587,11 +592,25 @@ impl ModuleLoader for Session<'_> {
                 )
                 .at_optional(span),
             )),
-            Err(abort) => Err(Box::new(
+            Err(Stopped::Aborted(abort)) => Err(Box::new(
                 Diagnostic::error("macro-abort", format!("a macro aborted: {}", abort.message))
                     .at_optional(span.or(abort.span)),
             )),
+            Err(Stopped::OutOfSteps(steps)) => Err(Box::new(
+                Diagnostic::error(
+                    "expansion-limit",
+                    format!("a macro ran for {steps} evaluator steps without finishing"),
+                )
+                .at_optional(span)
+                .with_hint(
+                    "raise or turn off `step-limit` in the `[expansion]` table of mlisp.toml",
+                ),
+            )),
         }
+    }
+
+    fn depth_limit(&self) -> Option<usize> {
+        self.manifest.expansion.depth
     }
 }
 

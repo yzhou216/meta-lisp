@@ -53,6 +53,7 @@ pub(crate) fn primitive_scheme(primitive: Primitive) -> Scheme {
         Primitive::Show => polymorphic(true, |a| Type::arrow(a, string())),
         Primitive::Abort => polymorphic(false, |a| Type::arrow(string(), a)),
         Primitive::Introduce => monomorphic(vec![Type::tree(), Type::tree()], Type::tree()),
+        Primitive::Render => monomorphic(vec![Type::tree()], string()),
     }
 }
 

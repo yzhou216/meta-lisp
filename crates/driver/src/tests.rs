@@ -1249,3 +1249,84 @@ fn the_lisp_layer_has_every_form_of_the_design() {
         .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
     assert_eq!(value, "((1, 1), (3, 42))");
 }
+
+/// The value of `main.mlisp` next to a module of macros, under a manifest.
+fn with_macro_module(manifest: Manifest, macros: &str, main: &str) -> Result<String, String> {
+    let memory = Memory(HashMap::from([
+        (PathBuf::from("/project/macros.mlisp"), macros.to_owned()),
+        (PathBuf::from("/project/main.mlisp"), main.to_owned()),
+    ]));
+    Session::new("/project", manifest, &memory)
+        .compile_file(Path::new("main.mlisp"))
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .map_err(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.render()))
+}
+
+#[test]
+fn the_debug_macro_shows_its_source_text() {
+    let debugging = "macro debug (expression : Syntax) : Syntax =
+  quote (unquote (Syntax.render expression |> Syntax.text) ++ \" = \" ++ show (unquote expression))
+";
+    let value = |main: &str| {
+        with_macro_module(Manifest::default(), debugging, main)
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    assert_eq!(
+        value("open (import \"./macros\")\nmain = debug (1 + 2)"),
+        "\"1 + 2 = 3\""
+    );
+    assert_eq!(
+        value("open (import \"./macros\")\nmain = debug ((1 + 2) * 3 :: [4])"),
+        "\"((1 + 2) * 3) :: [4] = [9, 4]\""
+    );
+}
+
+#[test]
+fn runaway_macros_stop_at_the_expansion_limits() {
+    let macros = "macro forever (tree : Syntax) : Syntax = quote (forever (unquote tree))
+
+spin n = spin (n + 1)
+
+macro stuck (tree : Syntax) : Syntax = spin 0
+";
+    let error = with_macro_module(
+        Manifest::default(),
+        macros,
+        "open (import \"./macros\")\nmain = forever 1",
+    )
+    .expect_err("the expansion never ends");
+    assert!(error.starts_with("expansion-limit"), "{error}");
+    assert!(
+        error.contains("the last expansions were `forever`"),
+        "{error}"
+    );
+    let small = Manifest {
+        expansion: ExpansionLimits {
+            steps: Some(10_000),
+            ..ExpansionLimits::default()
+        },
+        ..Manifest::default()
+    };
+    let error = with_macro_module(small, macros, "open (import \"./macros\")\nmain = stuck 1")
+        .expect_err("the macro never returns");
+    assert!(error.contains("10000 evaluator steps"), "{error}");
+}
+
+#[test]
+fn the_manifest_sets_the_expansion_limits() {
+    let manifest = Manifest::parse("[expansion]\ndepth-limit = 0\nstep-limit = 500\n")
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    assert_eq!(
+        manifest.expansion,
+        ExpansionLimits {
+            depth: None,
+            steps: Some(500)
+        }
+    );
+    assert_eq!(
+        Manifest::parse("")
+            .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()))
+            .expansion,
+        ExpansionLimits::default()
+    );
+}

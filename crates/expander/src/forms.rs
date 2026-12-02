@@ -5,8 +5,9 @@
 //! Reading kernel forms out of `Syntax`: blocks and their steps, binding fragments,
 //! expressions, patterns and types.
 
-use std::sync::Arc;
+use std::{ops::ControlFlow, sync::Arc};
 
+use imbl::Vector;
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_kernel::{
     AliasDefinition, Binding, Clause, ConstructorDeclaration, ConstructorId, ConstructorInfo,
@@ -24,9 +25,6 @@ use crate::{
     MacroCall, ModuleExports, ModuleLoader, Path, State, bind_exports,
     steps::{NextLine, Source, has_more, next_line},
 };
-
-/// How many expansions one call may go through before the expander gives up.
-const MACRO_DEPTH: usize = 1000;
 
 /// What a macro parameter receives, as its written annotation says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -308,7 +306,7 @@ impl Module<'_> {
             let line_path = path.child(index);
             index += 1;
             let line = NextLine {
-                syntax: self.expand_macros(line.syntax, &state, line_path, 0)?,
+                syntax: self.expand_macros(line.syntax, &state, line_path, &[])?,
                 span: line.span,
                 rest: Vec::new(),
             };
@@ -569,72 +567,116 @@ impl Module<'_> {
     }
 
     /// The tree with calls of macros at its head expanded, until its head names no macro.
-    /// A macro runs on its arguments with a fresh introduction scope, which is flipped on its
-    /// result: names the macro introduces get the scope, and names from the call lose it, so
-    /// neither can capture the other.
+    /// Each expansion is one step of a loop rather than a nested call, so a long chain of
+    /// expansions needs no deep stack.  `chain` names the macros already expanded on the way
+    /// to this tree, outermost first.
     fn expand_macros(
         &self,
         syntax: Syntax,
         state: &State,
         path: Path,
-        depth: usize,
+        chain: &[Symbol],
     ) -> Outcome<Syntax> {
-        match self.head_macro(&syntax, state) {
-            None => Ok(syntax),
-            Some((module, function, shape)) => {
-                if module == self.id {
-                    return Err(error(
-                        "macro-phase",
-                        "a macro can be used only in modules that import the module defining it",
-                        syntax.span.as_ref(),
-                    ));
+        let start = (syntax, chain.iter().cloned().collect::<Vector<Symbol>>());
+        let finished = std::iter::repeat(()).try_fold(start, |(syntax, chain), ()| {
+            match self.head_macro(&syntax, state) {
+                None => ControlFlow::Break(Ok(syntax)),
+                Some((module, function, shape)) => {
+                    match self.expand_call(&syntax, &module, function, shape, path, &chain) {
+                        Ok(result) => {
+                            let name = syntax
+                                .head_name()
+                                .cloned()
+                                .unwrap_or_else(|| Symbol::from("a macro"));
+                            ControlFlow::Continue((result, chain + Vector::unit(name)))
+                        }
+                        Err(error) => ControlFlow::Break(Err(error)),
+                    }
                 }
-                if depth > MACRO_DEPTH {
-                    return Err(error(
-                        "expansion-limit",
-                        format!("macro expansion went {MACRO_DEPTH} levels deep without finishing"),
-                        syntax.span.as_ref(),
-                    ));
-                }
-                let introduction = path.child(("macro", depth)).scope("introduction");
-                let items = syntax
-                    .as_group()
-                    .expect("a macro call is a group")
-                    .iter()
-                    .map(|item| item.with_scope(introduction))
-                    .collect::<Vec<_>>();
-                let (head, arguments) = items.split_first().expect("a macro call has a head");
-                let fits = if shape.rest {
-                    arguments.len() >= shape.fixed
-                } else {
-                    arguments.len() == shape.fixed
-                };
-                if !fits {
-                    return Err(error(
-                        "macro-arity",
-                        format!(
-                            "`{}` takes {}{} argument{}, but this call gives {}",
-                            head.as_name().map_or("this macro", |name| &**name),
-                            if shape.rest { "at least " } else { "" },
-                            shape.fixed,
-                            if shape.fixed == 1 { "" } else { "s" },
-                            arguments.len()
-                        ),
-                        syntax.span.as_ref(),
-                    ));
-                }
-                let call = MacroCall {
-                    context: shape.context.then(|| head.clone()),
-                    fixed: arguments[..shape.fixed].to_vec(),
-                    rest: shape.rest.then(|| arguments[shape.fixed..].to_vec()),
-                };
-                let result = self
-                    .loader
-                    .run_macro(&module, function, call, syntax.span.clone())?
-                    .flip_scope(introduction);
-                self.expand_macros(result, state, path, depth + 1)
             }
+        });
+        finished
+            .break_value()
+            .expect("an endless fold only stops by breaking")
+    }
+
+    /// One expansion of a macro call.  The macro runs on its arguments with a fresh
+    /// introduction scope, which is flipped on its result: names the macro introduces get the
+    /// scope, and names from the call lose it, so neither can capture the other.
+    fn expand_call(
+        &self,
+        syntax: &Syntax,
+        module: &ModuleId,
+        function: VariableId,
+        shape: MacroShape,
+        path: Path,
+        chain: &Vector<Symbol>,
+    ) -> Outcome<Syntax> {
+        if *module == self.id {
+            return Err(error(
+                "macro-phase",
+                "a macro can be used only in modules that import the module defining it",
+                syntax.span.as_ref(),
+            ));
         }
+        let depth = chain.len();
+        if self
+            .loader
+            .depth_limit()
+            .is_some_and(|limit| depth >= limit)
+        {
+            // The chain, innermost expansion first
+            let last = chain
+                .iter()
+                .rev()
+                .take(5)
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", from ");
+            return Err(error(
+                "expansion-limit",
+                format!("macro expansion went {depth} levels deep without finishing"),
+                syntax.span.as_ref(),
+            )
+            .map_note(&format!("the last expansions were {last}"))
+            .map_hint("raise or turn off `depth-limit` in the `[expansion]` table of mlisp.toml"));
+        }
+        let introduction = path.child(("macro", depth)).scope("introduction");
+        let items = syntax
+            .as_group()
+            .expect("a macro call is a group")
+            .iter()
+            .map(|item| item.with_scope(introduction))
+            .collect::<Vec<_>>();
+        let (head, arguments) = items.split_first().expect("a macro call has a head");
+        let fits = if shape.rest {
+            arguments.len() >= shape.fixed
+        } else {
+            arguments.len() == shape.fixed
+        };
+        if !fits {
+            return Err(error(
+                "macro-arity",
+                format!(
+                    "`{}` takes {}{} argument{}, but this call gives {}",
+                    head.as_name().map_or("this macro", |name| &**name),
+                    if shape.rest { "at least " } else { "" },
+                    shape.fixed,
+                    if shape.fixed == 1 { "" } else { "s" },
+                    arguments.len()
+                ),
+                syntax.span.as_ref(),
+            ));
+        }
+        let call = MacroCall {
+            context: shape.context.then(|| head.clone()),
+            fixed: arguments[..shape.fixed].to_vec(),
+            rest: shape.rest.then(|| arguments[shape.fixed..].to_vec()),
+        };
+        Ok(self
+            .loader
+            .run_macro(module, function, call, syntax.span.clone())?
+            .flip_scope(introduction))
     }
 
     fn with_notation(&self, state: State, binding: NotationBinding) -> FragmentOutcome {
@@ -1566,7 +1608,7 @@ impl Module<'_> {
                 )),
                 // A group led by a macro is a call, even with no arguments, as `(+)` is
                 _ if self.head_macro(syntax, &state).is_some() => {
-                    let expanded = self.expand_macros(syntax.clone(), &state, path, 0)?;
+                    let expanded = self.expand_macros(syntax.clone(), &state, path, &[])?;
                     self.expression(&expanded, state, path.child("expanded"))
                 }
                 [single] if self.head_form(syntax, &state).is_none() => {
@@ -2157,10 +2199,15 @@ fn merge_clauses(fragments: &[Fragment], fragment: &Fragment) -> Option<Fragment
 
 trait WithNote {
     fn map_note(self, note: &str) -> Self;
+    fn map_hint(self, hint: &str) -> Self;
 }
 
 impl WithNote for Box<Diagnostic> {
     fn map_note(self, note: &str) -> Self {
         Box::new((*self).with_note(note))
+    }
+
+    fn map_hint(self, hint: &str) -> Self {
+        Box::new((*self).with_hint(hint))
     }
 }

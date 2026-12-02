@@ -8,7 +8,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
 [implementation](implementation.md#milestones), the Lisp surface, mixing, surface conversion
-and the formatter from M4, and a first form of the procedural macros of M5. This page lists what works and every place where
+and the formatter from M4, and the procedural macros of M5 with the limits listed below. This page lists what works and every place where
 the code departs from the design documents. Where it departs, the documents describe the
 target, and the entries below say what the code does today.
 
@@ -116,13 +116,19 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
   call with the call site's scopes. `Syntax.introduceAtUseSite` is the one thing it supports;
   `Context.isBound`, `Context.sameBinding` and the name supply are not implemented.
 - **A small `Syntax` module.** `Syntax.name`, `integer`, `float`, `text`, `group`, `children`,
-  `introduceAtUseSite` and `reject` exist. `reject` reports its message at the call, not at the
+  `render`, `introduceAtUseSite` and `reject` exist; `withChildren` and `location` do not. `reject` reports its message at the call, not at the
   tree it is given.
-- **Trees print as s-expressions.** `show` of a syntax tree prints its kernel form, for example
-  `(_+_ x 1)`. `Syntax.render` in the standard surface is not implemented.
+- **`Syntax.render` does not read fixities.** It writes an operator in an open first or last
+  hole of another operator in parentheses, so `(1 + 2) * 3 :: [4]` renders as
+  `((1 + 2) * 3) :: [4]`; the text reads back as the same tree under any fixities. `show` of a
+  tree still prints its kernel form, for example `(_+_ x 1)`, and `Syntax.renderLisp` does not
+  exist.
 - **Names built from text.** A name that a macro builds with `Name "x"` gets the scopes of the
   macro module's top level, so it resolves where the macro is defined.
-- **No expansion step limit.** Expansion depth is limited to a thousand nested expansions.
+- **Expansion limits.** The `[expansion]` table of `mlisp.toml` sets `depth-limit` (1000 by
+  default) and `step-limit` (100,000,000 machine steps in one macro run); `0` turns a limit off.
+  An exceeded depth names the last five expansions of the chain. The design's expansion record
+  on every built tree, and the backtrace through it, do not exist.
 
 ### Surface conversion and formatting
 

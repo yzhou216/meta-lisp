@@ -981,12 +981,22 @@ fn tree_fields(syntax: &Syntax, constructor: ConstructorId) -> Option<Vec<Value>
     }
 }
 
-/// Applies a function value to arguments, as the driver does to run a macro.
+/// Why an evaluation with a step limit ended without a value.
+#[derive(Clone, Debug)]
+pub enum Stopped {
+    Aborted(Abort),
+    /// The evaluation took this many steps without finishing
+    OutOfSteps(u64),
+}
+
+/// Applies a function value to arguments, as the driver does to run a macro, for at most
+/// `limit` steps of the machine, or without a limit.
 pub fn apply_value(
     function: Value,
     arguments: Vec<Value>,
     context: &Context,
-) -> Result<Value, Abort> {
+    limit: Option<u64>,
+) -> Result<Value, Stopped> {
     let start = Machine {
         control: Control::Apply {
             function,
@@ -995,13 +1005,14 @@ pub fn apply_value(
         },
         continuation: Continuation::empty(),
     };
-    let finished =
-        std::iter::repeat(()).try_fold(start, |machine, ()| match step(machine, context) {
-            Ok(Step::Continue(next)) => ControlFlow::Continue(next),
-            Ok(Step::Done(value)) => ControlFlow::Break(Ok(value)),
-            Err(error) => ControlFlow::Break(Err(error)),
-        });
-    finished
-        .break_value()
-        .expect("an endless fold only stops by breaking")
+    let steps = limit.unwrap_or(u64::MAX);
+    let finished = (0..steps).try_fold(start, |machine, _| match step(machine, context) {
+        Ok(Step::Continue(next)) => ControlFlow::Continue(next),
+        Ok(Step::Done(value)) => ControlFlow::Break(Ok(value)),
+        Err(error) => ControlFlow::Break(Err(Stopped::Aborted(error))),
+    });
+    match finished {
+        ControlFlow::Break(result) => result,
+        ControlFlow::Continue(_) => Err(Stopped::OutOfSteps(steps)),
+    }
 }

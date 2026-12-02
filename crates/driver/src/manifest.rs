@@ -21,6 +21,25 @@ pub enum PreludeChoice {
     Path(PathBuf),
 }
 
+/// The limits that stop a runaway macro.  Both count work, not time, so a build that exceeds
+/// one fails the same way on every machine; `None` turns a limit off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExpansionLimits {
+    /// Nested expansions in one chain
+    pub depth: Option<usize>,
+    /// Evaluator steps in one run of a macro
+    pub steps: Option<u64>,
+}
+
+impl Default for ExpansionLimits {
+    fn default() -> Self {
+        Self {
+            depth: Some(1000),
+            steps: Some(100_000_000),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub name: Option<String>,
@@ -29,6 +48,7 @@ pub struct Manifest {
     pub source_directories: Vec<PathBuf>,
     /// The file `mlisp run` runs when it is given none
     pub main: Option<PathBuf>,
+    pub expansion: ExpansionLimits,
 }
 
 impl Default for Manifest {
@@ -38,6 +58,7 @@ impl Default for Manifest {
             prelude: PreludeChoice::Standard,
             source_directories: vec![PathBuf::from("."), PathBuf::from("source")],
             main: None,
+            expansion: ExpansionLimits::default(),
         }
     }
 }
@@ -47,6 +68,15 @@ impl Default for Manifest {
 struct ManifestFile {
     package: Option<PackageTable>,
     prelude: Option<String>,
+    expansion: Option<ExpansionTable>,
+}
+
+/// `[expansion]`, where `0` turns a limit off.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct ExpansionTable {
+    depth_limit: Option<u64>,
+    step_limit: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -84,6 +114,21 @@ impl Manifest {
             .or_else(|| package.as_ref().and_then(|package| package.prelude.clone()))
             .map_or(PreludeChoice::Standard, |value| prelude_choice(&value));
         let defaults = Manifest::default();
+        let limit = |value: Option<u64>, default: Option<u64>| match value {
+            Some(0) => None,
+            Some(value) => Some(value),
+            None => default,
+        };
+        let expansion = file
+            .expansion
+            .map_or(defaults.expansion, |table| ExpansionLimits {
+                depth: limit(
+                    table.depth_limit,
+                    defaults.expansion.depth.map(|depth| depth as u64),
+                )
+                .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX)),
+                steps: limit(table.step_limit, defaults.expansion.steps),
+            });
         Ok(Manifest {
             name: package.as_ref().and_then(|package| package.name.clone()),
             prelude,
@@ -91,6 +136,7 @@ impl Manifest {
             source_directories: package
                 .and_then(|package| package.source_directories)
                 .unwrap_or(defaults.source_directories),
+            expansion,
         })
     }
 }

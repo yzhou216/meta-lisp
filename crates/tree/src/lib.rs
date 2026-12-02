@@ -7,6 +7,7 @@
 //! and the pure operations on it; reading, parsing and expansion live in their own crates.
 
 mod notation;
+mod render;
 mod scope;
 mod syntax;
 
@@ -14,6 +15,7 @@ pub use notation::{
     Associativity, BlockReference, Fixity, Level, MixfixElement, NotationBinding, NotationScope,
     Piece, Repeat, SyntaxRule, TokenRule, TokenRules, mixfix_elements, rule_continuation_index,
 };
+pub use render::render;
 pub use scope::{Scope, ScopeSet};
 pub use syntax::{Symbol, Syntax, SyntaxKind, float_literal, text_literal};
 

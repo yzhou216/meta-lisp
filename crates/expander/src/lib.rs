@@ -40,6 +40,9 @@ pub trait ModuleLoader: Sync {
         call: MacroCall,
         span: Option<Span>,
     ) -> Outcome<meta_lisp_tree::Syntax>;
+
+    /// How many nested expansions one chain may go through, or `None` for no limit.
+    fn depth_limit(&self) -> Option<usize>;
 }
 
 /// The arguments of a macro call, as the macro's shape takes them.

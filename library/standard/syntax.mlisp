@@ -17,5 +17,9 @@
 -- resolve at the call, as if the caller had written them
 (%define introduceAtUseSite %introduce)
 
+-- The tree as standard-surface text, with an operator inside another's open hole in
+-- parentheses
+(%define render %render)
+
 -- Stops the expansion with a message, which is reported at the macro call
 (%define reject (%lambda (%clause (_ message) (%abort message))))

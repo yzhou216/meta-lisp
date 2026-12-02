@@ -190,10 +190,12 @@ pub enum Primitive {
     Abort,
     /// `%introduce context tree`: the tree with the scopes of the context, a macro call's head
     Introduce,
+    /// `%render tree`: the tree as standard-surface text
+    Render,
 }
 
 impl Primitive {
-    pub const ALL: [Primitive; 22] = [
+    pub const ALL: [Primitive; 23] = [
         Primitive::IntegerAdd,
         Primitive::IntegerSubtract,
         Primitive::IntegerMultiply,
@@ -216,6 +218,7 @@ impl Primitive {
         Primitive::Show,
         Primitive::Abort,
         Primitive::Introduce,
+        Primitive::Render,
     ];
 
     /// The record a primitive belongs to and its field name in it, if it belongs to one.
@@ -242,7 +245,8 @@ impl Primitive {
             | Primitive::Compare
             | Primitive::Show
             | Primitive::Abort
-            | Primitive::Introduce => None,
+            | Primitive::Introduce
+            | Primitive::Render => None,
         }
     }
 
@@ -253,6 +257,7 @@ impl Primitive {
             (None, Primitive::Compare) => "%compare".to_owned(),
             (None, Primitive::Show) => "%show".to_owned(),
             (None, Primitive::Introduce) => "%introduce".to_owned(),
+            (None, Primitive::Render) => "%render".to_owned(),
             (None, _) => "%abort".to_owned(),
         }
     }
@@ -266,7 +271,8 @@ impl Primitive {
             | Primitive::FloatToString
             | Primitive::StringLength
             | Primitive::Show
-            | Primitive::Abort => 1,
+            | Primitive::Abort
+            | Primitive::Render => 1,
             Primitive::StringSlice => 3,
             _ => 2,
         }

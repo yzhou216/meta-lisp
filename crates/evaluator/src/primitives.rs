@@ -162,6 +162,9 @@ pub(crate) fn apply(primitive: Primitive, arguments: &[Value]) -> Result<Value, 
         (Primitive::Introduce, [Value::Syntax(context), Value::Syntax(tree)]) => {
             Ok(Value::Syntax(tree.rescoped(&context.scopes)))
         }
+        (Primitive::Render, [Value::Syntax(tree)]) => {
+            Ok(Value::Text(Arc::from(meta_lisp_tree::render(tree))))
+        }
         (primitive, arguments) => Err(Failure::Type(format!(
             "`{}` takes {} arguments, not {}",
             primitive.name(),
