@@ -96,6 +96,7 @@ mutual
     | nil {context} : GroupsHaveTypes context [] context
     | functions {context definitions groups inner} :
         (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
+        distinctNames definitions = true →
         DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
         GroupsHaveTypes (context.extend (Group.functions definitions).bindings) groups inner →
         GroupsHaveTypes context (.functions definitions :: groups) inner
@@ -293,7 +294,7 @@ mutual
       split at checked
       · rename_i accepted
         simp only [Bool.and_eq_true] at accepted
-        exact .functions accepted.1 (checkDefinitions_sound _ definitions accepted.2)
+        exact .functions accepted.1.1 accepted.1.2 (checkDefinitions_sound _ definitions accepted.2)
           (checkGroups_sound _ groups inner checked)
       · contradiction
     | context, .value (.mk name scheme value) :: groups, inner, checked => by

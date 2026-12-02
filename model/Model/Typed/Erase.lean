@@ -13,6 +13,9 @@ import Model.Typed.Check
 Types do not change what a program computes, so a typed term runs as the untyped term it erases
 to, in the evaluator of `Model.Eval` that is tested against the interpreter.  A block's groups
 erase to nested blocks, one for each group, so that each group sees only the groups before it.
+The untyped evaluator makes every lambda of a block a recursive function, so a group of one
+value erases to `force (delay value)`, which computes the value where it is and refers to no
+name of the group.
 -/
 
 namespace Model.Typed
@@ -86,7 +89,8 @@ mutual
     | [] => []
     | .functions definitions :: groups =>
       Definition.eraseAll data definitions :: Group.eraseAll data groups
-    | .value (.mk name _ value) :: groups => [(name, value.erase data)] :: Group.eraseAll data groups
+    | .value (.mk name _ value) :: groups =>
+      [(name, .force (.delay (value.erase data)))] :: Group.eraseAll data groups
 end
 
 end Model.Typed

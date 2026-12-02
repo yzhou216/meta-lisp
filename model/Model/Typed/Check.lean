@@ -77,6 +77,10 @@ equality. -/
 def admitted (name : String) (instantiation : List Ty) : Bool :=
   if name = "%equal" ∨ name = "%compare" then instantiation.all admitsEquality else true
 
+/-- Whether no two definitions share a name, as the functions of a group must not. -/
+def distinctNames (definitions : List Definition) : Bool :=
+  (definitions.map (·.name)).eraseDups.length = definitions.length
+
 /-- Whether a term is a lambda, as each definition of a group of functions must be. -/
 def Term.isLambda : Term → Bool
   | .lambda .. => true
@@ -232,7 +236,7 @@ mutual
     | [] => some context
     | .functions definitions :: groups =>
       let inner := context.extend (Group.functions definitions).bindings
-      if (definitions.all fun (.mk _ _ value) => value.isLambda) &&
+      if (definitions.all fun (.mk _ _ value) => value.isLambda) && distinctNames definitions &&
           checkDefinitions inner definitions then
         checkGroups inner groups
       else
