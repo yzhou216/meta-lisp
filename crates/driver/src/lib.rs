@@ -21,7 +21,7 @@ use std::{
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_evaluator::{Abort, Context, Environment, Value, run, run_groups};
 use meta_lisp_expander::{
-    ExpandedModule, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
+    ExpandedModule, MacroCall, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
 };
 use meta_lisp_kernel::ModuleId;
 use meta_lisp_patterns::{Universe, check_module, module_data};
@@ -52,6 +52,14 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "standard/float",
         include_str!("../../../library/standard/float.mlisp"),
+    ),
+    (
+        "standard/syntax",
+        include_str!("../../../library/standard/syntax.mlisp"),
+    ),
+    (
+        "lisp/variadic",
+        include_str!("../../../library/lisp/variadic.mlisp"),
     ),
     (
         "lisp/notation",
@@ -341,6 +349,11 @@ impl<'sources> Session<'sources> {
                     Vec::new(),
                 ))))
             }
+            // The variadic operators are written in the standard surface
+            Origin::Bundled("lisp/variadic") => {
+                let standard = self.bundled_module("standard/prelude")?;
+                Ok(Starting::Prelude(standard.exports.clone()))
+            }
             Origin::Bundled(_) => Ok(Starting::Kernel),
             Origin::File(_) if is_prelude => Ok(Starting::Kernel),
             Origin::File(_) => self.user_starting(),
@@ -530,7 +543,7 @@ impl ModuleLoader for Session<'_> {
         &self,
         module: &ModuleId,
         function: meta_lisp_kernel::VariableId,
-        arguments: Vec<meta_lisp_tree::Syntax>,
+        call: MacroCall,
         span: Option<Span>,
     ) -> Outcome<meta_lisp_tree::Syntax> {
         let context = lock(&self.runtime).clone();
@@ -545,7 +558,25 @@ impl ModuleLoader for Session<'_> {
                     .at_optional(span.clone()),
             )
         })?;
-        let arguments = arguments.into_iter().map(Value::Syntax).collect();
+        // The context and the fixed arguments come first, and the rest as one list
+        let rest = call.rest.map(|trees| {
+            trees.into_iter().rev().fold(
+                Value::kernel(meta_lisp_kernel::KernelConstructor::Nil, Vec::new()),
+                |list, tree| {
+                    Value::kernel(
+                        meta_lisp_kernel::KernelConstructor::Cons,
+                        vec![Value::Syntax(tree), list],
+                    )
+                },
+            )
+        });
+        let arguments = call
+            .context
+            .into_iter()
+            .chain(call.fixed)
+            .map(Value::Syntax)
+            .chain(rest)
+            .collect();
         match meta_lisp_evaluator::apply_value(function, arguments, &context) {
             // Names a macro builds from text resolve where the macro is defined
             Ok(Value::Syntax(tree)) => Ok(with_scopes_where_missing(&tree, &scopes)),

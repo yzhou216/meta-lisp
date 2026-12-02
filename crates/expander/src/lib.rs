@@ -32,14 +32,26 @@ pub trait ModuleLoader: Sync {
     ) -> Outcome<Arc<ModuleExports>>;
 
     /// Runs a macro: applies the function, defined at the top level of a compiled module, to
-    /// the trees of a call's arguments, and returns the tree it builds.
+    /// the arguments of a call, and returns the tree it builds.
     fn run_macro(
         &self,
         module: &ModuleId,
         function: meta_lisp_kernel::VariableId,
-        arguments: Vec<meta_lisp_tree::Syntax>,
+        call: MacroCall,
         span: Option<Span>,
     ) -> Outcome<meta_lisp_tree::Syntax>;
+}
+
+/// The arguments of a macro call, as the macro's shape takes them.
+#[derive(Clone, Debug)]
+pub struct MacroCall {
+    /// The call's head, whose scopes are those of the call site, for a macro that takes a
+    /// `Context`
+    pub context: Option<meta_lisp_tree::Syntax>,
+    /// One tree for each `Syntax` parameter
+    pub fixed: Vec<meta_lisp_tree::Syntax>,
+    /// The remaining trees, for a macro with a final `List Syntax` parameter
+    pub rest: Option<Vec<meta_lisp_tree::Syntax>>,
 }
 
 /// What another module needs from a compiled module in order to expand code that uses it.
@@ -122,6 +134,18 @@ pub(crate) struct State {
 }
 
 /// The module that kernel names come from, which `import "kernel"` returns.
+/// The name of the hidden function that a macro definition binds, which runs the macro.
+pub fn macro_function_name(macro_name: &str) -> String {
+    format!("{MACRO_FUNCTION}{macro_name}")
+}
+
+/// Whether a definition is the hidden function of a macro, which only the expander calls.
+pub fn is_macro_function(name: &str) -> bool {
+    name.starts_with(MACRO_FUNCTION)
+}
+
+const MACRO_FUNCTION: &str = "%macro:";
+
 pub fn kernel_exports() -> ModuleExports {
     let forms = KernelForm::ALL
         .into_iter()

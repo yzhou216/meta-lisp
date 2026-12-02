@@ -82,6 +82,14 @@
 (%syntax binding ("(" "open" module:expression ")") (%open module))
 (%syntax binding ("(" "alias" new:name existing:name ")") (%alias new existing))
 
+; The variadic operators, passed on to the modules that open this layer
+(%open (import "lisp/variadic"))
+(%alias + +)
+(%alias * *)
+(%alias ++ ++)
+(%alias and and)
+(%alias or or)
+
 ; Names that the first-part rule cannot settle: - is both _-_ and -_
 (%alias - _-_)
 (%alias negate -_)

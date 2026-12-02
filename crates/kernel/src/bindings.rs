@@ -75,12 +75,23 @@ pub enum Target {
     /// A field of a module's record, which `open` binds
     ModuleField(ModuleId, Symbol),
     /// A procedural macro: the function, defined at the top level of a compiled module, that
-    /// expands a call
+    /// expands a call, and the arguments it takes
     Macro {
         module: ModuleId,
         function: VariableId,
+        shape: MacroShape,
     },
     Hidden,
+}
+
+/// The parameters of a macro, as its definition's annotations give them: an optional
+/// `Context` first, a number of `Syntax` parameters, and an optional `List Syntax` last that
+/// receives the remaining arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacroShape {
+    pub context: bool,
+    pub fixed: usize,
+    pub rest: bool,
 }
 
 /// A type alias with its parameters.

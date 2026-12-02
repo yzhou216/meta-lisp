@@ -188,10 +188,12 @@ pub enum Primitive {
     Compare,
     Show,
     Abort,
+    /// `%introduce context tree`: the tree with the scopes of the context, a macro call's head
+    Introduce,
 }
 
 impl Primitive {
-    pub const ALL: [Primitive; 21] = [
+    pub const ALL: [Primitive; 22] = [
         Primitive::IntegerAdd,
         Primitive::IntegerSubtract,
         Primitive::IntegerMultiply,
@@ -213,6 +215,7 @@ impl Primitive {
         Primitive::Compare,
         Primitive::Show,
         Primitive::Abort,
+        Primitive::Introduce,
     ];
 
     /// The record a primitive belongs to and its field name in it, if it belongs to one.
@@ -235,7 +238,11 @@ impl Primitive {
             Primitive::StringAppend => Some((KernelType::String, "append")),
             Primitive::StringLength => Some((KernelType::String, "length")),
             Primitive::StringSlice => Some((KernelType::String, "slice")),
-            Primitive::Equal | Primitive::Compare | Primitive::Show | Primitive::Abort => None,
+            Primitive::Equal
+            | Primitive::Compare
+            | Primitive::Show
+            | Primitive::Abort
+            | Primitive::Introduce => None,
         }
     }
 
@@ -245,6 +252,7 @@ impl Primitive {
             (None, Primitive::Equal) => "%equal".to_owned(),
             (None, Primitive::Compare) => "%compare".to_owned(),
             (None, Primitive::Show) => "%show".to_owned(),
+            (None, Primitive::Introduce) => "%introduce".to_owned(),
             (None, _) => "%abort".to_owned(),
         }
     }

@@ -1,0 +1,36 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The Lisp surface's variadic operators: `(+ a b c)` is `(a + b) + c`, `(+ a)` is `a`, and
+-- `(+)` is `0`.  The Lisp layer passes these macros on to the modules that open it.  They live
+-- in a module of their own because a module cannot call the macros it defines, and they are
+-- written in the standard surface because the Lisp surface does not exist yet while this
+-- module is compiled.
+--
+-- The operator is introduced at the call site, so it means whatever the operator means there,
+-- as in `a + b`: after `open Float`, `(+ 1.5 2.5)` adds floats.
+
+folded : Context -> String -> Syntax -> List Syntax -> Syntax
+folded context spelling empty arguments =
+  operator = Syntax.introduceAtUseSite context (Name spelling)
+  match arguments
+    | Nil => empty
+    | first :: others => foldLeft (total next => Group [operator, total, next]) first others
+
+macro + (context : Context) (arguments : List Syntax) : Syntax =
+  folded context "_+_" (IntegerLiteral 0) arguments
+
+macro * (context : Context) (arguments : List Syntax) : Syntax =
+  folded context "_*_" (IntegerLiteral 1) arguments
+
+-- The empty string would fix the type, so `(++)` is rejected
+macro ++ (context : Context) (arguments : List Syntax) : Syntax = match arguments
+  | Nil => Syntax.reject (Name "++") "`(++)` needs at least one argument"
+  | _ => folded context "_++_" (TextLiteral "") arguments
+
+macro and (context : Context) (arguments : List Syntax) : Syntax =
+  folded context "_&&_" (Name "True") arguments
+
+macro or (context : Context) (arguments : List Syntax) : Syntax =
+  folded context "_||_" (Name "False") arguments

@@ -96,6 +96,26 @@ impl Syntax {
         }
     }
 
+    /// The tree with every name and block in it given exactly these scopes, as a macro does to
+    /// names it introduces at its call site.
+    pub fn rescoped(&self, scopes: &ScopeSet) -> Self {
+        let kind = match &self.kind {
+            SyntaxKind::Group(items) => {
+                SyntaxKind::Group(items.iter().map(|item| item.rescoped(scopes)).collect())
+            }
+            other => other.clone(),
+        };
+        let scopes = match &self.kind {
+            SyntaxKind::Name(_) | SyntaxKind::Block(_) => scopes.clone(),
+            _ => self.scopes.clone(),
+        };
+        Self {
+            kind,
+            span: self.span.clone(),
+            scopes,
+        }
+    }
+
     /// The tree with a scope flipped on every name and block in it.
     pub fn flip_scope(&self, scope: Scope) -> Self {
         let kind = match &self.kind {

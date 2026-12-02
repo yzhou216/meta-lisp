@@ -117,6 +117,12 @@ alias FloatLiteral %floatLiteral
 alias TextLiteral %textLiteral
 alias Group %group
 
+-- A macro's view of its call site: the call's head, whose scopes are those of the call
+type Context = %tree
+
+-- Functions on trees, which macros use
+Syntax = import "standard/syntax"
+
 type Pair a b = | _,_ a b
 type Option a = | None | Some a
 type Result error value = | Failure error | Success value

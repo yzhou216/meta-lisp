@@ -11,7 +11,8 @@ use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_kernel::{
     AliasDefinition, Binding, Clause, ConstructorDeclaration, ConstructorId, ConstructorInfo,
     DataDeclaration, Expression, Fragment, Guard, Identifier, KernelConstructor, KernelForm,
-    Literal, ModuleId, Pattern, Resolution, Target, TypeId, TypeSyntax, TypeTarget, VariableId,
+    Literal, MacroShape, ModuleId, Pattern, Resolution, Target, TypeId, TypeSyntax, TypeTarget,
+    VariableId,
 };
 use meta_lisp_notation::parse_pieces;
 use meta_lisp_tree::{
@@ -20,12 +21,70 @@ use meta_lisp_tree::{
 };
 
 use crate::{
-    ModuleExports, ModuleLoader, Path, State, bind_exports,
+    MacroCall, ModuleExports, ModuleLoader, Path, State, bind_exports,
     steps::{NextLine, Source, has_more, next_line},
 };
 
 /// How many expansions one call may go through before the expander gives up.
 const MACRO_DEPTH: usize = 1000;
+
+/// What a macro parameter receives, as its written annotation says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MacroParameter {
+    /// `(context : Context)`, the call site
+    Context,
+    /// `(parameter : Syntax)`, or a parameter without an annotation: one argument
+    Syntax,
+    /// `(rest : List Syntax)`, the remaining arguments
+    Rest,
+}
+
+fn macro_parameter(parameter: &Syntax) -> MacroParameter {
+    match parameter.as_group() {
+        Some([head, _, annotation]) if head.is_name("%annotate") => match annotation.as_group() {
+            _ if annotation.is_name("Context") => MacroParameter::Context,
+            Some([list, element]) if list.is_name("List") && element.is_name("Syntax") => {
+                MacroParameter::Rest
+            }
+            _ => MacroParameter::Syntax,
+        },
+        _ => MacroParameter::Syntax,
+    }
+}
+
+/// The arguments a macro takes, read from the annotations of its function's parameters.  The
+/// function is `(%lambda (%clause (parameter ...) body))`, as the `macro` rule writes it; a
+/// `Context` can only come first and a `List Syntax` only last.
+fn macro_shape(function: &Syntax) -> Option<MacroShape> {
+    let [lambda, clause] = function.as_group()? else {
+        return None;
+    };
+    let [head, parameters, ..] = clause.as_group()? else {
+        return None;
+    };
+    if !lambda.is_name("%lambda") || !head.is_name("%clause") {
+        return None;
+    }
+    let kinds = parameters
+        .as_group()?
+        .iter()
+        .map(macro_parameter)
+        .collect::<Vec<_>>();
+    let last = kinds.len().saturating_sub(1);
+    let placed = kinds.iter().enumerate().all(|(index, kind)| match kind {
+        MacroParameter::Context => index == 0,
+        MacroParameter::Rest => index == last,
+        MacroParameter::Syntax => true,
+    });
+    placed.then(|| MacroShape {
+        context: kinds.first() == Some(&MacroParameter::Context),
+        fixed: kinds
+            .iter()
+            .filter(|kind| **kind == MacroParameter::Syntax)
+            .count(),
+        rest: kinds.last() == Some(&MacroParameter::Rest),
+    })
+}
 
 pub(crate) struct Module<'loader> {
     pub(crate) id: ModuleId,
@@ -451,8 +510,17 @@ impl Module<'_> {
             ));
         };
         let name = require_name(name, "the name of the macro")?;
+        let shape = macro_shape(function).ok_or_else(|| {
+            error(
+                "malformed-macro",
+                "a macro is a function of one clause whose parameters are an optional \
+                 `(context : Context)`, `Syntax` parameters, and an optional final \
+                 `(rest : List Syntax)`",
+                span,
+            )
+        })?;
         let hidden = Identifier::new(
-            Symbol::from(format!("%macro:{}", name.name)),
+            Symbol::from(crate::macro_function_name(&name.name)),
             name.scopes.with(path.scope("macro")),
             name.span.clone(),
         );
@@ -465,6 +533,7 @@ impl Module<'_> {
             Target::Macro {
                 module: self.id.clone(),
                 function: id,
+                shape,
             },
         );
         Ok(FragmentOutcome {
@@ -483,13 +552,18 @@ impl Module<'_> {
         &self,
         syntax: &Syntax,
         state: &State,
-    ) -> Option<(ModuleId, meta_lisp_kernel::VariableId)> {
+    ) -> Option<(ModuleId, meta_lisp_kernel::VariableId, MacroShape)> {
         let head = identifier(syntax.as_group()?.first()?)?;
         match state.bindings.resolve(&head) {
             Resolution::Found(Binding {
-                target: Target::Macro { module, function },
+                target:
+                    Target::Macro {
+                        module,
+                        function,
+                        shape,
+                    },
                 ..
-            }) => Some((module.clone(), *function)),
+            }) => Some((module.clone(), *function, *shape)),
             _ => None,
         }
     }
@@ -507,7 +581,7 @@ impl Module<'_> {
     ) -> Outcome<Syntax> {
         match self.head_macro(&syntax, state) {
             None => Ok(syntax),
-            Some((module, function)) => {
+            Some((module, function, shape)) => {
                 if module == self.id {
                     return Err(error(
                         "macro-phase",
@@ -523,13 +597,40 @@ impl Module<'_> {
                     ));
                 }
                 let introduction = path.child(("macro", depth)).scope("introduction");
-                let arguments = syntax.as_group().expect("a macro call is a group")[1..]
+                let items = syntax
+                    .as_group()
+                    .expect("a macro call is a group")
                     .iter()
-                    .map(|argument| argument.with_scope(introduction))
-                    .collect();
+                    .map(|item| item.with_scope(introduction))
+                    .collect::<Vec<_>>();
+                let (head, arguments) = items.split_first().expect("a macro call has a head");
+                let fits = if shape.rest {
+                    arguments.len() >= shape.fixed
+                } else {
+                    arguments.len() == shape.fixed
+                };
+                if !fits {
+                    return Err(error(
+                        "macro-arity",
+                        format!(
+                            "`{}` takes {}{} argument{}, but this call gives {}",
+                            head.as_name().map_or("this macro", |name| &**name),
+                            if shape.rest { "at least " } else { "" },
+                            shape.fixed,
+                            if shape.fixed == 1 { "" } else { "s" },
+                            arguments.len()
+                        ),
+                        syntax.span.as_ref(),
+                    ));
+                }
+                let call = MacroCall {
+                    context: shape.context.then(|| head.clone()),
+                    fixed: arguments[..shape.fixed].to_vec(),
+                    rest: shape.rest.then(|| arguments[shape.fixed..].to_vec()),
+                };
                 let result = self
                     .loader
-                    .run_macro(&module, function, arguments, syntax.span.clone())?
+                    .run_macro(&module, function, call, syntax.span.clone())?
                     .flip_scope(introduction);
                 self.expand_macros(result, state, path, depth + 1)
             }
@@ -1463,12 +1564,13 @@ impl Module<'_> {
                     "an empty group has no value",
                     span.as_ref(),
                 )),
-                [single] if self.head_form(syntax, &state).is_none() => {
-                    self.expression(single, state, path)
-                }
+                // A group led by a macro is a call, even with no arguments, as `(+)` is
                 _ if self.head_macro(syntax, &state).is_some() => {
                     let expanded = self.expand_macros(syntax.clone(), &state, path, 0)?;
                     self.expression(&expanded, state, path.child("expanded"))
+                }
+                [single] if self.head_form(syntax, &state).is_none() => {
+                    self.expression(single, state, path)
                 }
                 [head, arguments @ ..] => match self.resolve_form(head, &state) {
                     Some(form) => self.form(form, items, syntax, state, path),

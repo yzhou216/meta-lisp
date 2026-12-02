@@ -614,6 +614,11 @@ macro bindTemporary (body : Syntax) : Syntax = quote ((temporary => unquote body
 macro width (tree : Syntax) : Syntax = match tree
   | Group items => IntegerLiteral (length items)
   | _ => IntegerLiteral 1
+
+macro count (items : List Syntax) : Syntax = IntegerLiteral (length items)
+
+macro plusIt (context : Context) (value : Syntax) : Syntax =
+  Group [Name \"_+_\", value, Syntax.introduceAtUseSite context (Name \"it\")]
 ";
     let memory = Memory(HashMap::from([
         (PathBuf::from("/project/macros.mlisp"), macros.to_owned()),
@@ -836,7 +841,7 @@ fn lisp_programs_convert_to_standard_and_back() {
         "(define ada (record (name \"Ada\") (age 36)))\n(define main (update ada (age (+ ada.age 1))))",
         "(define describe (match-lambda (0 \"none\") (n (when (< n 0)) \"negative\") (_ \"many\")))\n(define main (map describe (list 0 (negate 3) 7)))",
         "(define (first list) (match list ((:: x _) x) (Nil 0)))\n(define main (first (list 4 5)))",
-        "(define (swap (pair x y)) (pair y x))\n(define main (swap (pair 1 (foldLeft + 0 (list 1 2)))))",
+        "(define (swap (pair x y)) (pair y x))\n(define main (swap (pair 1 (foldLeft _+_ 0 (list 1 2)))))",
     ]
     .iter()
     .for_each(|program| assert_round_trip(Surface::Lisp, program));
@@ -1071,6 +1076,8 @@ fn the_library_formats() {
     [
         ("standard/prelude", Surface::Standard),
         ("standard/float", Surface::Standard),
+        ("standard/syntax", Surface::Standard),
+        ("lisp/variadic", Surface::Standard),
         ("lisp/notation", Surface::Lisp),
     ]
     .iter()
@@ -1110,4 +1117,57 @@ fn data_declarations_keep_their_lines() {
     assert_eq!(assert_formats(Surface::Standard, broken), broken);
     let flat = "type Shape = | Circle Integer | Square Integer\n\nmain = Circle 1\n";
     assert_eq!(assert_formats(Surface::Standard, flat), flat);
+}
+
+#[test]
+fn lisp_arithmetic_and_logic_are_variadic() {
+    assert_eq!(
+        lisp("(define main (pair (+) (pair (+ 7) (pair (+ 1 2 3) (pair (*) (* 2 3 4))))))"),
+        "(0, (7, (6, (1, 24))))"
+    );
+    assert_eq!(lisp("(define main (++ \"a\" \"b\" \"c\"))"), "\"abc\"");
+    assert_eq!(
+        lisp(
+            "(define main (pair (and) (pair (or) (pair (and True True False) (or False False True)))))"
+        ),
+        "(True, (False, (False, True)))"
+    );
+    // `and` keeps the laziness of `_&&_`
+    assert_eq!(lisp("(define main (and False (== (/ 1 0) 1)))"), "False");
+    // The operator resolves at the call, so opening Float makes `+` add floats
+    assert_eq!(lisp("(open Float)\n(define main (+ 1.5 2.5 3.0))"), "7.0");
+    let error = |program: &str| lisp_program(program).expect_err("the program is rejected");
+    assert!(error("(define main (++))").starts_with("macro-abort"));
+    assert!(error("(define main (foldLeft + 0 (list 1 2)))").starts_with("macro-as-value"));
+}
+
+#[test]
+fn variadic_calls_convert_both_ways() {
+    let program = "(define (total a b c) (+ a b c))\n(define main (pair (total 1 2 3) (foldLeft _+_ 0 (list (* 2 3) ((_+_ 1) 2)))))\n";
+    let standard = converted(&compiled_in(Surface::Lisp, program), Surface::Standard);
+    assert_eq!(
+        standard,
+        "total a b c = a + b + c\nmain = (total 1 2 3, foldLeft _+_ 0 [2 * 3, (_+_ 1) 2])\n"
+    );
+    assert_eq!(
+        converted(&compiled_in(Surface::Standard, &standard), Surface::Lisp),
+        program
+    );
+    assert_round_trip(Surface::Lisp, program);
+}
+
+#[test]
+fn macro_parameters_follow_their_annotations() {
+    // A final `List Syntax` parameter takes the remaining arguments, unevaluated
+    assert_eq!(
+        with_macros("open (import \"./macros\")\nmain = ((count), count a b c)").unwrap(),
+        "(0, 3)"
+    );
+    // A name introduced at the use site refers to the caller's binding
+    assert_eq!(
+        with_macros("open (import \"./macros\")\nit = 41\nmain = plusIt 1").unwrap(),
+        "42"
+    );
+    let error = with_macros("open (import \"./macros\")\nmain = twice 1 2").unwrap_err();
+    assert!(error.starts_with("macro-arity"), "{error}");
 }

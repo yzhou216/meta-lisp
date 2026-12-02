@@ -16,7 +16,7 @@ use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
-    KernelConstructor, Pattern, Target, TypeSyntax,
+    KernelConstructor, Pattern, TypeSyntax,
 };
 use meta_lisp_tree::{
     Associativity, Fixity, MixfixElement, NotationScope, Symbol, Syntax, SyntaxKind, text_literal,
@@ -28,7 +28,7 @@ use crate::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
-    hole_count, is_arrow, opens_lisp_notation, operator, print_module, target, unconvertible,
+    grouped, hole_count, is_arrow, opens_lisp_notation, operator, print_module, unconvertible,
     without_empty_blocks, written_as_value,
 };
 
@@ -1109,31 +1109,29 @@ impl Printer<'_> {
         Ok(wrapped(spaced(words), position == Position::Argument))
     }
 
-    /// The parameters of one clause of a lambda.  A clause of one parameter that is a
-    /// constructor applied to patterns is written without parentheses, as in
-    /// `| Circle radius =>`, since the patterns of a clause are grouped by constructor arity.
+    /// The parameters of one clause of a lambda.  A clause of one constructor pattern is
+    /// written without parentheses, as in `| Circle radius =>` or `| first :: rest =>`, since
+    /// the patterns of a clause are grouped by constructor arity.  When formatting, a pattern
+    /// the source put in parentheses keeps them, so that the kernel terms stay the same.
     fn parameters(&self, clause: &Clause, span: Option<&Span>) -> Outcome<String> {
-        let patterns = match &clause.patterns[..] {
-            [] => return Err(unconvertible("a function of no parameters", span)),
-            [Pattern::Group(items, _)] => match items.split_first() {
-                Some((Pattern::Name(head), arguments))
-                    if matches!(
-                        target(self.bindings, head),
-                        Some(Target::Constructor(info)) if info.arity == arguments.len()
-                    ) && !arguments.is_empty() =>
-                {
-                    items.to_vec()
-                }
-                _ => clause.patterns.to_vec(),
-            },
-            patterns => patterns.to_vec(),
-        };
-        Ok(spaced(
-            patterns
-                .iter()
-                .map(|pattern| self.pattern(pattern, Position::Argument))
-                .collect::<Outcome<Vec<_>>>()?,
-        ))
+        let patterns = &clause.patterns[..];
+        if patterns.is_empty() {
+            return Err(unconvertible("a function of no parameters", span));
+        }
+        let flat = !patterns
+            .iter()
+            .any(|pattern| matches!(pattern, Pattern::Group(..)));
+        match grouped(self.bindings, patterns).as_deref() {
+            Some([single @ Pattern::Group(..)]) if flat || self.mode == Mode::Convert => {
+                self.pattern(single, Position::Delimited)
+            }
+            _ => Ok(spaced(
+                patterns
+                    .iter()
+                    .map(|pattern| self.pattern(pattern, Position::Argument))
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+        }
     }
 
     /// The `|` clauses of a lambda, one string each.

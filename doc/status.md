@@ -24,7 +24,7 @@ target, and the entries below say what the code does today.
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
 | Modules | `import`, `open`, notation export, cycle detection, and parallel compilation of independent files |
-| Macros | `macro` definitions, `quote` and `unquote`, syntax trees as values that keep their scopes |
+| Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, `quote` and `unquote`, syntax trees as values that keep their scopes, `Syntax.introduceAtUseSite` |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
@@ -96,14 +96,24 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
 
 ### Macros
 
-- **A macro takes its arguments.** The function receives one tree per argument, not the whole
-  call. `macro name p1 p2 : Syntax = body` defines a macro of two arguments.
+- **A macro takes its arguments, not the call.** The parameter shapes of
+  [macros](macros.md#defining-and-using-macros) are read from their written annotations: an
+  optional `(context : Context)` first, `Syntax` parameters, and an optional final
+  `(rest : List Syntax)`. The expander checks the number of arguments at the call and applies
+  the function to the context, one tree per `Syntax` parameter and a list of the rest, instead
+  of handing a transformer the whole call. A group led by a macro is a call even without
+  arguments, so `(+)` calls `+`.
+- **A `Context` is the call's head.** `type Context = Syntax`, and the value is the head of the
+  call with the call site's scopes. `Syntax.introduceAtUseSite` is the one thing it supports;
+  `Context.isBound`, `Context.sameBinding` and the name supply are not implemented.
+- **A small `Syntax` module.** `Syntax.name`, `integer`, `float`, `text`, `group`, `children`,
+  `introduceAtUseSite` and `reject` exist. `reject` reports its message at the call, not at the
+  tree it is given.
 - **Trees print as s-expressions.** `show` of a syntax tree prints its kernel form, for example
   `(_+_ x 1)`. `Syntax.render` in the standard surface is not implemented.
 - **Names built from text.** A name that a macro builds with `Name "x"` gets the scopes of the
   macro module's top level, so it resolves where the macro is defined.
-- **No compile-time `Context` and no expansion step limit.** Expansion depth is limited to a
-  thousand nested expansions.
+- **No expansion step limit.** Expansion depth is limited to a thousand nested expansions.
 
 ### Surface conversion and formatting
 
@@ -112,7 +122,8 @@ The printers in `crates/printer` print the kernel terms of an expanded module, w
 `mlisp convert` prints in the other surface, and `mlisp format` prints in the surface of the
 project's prelude. The test suite converts programs to the other surface and back, checks that
 every version computes the same `main`, and checks that a second conversion or formatting
-gives the same text.
+gives the same text. A property test does the same for random well-typed Lisp programs, whose
+standard form needs the printer's parentheses; `PROPTEST_CASES` sets how many.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that the standard
   rules produce: clause definitions, `if` chains, `match`, blocks, `where`, records, lists and
@@ -162,7 +173,11 @@ gives the same text.
 - **The standard fixities stay in scope.** With `prelude = "lisp"`, the standard prelude's
   fixities are part of the starting notation, as when a standard-surface file opens the Lisp
   layer. Mixfix is off, so they do not change how Lisp text is read; conversion uses them.
-- **No variadic operators.** `(+ a b c)` is not supported; write `(+ (+ a b) c)`.
+- **Variadic operators are macros.** `+`, `*`, `++`, `and` and `or` are the macros of
+  `library/lisp/variadic.mlisp`, which the layer opens and passes on with aliases; they fold
+  left and introduce the operator at the call, as [macros](macros.md#variadic-arithmetic-in-the-lisp-surface)
+  describes. As in the design, they have no value, so `(foldLeft _+_ 0 numbers)` names the
+  operator. The converter writes a left-nested chain of one of these operators as one call.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair` means `_,_`.
 
 ## Not started

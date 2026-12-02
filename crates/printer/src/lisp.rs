@@ -80,6 +80,16 @@ impl Sexp {
 /// Names that the Lisp layer binds with an alias, because its first-part rule cannot
 const LAYER_ALIASES: &[&str] = &["-", "negate", "pair"];
 
+/// The operators the Lisp layer writes as variadic macros, and the macros' names.  A call of
+/// one folds left, so `(+ a b c)` is `(_+_ (_+_ a b) c)`.
+const VARIADIC: &[(&str, &str)] = &[
+    ("_+_", "+"),
+    ("_*_", "*"),
+    ("_++_", "++"),
+    ("_&&_", "and"),
+    ("_||_", "or"),
+];
+
 /// Atoms that start a form of the Lisp layer
 const FORMS: &[&str] = &[
     "define",
@@ -201,8 +211,14 @@ impl Printer<'_> {
     fn name(&self, identifier: &Identifier) -> Sexp {
         let spelling = canonical(self.bindings, identifier);
         let short = lisp_spelling(&spelling);
-        if *short == *spelling {
-            return atom(short);
+        // Outside the head of a call, a macro's name has no value
+        let macro_name = VARIADIC.iter().any(|(_, name)| *name == short);
+        if *short == *spelling || macro_name {
+            return atom(if macro_name {
+                spelling.to_string()
+            } else {
+                short
+            });
         }
         let meaning = target(
             self.bindings,
@@ -221,6 +237,56 @@ impl Printer<'_> {
             }
         };
         atom(if settled { short } else { spelling.to_string() })
+    }
+
+    /// The variadic macro and its operands for an operator the layer writes as one, applied to
+    /// two operands: `(+ a b c)` for `(a + b) + c`, folding the operator's left operands in.
+    fn variadic<'term>(
+        &self,
+        function: &Expression,
+        arguments: &'term [Expression],
+    ) -> Option<(&'static str, Vec<&'term Expression>)> {
+        let Expression::Name(name) = function else {
+            return None;
+        };
+        let spelling = canonical(self.bindings, name);
+        let (_, macro_name) = VARIADIC.iter().find(|(full, _)| **full == *spelling)?;
+        let [first, second] = arguments else {
+            return None;
+        };
+        Some((
+            macro_name,
+            self.left_operands(&spelling, first)
+                .into_iter()
+                .chain([second])
+                .collect(),
+        ))
+    }
+
+    /// The operands of a chain of one operator nested to the left, as `(a + b) + c` is.
+    fn left_operands<'term>(
+        &self,
+        spelling: &str,
+        operand: &'term Expression,
+    ) -> Vec<&'term Expression> {
+        match without_empty_blocks(operand) {
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } => match (&**function, &arguments[..]) {
+                (Expression::Name(name), [first, second])
+                    if *canonical(self.bindings, name) == *spelling =>
+                {
+                    self.left_operands(spelling, first)
+                        .into_iter()
+                        .chain([second])
+                        .collect()
+                }
+                _ => vec![operand],
+            },
+            _ => vec![operand],
+        }
     }
 
     /// A group led by an atom, which must not be one of the Lisp layer's forms, since the layer
@@ -387,14 +453,21 @@ impl Printer<'_> {
                         .chain(self.single_pattern_clauses(clauses, span.as_ref())?)
                         .collect::<Outcome<Vec<_>>>()?,
                 )),
-                _ => self.led_by(
-                    self.expression(function)?,
-                    arguments
-                        .iter()
-                        .map(|argument| self.expression(argument))
-                        .collect::<Outcome<Vec<_>>>()?,
-                    span.as_ref(),
-                ),
+                _ => match self.variadic(function, arguments) {
+                    Some((name, operands)) => Ok(list(
+                        std::iter::once(Ok(atom(name)))
+                            .chain(operands.into_iter().map(|operand| self.expression(operand)))
+                            .collect::<Outcome<Vec<_>>>()?,
+                    )),
+                    None => self.led_by(
+                        self.expression(function)?,
+                        arguments
+                            .iter()
+                            .map(|argument| self.expression(argument))
+                            .collect::<Outcome<Vec<_>>>()?,
+                        span.as_ref(),
+                    ),
+                },
             },
             Expression::Lambda { clauses, span } => self.lambda(clauses, span.as_ref()),
             Expression::Let {

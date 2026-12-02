@@ -1,0 +1,21 @@
+(%token comment "--")
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Building and taking apart syntax trees, for macros.  The prelude binds this module to
+-- `Syntax`, which is also the name of the type of trees, as `Float` is.
+
+(%define name %name)
+(%define integer %integerLiteral)
+(%define float %floatLiteral)
+(%define text %textLiteral)
+(%define group %group)
+(%define children (%lambda (%clause ((%group items)) items) (%clause (_) %nil)))
+
+-- The tree with the scopes of the macro call that the context describes, so that its names
+-- resolve at the call, as if the caller had written them
+(%define introduceAtUseSite %introduce)
+
+-- Stops the expansion with a message, which is reported at the macro call
+(%define reject (%lambda (%clause (_ message) (%abort message))))

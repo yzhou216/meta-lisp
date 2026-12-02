@@ -159,6 +159,9 @@ pub(crate) fn apply(primitive: Primitive, arguments: &[Value]) -> Result<Value, 
             .map_err(Failure::Type),
         (Primitive::Show, [a]) => Ok(Value::Text(Arc::from(show(a)))),
         (Primitive::Abort, [message]) => Err(Failure::Abort(text(message)?.to_string())),
+        (Primitive::Introduce, [Value::Syntax(context), Value::Syntax(tree)]) => {
+            Ok(Value::Syntax(tree.rescoped(&context.scopes)))
+        }
         (primitive, arguments) => Err(Failure::Type(format!(
             "`{}` takes {} arguments, not {}",
             primitive.name(),
