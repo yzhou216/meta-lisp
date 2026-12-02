@@ -38,11 +38,11 @@
 (%syntax expression
   ("(" "match-lambda"
     clauses:("(" pattern:pattern guard:("(" "when" condition:expression ")")? body:expression ")")+ ")")
-  (%lambda (%each clauses (%clause (pattern) (%each guard (%when condition True)) body))))
+  (%lambda (%each clauses (%clause pattern (%each guard (%when condition True)) body))))
 (%syntax expression
   ("(" "match" subject:expression
     clauses:("(" pattern:pattern guard:("(" "when" condition:expression ")")? body:expression ")")+ ")")
-  (match subject (%lambda (%each clauses (%clause (pattern) (%each guard (%when condition True)) body)))))
+  (match subject (%lambda (%each clauses (%clause pattern (%each guard (%when condition True)) body)))))
 
 ; Conditions: the first clause whose condition holds, with otherwise as another name for True
 (%alias otherwise True)
