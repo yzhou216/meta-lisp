@@ -77,12 +77,12 @@ def lookup (environment : Environment) (name : String) : Result Value :=
   | none => stuck s!"`{name}` is not bound"
 
 /-- How many arguments a function takes before it runs. -/
-def primitiveArity (name : String) : Option Nat :=
-  if ["%integer.toString", "%string.length", "%show", "%abort"].contains name then some 1
-  else if name == "%string.slice" then some 3
-  else if name.startsWith "%integer." || name.startsWith "%string." ||
-      ["%equal", "%compare"].contains name then some 2
-  else none
+def primitiveArity : String → Option Nat
+  | "%integer.add" | "%integer.subtract" | "%integer.multiply" | "%integer.divide"
+  | "%integer.remainder" | "%string.append" | "%equal" | "%compare" => some 2
+  | "%integer.toString" | "%string.length" | "%show" | "%abort" => some 1
+  | "%string.slice" => some 3
+  | _ => none
 
 def Value.arity : Value → Option Nat
   | .closure _ (clause :: _) => some clause.patterns.length
