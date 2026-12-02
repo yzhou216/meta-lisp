@@ -1,7 +1,7 @@
 (%token comment "--")
 -- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 --
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: LGPL-3.0-or-later
 
 -- The standard prelude.  It starts in the kernel's starting scope, where the only notation is
 -- parentheses, so its first lines are raw kernel forms.  Each later line can use every rule

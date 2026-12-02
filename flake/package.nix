@@ -52,7 +52,11 @@
         '';
         meta = {
           description = "Compiler and interpreter for Meta Lisp";
-          license = lib.licenses.gpl3Plus;
+          # The tool, and the library it embeds
+          license = with lib.licenses; [
+            gpl3Plus
+            lgpl3Plus
+          ];
           mainProgram = "mlisp";
         };
       };

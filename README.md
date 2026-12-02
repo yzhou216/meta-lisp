@@ -22,3 +22,10 @@ cargo run --bin mlisp -- convert --to lisp program.mlisp
 cargo run --bin mlisp -- format --check program.mlisp
 cargo run --bin mlisp -- build program.mlisp && ./program
 ```
+
+## License
+
+The compiler, the runtime library and the Lean model are licensed under the GNU General Public
+License, version 3 or later. The library in `library/`, the preludes included, is licensed under
+the GNU Lesser General Public License, version 3 or later. Every file names its license in an
+SPDX header, and the license texts are in `LICENSES/`.

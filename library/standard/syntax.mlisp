@@ -1,7 +1,7 @@
 (%token comment "--")
 -- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 --
--- SPDX-License-Identifier: GPL-3.0-or-later
+-- SPDX-License-Identifier: LGPL-3.0-or-later
 
 -- Building and taking apart syntax trees, for macros.  The prelude binds this module to
 -- `Syntax`, which is also the name of the type of trees, as `Float` is.
