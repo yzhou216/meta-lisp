@@ -7,3 +7,5 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import Model.Sexp
 import Model.Syntax
 import Model.Eval
+import Model.Typed.Syntax
+import Model.Typed.Check
