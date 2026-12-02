@@ -23,6 +23,7 @@
           actionlint
           cargo-insta
           clang
+          lean4
           reuse
           rust-analyzer
         ]);

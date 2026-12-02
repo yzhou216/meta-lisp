@@ -4,8 +4,13 @@
 
 version = 1
 
-[[annotations]] # Lock files, which cannot hold a comment
-path = ["Cargo.lock", "flake.lock"]
+[[annotations]] # Lock files and the Lean toolchain pin, which cannot hold a comment
+path = [
+  "Cargo.lock",
+  "flake.lock",
+  "model/lake-manifest.json",
+  "model/lean-toolchain",
+]
 SPDX-FileCopyrightText = "2026 Yiyu Zhou <yiyu@yiyuzhou.io>"
 SPDX-License-Identifier = "GPL-3.0-or-later"
 

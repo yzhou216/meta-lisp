@@ -8,9 +8,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
 [implementation](implementation.md#milestones), the Lisp surface, mixing, surface conversion
-and the formatter from M4, the procedural macros of M5 with the limits listed below, and a
-first form of the native code of M6. This page lists what works and every place where
-the code departs from the design documents. Where it departs, the documents describe the
+and the formatter from M4, the procedural macros of M5 with the limits listed below, the
+native code of M6 except separate compilation, and the Lean model's first milestone, L1. This
+page lists what works and every place where the code departs from the design documents. Where it departs, the documents describe the
 target, and the entries below say what the code does today.
 
 ## What works
@@ -31,6 +31,7 @@ target, and the entries below say what the code does today.
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
+| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface. The
 programs from the milestones are files under `tests/kernel/`, `tests/standard/` and
@@ -269,7 +270,29 @@ would take minutes over ten million.
   where `MLISP_RUNTIME` says, and uses `clang` from the path unless `MLISP_CLANG` names another;
   the Nix package sets both.
 
+### Kernel model
+
+`model/` reads what `mlisp expand` prints for a module, evaluates it, and prints `main` as
+`mlisp run` does. `model/differential.sh` runs every program under `tests/kernel/` both ways
+and compares the values, the exit statuses and the messages of aborts; the flake's `model`
+check builds the model with Lake and runs it.
+
+- **No `cargo xtask model`.** The flake check and the script take its place, and there is no
+  `xtask` crate.
+- **Untyped terms.** The model reads the expanded terms before resolution and typing, as
+  [implementation](implementation.md#kernel-model-in-lean) plans for L1. There is no
+  `mlisp expand --typed` yet, so no certificate checking.
+- **No floats or laziness.** A float literal is an error, and a `%lazy` parameter is evaluated
+  eagerly, since the resolver's `Lazy` elaboration happens after expansion. The programs
+  under `tests/kernel/` use neither.
+- **Partial helpers.** The evaluator is total by its fuel, but the reader, the conversion to
+  terms, matching, comparison and printing are `partial` definitions, which proofs cannot
+  unfold. They terminate on the finite terms and values they are given.
+- **Blocks.** A block's functions see each other and the block's values computed before the
+  call, through a value that rebuilds the group's functions on each call instead of a cyclic
+  environment.
+
 ## Not started
 
-Separate compilation for native code (the rest of M6), the Lean kernel model, the language
-server, and effects.
+Separate compilation for native code (the rest of M6), the typing relation, checker and proofs
+of the Lean model (L2), the language server, and effects.

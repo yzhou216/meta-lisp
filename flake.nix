@@ -29,6 +29,7 @@
         ./flake/package.nix
         ./flake/devshell.nix
         ./flake/checks.nix
+        ./flake/model.nix
         ./flake/update.nix
       ];
       systems = nixpkgs.lib.systems.flakeExposed;
