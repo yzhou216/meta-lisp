@@ -134,6 +134,8 @@ pub struct Session<'sources> {
     universe: Mutex<Universe>,
     /// Types of everything compiled so far
     types: Mutex<TypeEnvironment>,
+    /// Warnings about every module checked so far
+    warnings: Mutex<Vec<Diagnostic>>,
 }
 
 fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
@@ -177,11 +179,25 @@ impl<'sources> Session<'sources> {
             lazy: Mutex::new(LazyTable::new()),
             universe: Mutex::new(Universe::kernel()),
             types: Mutex::new(kernel_environment()),
+            warnings: Mutex::new(Vec::new()),
         }
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The warnings about every module checked so far, by file and position.
+    pub fn warnings(&self) -> Vec<Diagnostic> {
+        let warnings = lock(&self.warnings).clone();
+        let mut sorted = warnings;
+        sorted.sort_by_key(|warning| {
+            warning
+                .span
+                .as_ref()
+                .map(|span| (span.source().path().to_owned(), span.start()))
+        });
+        sorted
     }
 
     /// Compiles, checks and evaluates the module in a file.
@@ -473,7 +489,7 @@ impl<'sources> Session<'sources> {
             let mut guard = lock(&self.modules);
             if guard.must_wait(id, importer) {
                 if let Some(waiter) = importer {
-                    guard.start_waiting(waiter, id);
+                    guard.start_waiting(waiter, id, span.as_ref());
                 }
                 guard = self
                     .finished
@@ -483,26 +499,35 @@ impl<'sources> Session<'sources> {
                     guard.stop_waiting(waiter);
                 }
             }
-            guard.claim(id, importer)
+            guard.claim(id, importer, span.as_ref())
         };
         match claim {
             Claim::Done(compiled) => compiled,
             Claim::Cycle(cycle) => Err(Box::new(
-                Diagnostic::error(
-                    "import-cycle",
-                    format!(
-                        "these imports form a cycle: {}",
-                        cycle
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(" imports ")
+                cycle
+                    .iter()
+                    .fold(
+                        Diagnostic::error("import-cycle", "these imports form a cycle")
+                            .at_optional(span),
+                        |diagnostic, (module, import)| {
+                            diagnostic.with_note(match import {
+                                Some(import) => format!(
+                                    "{}, line {}: {}",
+                                    import.source().path(),
+                                    import.location().line,
+                                    import.text()
+                                ),
+                                None => format!("{module} imports the next module"),
+                            })
+                        },
+                    )
+                    .with_note(
+                        "a file cannot be read until the notation of every module it opens is \
+                         known, so imports cannot form a cycle",
+                    )
+                    .with_hint(
+                        "move what these files share into a new file that each of them imports",
                     ),
-                )
-                .at_optional(span)
-                .with_note(
-                    "a module's notation must be known before the modules that import it can be read",
-                ),
             )),
             Claim::Compile => {
                 let compiled = self.read_and_compile(id, &origin, span);
@@ -592,13 +617,14 @@ impl<'sources> Session<'sources> {
                 .with_module(id.clone(), types.record.clone());
         }
         let universe = lock(&self.universe).with_data(&module_data(&resolved));
-        if let Some(problem) = check_module(&resolved, &universe)
+        let (errors, warnings): (Vec<_>, Vec<_>) = check_module(&resolved, &universe)
             .into_iter()
-            .find(Diagnostic::is_error)
-        {
+            .partition(Diagnostic::is_error);
+        if let Some(problem) = errors.into_iter().next() {
             return Err(Box::new(problem));
         }
         *lock(&self.universe) = universe;
+        lock(&self.warnings).extend(expanded.warnings.iter().cloned().chain(warnings));
         Ok(Checked {
             expanded,
             resolved,

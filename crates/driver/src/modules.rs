@@ -8,22 +8,28 @@
 
 use std::collections::HashMap;
 
+use meta_lisp_diagnostics::Span;
 use meta_lisp_kernel::ModuleId;
 
 use crate::Compiled;
 
 enum Slot {
-    /// Being compiled, by the thread that is compiling `importer` when there is one
+    /// Being compiled, by the thread that is compiling `importer` when there is one, for the
+    /// import at `span`
     Compiling {
         importer: Option<ModuleId>,
+        span: Option<Span>,
     },
     Done(Compiled),
 }
 
+/// One import of a cycle: the module that imports, and where it names the next module.
+pub(crate) type Edge = (ModuleId, Option<Span>);
+
 pub(crate) enum Claim {
     Done(Compiled),
-    /// The module, then every module after it that leads back to it
-    Cycle(Vec<ModuleId>),
+    /// The imports of the cycle, starting with the module's own import of the next module
+    Cycle(Vec<Edge>),
     /// The caller compiles the module
     Compile,
 }
@@ -31,8 +37,8 @@ pub(crate) enum Claim {
 #[derive(Default)]
 pub(crate) struct Modules {
     slots: HashMap<ModuleId, Slot>,
-    /// The module each waiting compilation waits for
-    waits: HashMap<ModuleId, ModuleId>,
+    /// The module each waiting compilation waits for, and the import it waits at
+    waits: HashMap<ModuleId, Edge>,
 }
 
 impl Modules {
@@ -43,74 +49,91 @@ impl Modules {
         }
     }
 
-    /// Modules that the compilation of `module` is blocked on: modules its thread is compiling
-    /// for it, and the module it waits for.
-    fn blocked_on(&self, module: &ModuleId) -> Vec<ModuleId> {
+    /// Modules that the compilation of `module` is blocked on, with the imports that block it:
+    /// modules its thread is compiling for it, and the module it waits for.
+    fn blocked_on(&self, module: &ModuleId) -> Vec<Edge> {
         self.slots
             .iter()
             .filter_map(|(id, slot)| match slot {
                 Slot::Compiling {
                     importer: Some(importer),
-                } if importer == module => Some(id.clone()),
+                    span,
+                } if importer == module => Some((id.clone(), span.clone())),
                 _ => None,
             })
             .chain(self.waits.get(module).cloned())
             .collect()
     }
 
-    /// The path from `from` to `to` through modules blocked on each other, if there is one.
-    fn path(&self, from: &ModuleId, to: &ModuleId, visited: &[ModuleId]) -> Option<Vec<ModuleId>> {
+    /// The imports from `from` to `to` through modules blocked on each other, if they connect.
+    fn path(&self, from: &ModuleId, to: &ModuleId, visited: &[ModuleId]) -> Option<Vec<Edge>> {
         if from == to {
-            return Some(vec![from.clone()]);
+            return Some(Vec::new());
         }
         if visited.contains(from) {
             return None;
         }
         let visited: Vec<ModuleId> = visited.iter().cloned().chain([from.clone()]).collect();
-        self.blocked_on(from).iter().find_map(|next| {
+        self.blocked_on(from).iter().find_map(|(next, span)| {
             self.path(next, to, &visited).map(|rest| {
-                std::iter::once(from.clone())
+                std::iter::once((from.clone(), span.clone()))
                     .chain(rest)
                     .collect::<Vec<_>>()
             })
         })
     }
 
-    /// The cycle that `importer` waiting for `id` would close, if it would close one.
-    fn cycle(&self, id: &ModuleId, importer: Option<&ModuleId>) -> Option<Vec<ModuleId>> {
+    /// The cycle that `importer` waiting for `id` at `span` would close, if it would close one.
+    fn cycle(
+        &self,
+        id: &ModuleId,
+        importer: Option<&ModuleId>,
+        span: Option<&Span>,
+    ) -> Option<Vec<Edge>> {
         let importer = importer?;
-        self.path(id, importer, &[])
-            .map(|path| path.into_iter().chain([id.clone()]).collect())
+        self.path(id, importer, &[]).map(|path| {
+            path.into_iter()
+                .chain([(importer.clone(), span.cloned())])
+                .collect()
+        })
     }
 
     /// Whether a request must wait: another thread is compiling the module, and waiting for it
     /// would not close a cycle.
     pub(crate) fn must_wait(&self, id: &ModuleId, importer: Option<&ModuleId>) -> bool {
         matches!(self.slots.get(id), Some(Slot::Compiling { .. }))
-            && self.cycle(id, importer).is_none()
+            && self.cycle(id, importer, None).is_none()
     }
 
-    pub(crate) fn start_waiting(&mut self, waiter: &ModuleId, id: &ModuleId) {
-        self.waits.insert(waiter.clone(), id.clone());
+    pub(crate) fn start_waiting(&mut self, waiter: &ModuleId, id: &ModuleId, span: Option<&Span>) {
+        self.waits
+            .insert(waiter.clone(), (id.clone(), span.cloned()));
     }
 
     pub(crate) fn stop_waiting(&mut self, waiter: &ModuleId) {
         self.waits.remove(waiter);
     }
 
-    /// What the caller does about a module it needs, once it need not wait.
-    pub(crate) fn claim(&mut self, id: &ModuleId, importer: Option<&ModuleId>) -> Claim {
+    /// What the caller does about a module it needs, for the import at `span`, once it need not
+    /// wait.
+    pub(crate) fn claim(
+        &mut self,
+        id: &ModuleId,
+        importer: Option<&ModuleId>,
+        span: Option<&Span>,
+    ) -> Claim {
         match self.slots.get(id) {
             Some(Slot::Done(compiled)) => Claim::Done(compiled.clone()),
             Some(Slot::Compiling { .. }) => Claim::Cycle(
-                self.cycle(id, importer)
-                    .unwrap_or_else(|| vec![id.clone(), id.clone()]),
+                self.cycle(id, importer, span)
+                    .unwrap_or_else(|| vec![(id.clone(), span.cloned())]),
             ),
             None => {
                 self.slots.insert(
                     id.clone(),
                     Slot::Compiling {
                         importer: importer.cloned(),
+                        span: span.cloned(),
                     },
                 );
                 Claim::Compile

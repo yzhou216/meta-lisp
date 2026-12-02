@@ -17,8 +17,8 @@ use meta_lisp_kernel::{
 };
 use meta_lisp_notation::parse_pieces;
 use meta_lisp_tree::{
-    Associativity, BlockReference, Fixity, Level, MixfixElement, NotationBinding, Scope, ScopeSet,
-    Symbol, Syntax, SyntaxKind, SyntaxRule, TokenRule, mixfix_elements,
+    Associativity, BlockReference, Fixity, Level, MixfixElement, NotationBinding, NotationScope,
+    Scope, ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, TokenRule, mixfix_elements,
 };
 
 use crate::{
@@ -130,6 +130,54 @@ impl FragmentOutcome {
             notation: Vec::new(),
         }
     }
+}
+
+/// A fixity as its declaration spells it, such as `infix left 6`.
+fn declared(fixity: &Fixity) -> String {
+    match fixity.associativity {
+        Associativity::Left => format!("infix left {}", fixity.level),
+        Associativity::Right => format!("infix right {}", fixity.level),
+        Associativity::None => format!("infix {}", fixity.level),
+        Associativity::Prefix => format!("prefix {}", fixity.level),
+        Associativity::Postfix => format!("postfix {}", fixity.level),
+    }
+}
+
+/// A warning for each fixity that an `open` brings for a spelling that already has another
+/// one in scope.  The opened fixity wins for the rest of the block.
+fn fixity_changes(
+    current: &NotationScope,
+    opened: &[NotationBinding],
+    span: Option<&Span>,
+) -> Vector<Diagnostic> {
+    opened
+        .iter()
+        .filter_map(|binding| match binding {
+            NotationBinding::Fixity(new) => current
+                .fixities
+                .get(&new.spelling)
+                .filter(|old| (old.associativity, old.level) != (new.associativity, new.level))
+                .map(|old| {
+                    Diagnostic::warning(
+                        "open-fixity",
+                        format!("open changes the fixity of {}", new.spelling),
+                    )
+                    .at_optional(span.cloned())
+                    .with_note(format!(
+                        "{} was {}, and the opened module declares {}, which holds from here to \
+                         the end of the block",
+                        new.spelling,
+                        declared(old),
+                        declared(new)
+                    ))
+                    .with_hint(
+                        "open only the names you need, or open the module in one expression, \
+                         as in `Module.( ... )`, where its fixity is wanted",
+                    )
+                }),
+            _ => None,
+        })
+        .collect()
 }
 
 fn error(code: &'static str, message: impl Into<String>, span: Option<&Span>) -> Box<Diagnostic> {
@@ -458,10 +506,12 @@ impl Module<'_> {
                     let (exports, state) = self.static_module(module, state)?;
                     let scopes = first_name_scopes(module).with(step);
                     let bindings = bind_exports(&state.bindings, &exports, &scopes, span.cloned());
+                    let changed = fixity_changes(&state.notation, &exports.notation, span);
                     let notation = Arc::new(state.notation.apply_all(&exports.notation));
                     Ok(FragmentOutcome::of(State {
                         bindings,
                         notation,
+                        warnings: state.warnings.clone() + changed,
                         ..state
                     }))
                 }

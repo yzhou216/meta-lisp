@@ -13,7 +13,7 @@ mod steps;
 use std::{hash::Hash, sync::Arc};
 
 use imbl::Vector;
-use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
+use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_kernel::{
     Binding, BindingTable, ConstructorInfo, Expression, KernelConstructor, KernelForm, KernelType,
     ModuleId, Primitive, Target, TypeTarget,
@@ -100,6 +100,8 @@ pub struct ExpandedModule {
     /// Where the module calls macros.  A printer cannot print an expansion in place of its
     /// call, since the expansion's names mean what they meant in the macro's module.
     pub macro_calls: Vec<Span>,
+    /// Problems worth reporting that did not stop the module from expanding
+    pub warnings: Vec<Diagnostic>,
 }
 
 /// A position in the program, hashed, which names the scopes and variables made there.  The
@@ -146,6 +148,8 @@ pub(crate) struct State {
     /// Where the calls expanded so far of macros outside the bundled library are, which the
     /// printers keep as written
     pub(crate) macro_calls: Vector<Span>,
+    /// Problems worth reporting that do not stop the module from compiling
+    pub(crate) warnings: Vector<Diagnostic>,
 }
 
 impl State {
@@ -255,12 +259,14 @@ pub fn expand_module(
             notation: Arc::new(NotationScope::starting()),
             imports: Vector::new(),
             macro_calls: Vector::new(),
+            warnings: Vector::new(),
         },
         Starting::Prelude(prelude) => State {
             bindings: bind_exports(&BindingTable::new(), prelude, &root_scopes, None),
             notation: Arc::new(NotationScope::starting().apply_all(&prelude.notation)),
             imports: Vector::unit(prelude.id.clone()),
             macro_calls: Vector::new(),
+            warnings: Vector::new(),
         },
     };
     let module = forms::Module {
@@ -279,5 +285,6 @@ pub fn expand_module(
         ends_in_binding,
         notation,
         macro_calls: state.macro_calls.into_iter().collect(),
+        warnings: state.warnings.into_iter().collect(),
     })
 }

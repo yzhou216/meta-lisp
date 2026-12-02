@@ -158,6 +158,14 @@ fn emit(text: &str) -> Result<(), String> {
     }
 }
 
+/// Prints the warnings about every module a command checked.
+fn warn(session: &Session) {
+    session
+        .warnings()
+        .iter()
+        .for_each(|warning| eprintln!("{}", warning.render()));
+}
+
 fn report(diagnostic: &Diagnostic) -> ExitCode {
     eprintln!("{}", diagnostic.render());
     ExitCode::from(if diagnostic.code == "abort" {
@@ -189,7 +197,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 ),
             };
             let session = Session::new(root, manifest, &FileSystem);
-            Ok(match session.compile_file(&file) {
+            let compiled = session.compile_file(&file);
+            warn(&session);
+            Ok(match compiled {
                 Ok(compiled) => {
                     emit(&format!("{}\n", main_value(&compiled.value)))?;
                     ExitCode::SUCCESS
@@ -209,8 +219,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 .unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
             let session = Session::new(root, manifest, &FileSystem);
-            let statuses: Vec<ExitCode> = session
-                .compile_files(&files)
+            let compiled = session.compile_files(&files);
+            warn(&session);
+            let statuses: Vec<ExitCode> = compiled
                 .into_iter()
                 .map(|(_, compiled)| match compiled {
                     Ok(_) => ExitCode::SUCCESS,
@@ -227,7 +238,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
             let session = Session::new(root, manifest, &FileSystem);
-            Ok(match session.compile_file(&file) {
+            let compiled = session.compile_file(&file);
+            warn(&session);
+            Ok(match compiled {
                 Ok(compiled) => {
                     emit(
                         &compiled
@@ -294,7 +307,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
             let session = Session::new(root, manifest, &FileSystem);
-            let program = match session.native(&file) {
+            let program = session.native(&file);
+            warn(&session);
+            let program = match program {
                 Ok(program) => program,
                 Err(diagnostic) => return Ok(report(&diagnostic)),
             };
