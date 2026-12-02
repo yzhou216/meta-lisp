@@ -124,4 +124,41 @@ theorem constructorInfo_arity {data : List DataType} {name : String} {info : Mod
     · contradiction
   · contradiction
 
+/-- A value of a function type that is not a partial application takes as many arguments as
+the type has parameters. -/
+theorem function_shape {data : List DataType} {function : Model.Value} {type : Ty}
+    (typed : ValueHasType data function type) (arrow : type.isArrow = true)
+    (whole : ∀ inner earlier, function ≠ .partialApplication inner earlier) :
+    ∃ parameters result, type = arrows parameters result ∧ parameters ≠ [] ∧
+      function.arity = some parameters.length := by
+  cases typed with
+  | integer => simp [Ty.isArrow] at arrow
+  | text => simp [Ty.isArrow] at arrow
+  | constructed _ fields _ =>
+    obtain ⟨_, shape⟩ := constructorFields_value fields
+    rw [shape] at arrow
+    simp [Ty.isArrow] at arrow
+  | record => simp [Ty.isArrow] at arrow
+  | closure _ _ nonempty clausesNonempty clausesTyped _ erased shape =>
+    obtain ⟨first, rest, split, length⟩ := clauses_arity (data := data) clausesNonempty clausesTyped
+    refine ⟨_, _, shape, nonempty, ?_⟩
+    rw [erased, split]
+    simp [Model.Value.arity, length]
+  | recursive _ _ lambdas typedDefinitions mono group found shape =>
+    obtain ⟨parameters, result, clauses, groupFound, body, nonempty, clausesNonempty, clausesTyped,
+      _, _⟩ := groupOf_find (data := data) lambdas typedDefinitions mono found
+    obtain ⟨first, rest, split, length⟩ := clauses_arity (data := data) clausesNonempty clausesTyped
+    refine ⟨parameters, result, by rw [shape, body], nonempty, ?_⟩
+    subst group
+    simp [Model.Value.arity, groupFound, split, length]
+  | partialApplication => exact absurd rfl (whole _ _)
+  | primitive admittedHere schemeFound instantiated =>
+    obtain ⟨parameters, result, shape, nonempty, arity⟩ :=
+      primitive_shape (data := data) (.primitive admittedHere schemeFound instantiated)
+    exact ⟨parameters, result, shape, nonempty, by simp [Model.Value.arity, arity]⟩
+  | constructorFunction info fieldsFound nonempty shape =>
+    exact ⟨_, _, shape, nonempty, by
+      simp [Model.Value.arity, constructorInfo_arity info fieldsFound]⟩
+  | thunk => simp [Ty.isArrow] at arrow
+
 end Model.Typed
