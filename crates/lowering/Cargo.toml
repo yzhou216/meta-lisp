@@ -18,5 +18,8 @@ meta-lisp-kernel.workspace = true
 meta-lisp-resolver.workspace = true
 meta-lisp-tree.workspace = true
 
+[dev-dependencies]
+insta.workspace = true
+
 [lints]
 workspace = true

@@ -97,8 +97,9 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
   elaborated `Delay` and `Force` terms.
 - **Recursive groups are split for typing.** The definitions of a group are typed one strongly
   connected component at a time, so that independent definitions generalize separately.
-- **No decision trees.** Clauses are tried in order at run time; exhaustiveness and redundancy
-  are still checked at compile time.
+- **The interpreter tries clauses in order.** Native code matches through decision trees, but
+  the interpreter tries one clause after another. Exhaustiveness and redundancy are checked at
+  compile time either way.
 - **The heap can hold cycles.** A recursive group's functions find each other through the group,
   as designed, but a non-function value of a group that holds a closure of the group keeps the
   group alive. Such values are rare and are only leaked.
@@ -229,8 +230,12 @@ recursive tail calls in constant memory and a million-element list natively.
 - **Everything goes through the runtime.** Arithmetic, field access, matching and application
   are calls into the runtime library, with no inline fast paths and no direct calls of known
   functions. Small integers are tagged words, as designed, and big ones use `num-bigint`.
-- **Clauses in order.** Matching tries clauses in order, as the interpreter does; decision trees
-  are still to come.
+- **Decision trees.** A match compiles to a decision tree in the manner of Maranget, so each
+  constructor and literal is tested once. A constructor test is one `switch` on the descriptor,
+  a test of small integers is one `switch` on the word, and other literals are compared one
+  after another. Each clause body is emitted once, and the tree branches to it. A clause whose
+  guard fails goes on with the tree of the clauses after it. The tree tests the first column
+  that the first clause tests, without the heuristics that Maranget compares.
 - **One module, one file.** The whole program, the library included, is one LLVM module built
   every time; there is no separate compilation or symbol scheme per module.
 - **A large stack.** The runtime runs the program on a thread with a 1 GiB stack, so recursion
@@ -249,5 +254,5 @@ recursive tail calls in constant memory and a million-element list natively.
 
 ## Not started
 
-Decision trees, inline fast paths, direct calls of known functions and separate compilation for
-native code (the rest of M6), the Lean kernel model, the language server, and effects.
+Inline fast paths, direct calls of known functions and separate compilation for native code
+(the rest of M6), the Lean kernel model, the language server, and effects.

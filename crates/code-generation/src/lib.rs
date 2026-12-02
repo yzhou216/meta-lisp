@@ -23,7 +23,9 @@
 use imbl::{HashMap, Vector};
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
 use meta_lisp_kernel::Primitive;
-use meta_lisp_lowering::{Clause, Code, MOST_PARAMETERS, Pattern, Program};
+use meta_lisp_lowering::{
+    Clause, Code, Decision, MOST_PARAMETERS, Occurrence, Pattern, Program, Test, decision,
+};
 
 /// The runtime functions generated code calls, with their LLVM signatures.
 const DECLARATIONS: &str = "\
@@ -1194,8 +1196,10 @@ impl Generator<'_> {
         }
     }
 
-    /// The clauses of a match, tried in order.  With a result slot, each clause stores its
-    /// value there and the body goes on after the match; without one, each clause returns.
+    /// The clauses of a match, through their decision tree.  The tree's leaves bind each
+    /// clause's variables and jump to the clause's body, which appears once however many leaves
+    /// reach it.  With a result slot, each body stores its value there and the code goes on
+    /// after the match; without one, each body returns.
     fn matching(
         &self,
         scrutinees: &[Code],
@@ -1213,56 +1217,170 @@ impl Generator<'_> {
                         body,
                     ))
                 })?;
+        let tree = decision(clauses, scrutinees.len());
         let (label, body) = body.fresh("match");
         let label = label.trim_start_matches('%').to_owned();
-        let clause_label = |index: usize| {
-            if index < clauses.len() {
-                format!("%{label}.clause.{index}")
-            } else {
-                format!("%{label}.none")
-            }
-        };
-        let body = body.line(format!("br label {}", clause_label(0)));
-        let body = clauses
-            .iter()
+        let found = subjects
+            .into_iter()
             .enumerate()
-            .try_fold(body, |body, (index, clause)| {
-                let next = clause_label(index + 1);
-                let body = body.label(&clause_label(index));
-                let body = clause
-                    .patterns
-                    .iter()
-                    .zip(&subjects)
-                    .try_fold(body, |body, (pattern, subject)| {
-                        self.test(pattern, subject, &next, body)
-                    })?;
-                let body = match &clause.guard {
-                    None => body,
-                    Some((expression, pattern)) => {
-                        let (value, body) = self.borrowed(expression, body)?;
-                        self.test(pattern, &value, &next, body)?
-                    }
-                };
-                match result {
-                    None => self.tail(&clause.body, body),
-                    Some(result) => {
-                        let (value, body) = self.value(&clause.body, body)?;
-                        Ok::<_, Box<Diagnostic>>(
-                            body.line(format!("store i64 {value}, ptr {result}"))
-                                .line(format!("br label %{label}.done")),
-                        )
-                    }
+            .map(|(index, subject)| (Occurrence::root(index), subject))
+            .collect::<HashMap<_, _>>();
+        let body = self.decide(&tree, &found, clauses, &label, body)?;
+        let reached = reached_clauses(&tree);
+        let body = reached.iter().try_fold(body, |body, clause| {
+            let body = body.label(&format!("{label}.body.{clause}"));
+            match result {
+                None => self.tail(&clauses[*clause].body, body),
+                Some(result) => {
+                    let (value, body) = self.value(&clauses[*clause].body, body)?;
+                    Ok::<_, Box<Diagnostic>>(
+                        body.line(format!("store i64 {value}, ptr {result}"))
+                            .line(format!("br label %{label}.done")),
+                    )
                 }
-            })?;
-        let (message, body) = body.string("no clause of this function matches its arguments");
-        let body = body
-            .label(&clause_label(clauses.len()))
-            .line(format!("call i64 @ml_abort_literal(ptr {message})"))
-            .line("unreachable".to_owned());
+            }
+        })?;
         Ok(match result {
             None => body,
             Some(_) => body.label(&format!("{label}.done")),
         })
+    }
+
+    /// A decision tree's tests.  `found` holds the occurrences found so far, borrowed.
+    fn decide(
+        &self,
+        tree: &Decision,
+        found: &HashMap<Occurrence, String>,
+        clauses: &[Clause],
+        label: &str,
+        body: Body,
+    ) -> Outcome<Body> {
+        match tree {
+            Decision::Fail => {
+                let (message, body) =
+                    body.string("no clause of this function matches its arguments");
+                Ok(body
+                    .line(format!("call i64 @ml_abort_literal(ptr {message})"))
+                    .line("unreachable".to_owned()))
+            }
+            Decision::Leaf {
+                clause,
+                bindings,
+                otherwise,
+            } => {
+                let body = bindings.iter().fold(body, |body, (slot, occurrence)| {
+                    body.line(format!("store i64 {}, ptr %slot.{slot}", found[occurrence]))
+                });
+                let target = format!("br label %{label}.body.{clause}");
+                match (&clauses[*clause].guard, otherwise) {
+                    (Some((expression, pattern)), Some(otherwise)) => {
+                        let (failed, body) = body.fresh("guard.failed");
+                        let (value, body) = self.borrowed(expression, body)?;
+                        let body = self.test(pattern, &value, &failed, body)?;
+                        let body = body.line(target).label(&failed);
+                        self.decide(otherwise, found, clauses, label, body)
+                    }
+                    _ => Ok(body.line(target)),
+                }
+            }
+            Decision::Switch {
+                occurrence,
+                cases,
+                default,
+            } => {
+                let subject = found[occurrence].clone();
+                let (labels, body) = cases.iter().fold((Vec::new(), body), |(labels, body), _| {
+                    let (case, body) = body.fresh("case");
+                    (labels.into_iter().chain([case]).collect::<Vec<_>>(), body)
+                });
+                let (fallback, body) = body.fresh("default");
+                let small = |test: &Test| match test {
+                    Test::Integer(value) => small_integer(value),
+                    _ => None,
+                };
+                let body = match cases.first().map(|(test, _)| test) {
+                    Some(Test::Constructor { .. }) => {
+                        let (descriptor, body) = body.instruction(
+                            "descriptor",
+                            format!("call i64 @ml_descriptor(i64 {subject})"),
+                        );
+                        let arms = cases
+                            .iter()
+                            .zip(&labels)
+                            .map(|((test, _), case)| match test {
+                                Test::Constructor { descriptor, .. } => {
+                                    format!("i64 {descriptor}, label {case}")
+                                }
+                                _ => String::new(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        body.line(format!(
+                            "switch i64 {descriptor}, label {fallback} [ {arms} ]"
+                        ))
+                    }
+                    _ if cases.iter().all(|(test, _)| small(test).is_some()) => {
+                        let arms = cases
+                            .iter()
+                            .zip(&labels)
+                            .filter_map(|((test, _), case)| {
+                                small(test).map(|word| format!("i64 {word}, label {case}"))
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        body.line(format!("switch i64 {subject}, label {fallback} [ {arms} ]"))
+                    }
+                    // Big integers, floats and strings are compared one case after another
+                    _ => cases
+                        .iter()
+                        .zip(&labels)
+                        .try_fold(body, |body, ((test, _), case)| {
+                            let (function, literal) = match test {
+                                Test::Integer(value) => {
+                                    ("ml_integer_equal", Code::Integer(value.clone()))
+                                }
+                                Test::Float(value) => ("ml_float_equal", Code::Float(*value)),
+                                Test::Text(value) => ("ml_text_equal", Code::Text(value.clone())),
+                                Test::Constructor { .. } => ("ml_integer_equal", Code::Unfilled),
+                            };
+                            let (literal, body) = self.value(&literal, body)?;
+                            let (equal, body) = body.instruction(
+                                "equal",
+                                format!("call i64 @{function}(i64 {subject}, i64 {literal})"),
+                            );
+                            let body = body.line(format!("call void @ml_drop(i64 {literal})"));
+                            let (condition, body) =
+                                body.instruction("same", format!("icmp ne i64 {equal}, 0"));
+                            let (next, body) = body.fresh("next");
+                            Ok::<_, Box<Diagnostic>>(
+                                body.line(format!("br i1 {condition}, label {case}, label {next}"))
+                                    .label(&next),
+                            )
+                        })?
+                        .line(format!("br label {fallback}")),
+                };
+                let body = cases.iter().zip(&labels).try_fold(
+                    body,
+                    |body, ((test, case_tree), case)| {
+                        let body = body.label(case);
+                        let arity = match test {
+                            Test::Constructor { arity, .. } => *arity,
+                            _ => 0,
+                        };
+                        let (found, body) =
+                            (0..arity).fold((found.clone(), body), |(found, body), index| {
+                                let (field, body) = body.instruction(
+                                    "field",
+                                    format!("call i64 @ml_field(i64 {subject}, i64 {index})"),
+                                );
+                                (found.update(occurrence.field(index), field), body)
+                            });
+                        self.decide(case_tree, &found, clauses, label, body)
+                    },
+                )?;
+                self.decide(default, found, clauses, label, body.label(&fallback))
+            }
+        }
     }
 
     /// A test of a pattern against a value: the body continues where it matches, with its
@@ -1357,8 +1475,30 @@ impl Generator<'_> {
             "equal",
             format!("call i64 @{function}(i64 {subject}, i64 {literal})"),
         );
+        let body = body.line(format!("call void @ml_drop(i64 {literal})"));
         let (condition, body) = body.instruction("same", format!("icmp ne i64 {equal}, 0"));
         Ok(body.check(&condition, otherwise))
+    }
+}
+
+/// The clauses a decision tree can reach, in order.
+fn reached_clauses(tree: &Decision) -> std::collections::BTreeSet<usize> {
+    match tree {
+        Decision::Fail => std::collections::BTreeSet::new(),
+        Decision::Leaf {
+            clause, otherwise, ..
+        } => std::iter::once(*clause)
+            .chain(
+                otherwise
+                    .iter()
+                    .flat_map(|otherwise| reached_clauses(otherwise)),
+            )
+            .collect(),
+        Decision::Switch { cases, default, .. } => cases
+            .iter()
+            .flat_map(|(_, case)| reached_clauses(case))
+            .chain(reached_clauses(default))
+            .collect(),
     }
 }
 

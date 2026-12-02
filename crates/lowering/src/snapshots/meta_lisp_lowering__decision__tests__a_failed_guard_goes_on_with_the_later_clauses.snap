@@ -1,0 +1,11 @@
+---
+source: crates/lowering/src/decision.rs
+expression: "rendered(&decision(&clauses, 1), 0)"
+---
+clause 0 slot 0 = #0
+  if the guard fails
+    switch #0
+      integer 0
+        clause 1
+      otherwise
+        clause 2

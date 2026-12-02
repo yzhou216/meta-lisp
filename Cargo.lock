@@ -553,6 +553,7 @@ name = "meta-lisp-lowering"
 version = "0.1.0"
 dependencies = [
  "imbl",
+ "insta",
  "meta-lisp-diagnostics",
  "meta-lisp-kernel",
  "meta-lisp-resolver",

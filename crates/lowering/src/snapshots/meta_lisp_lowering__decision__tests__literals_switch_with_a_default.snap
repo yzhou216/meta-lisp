@@ -1,0 +1,19 @@
+---
+source: crates/lowering/src/decision.rs
+expression: "rendered(&decision(&clauses, 2), 0)"
+---
+switch #0
+  integer 1
+    switch #1
+      text "one"
+        clause 0
+      otherwise
+        clause 3
+  integer 2
+    clause 1
+  otherwise
+    switch #1
+      text "one"
+        clause 2 slot 0 = #0
+      otherwise
+        clause 3

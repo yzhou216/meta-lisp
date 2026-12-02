@@ -9,9 +9,10 @@
 //! captured value or another member of the running function's recursive group.  The members
 //! of a recursive group share one environment of the values they capture from outside, so the
 //! environment never points to the group's own functions.  Calls in tail position are marked,
-//! and clauses are tried in order; decision trees are later work.
+//! and `decision` gives the decision tree of a match, which code generation follows.
 
 mod code;
+mod decision;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -29,6 +30,7 @@ pub use code::{
     Clause, Code, Constructor, Function, FunctionId, MOST_PARAMETERS, Module, Pattern, Program,
     Slot,
 };
+pub use decision::{Decision, Occurrence, Test, decision};
 
 fn unsupported(what: &str, span: Option<&Span>) -> Box<Diagnostic> {
     Box::new(

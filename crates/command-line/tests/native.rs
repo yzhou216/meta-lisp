@@ -87,6 +87,12 @@ fn native(directory: &Path, name: &str, program: &str) -> Output {
 /// exit.
 fn agrees(name: &str, program: &str) {
     let directory = directory(name);
+    agrees_in(&directory, name, program);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Compares a program as `agrees` does, in a directory that may hold a manifest.
+fn agrees_in(directory: &Path, name: &str, program: &str) {
     let source = directory.join(format!("{name}.mlisp"));
     std::fs::write(&source, program).expect("the program can be written");
     let interpreted = mlisp()
@@ -94,7 +100,7 @@ fn agrees(name: &str, program: &str) {
         .arg(&source)
         .output()
         .expect("mlisp runs");
-    let compiled = native(&directory, name, program);
+    let compiled = native(directory, name, program);
     assert_eq!(
         (
             interpreted.status.code(),
@@ -108,7 +114,6 @@ fn agrees(name: &str, program: &str) {
         shown(&interpreted),
         shown(&compiled)
     );
-    let _ = std::fs::remove_dir_all(&directory);
 }
 
 #[test]
@@ -194,6 +199,43 @@ fn functions_and_patterns_agree() {
 }
 
 #[test]
+fn matches_agree() {
+    agrees(
+        "matching",
+        "type Shape =
+  | Circle Integer
+  | Square Integer
+  | Triangle Integer Integer Integer
+
+classify =
+  | Circle 0 => \"dot\"
+  | Circle r when r > 100 => \"big circle\"
+  | Circle _ => \"circle\"
+  | Square s => \"square \" ++ show s
+  | Triangle a b c when a == b && b == c => \"equilateral\"
+  | Triangle _ _ _ => \"triangle\"
+
+zip =
+  | (x :: xs) (y :: ys) => (x, y) :: zip xs ys
+  | _ _ => Nil
+
+greet = | \"Ada\" => 1 | \"Grace\" => 2 | _ => 0
+huge = | 100000000000000000000 => \"huge\" | 0 => \"zero\" | _ => \"other\"
+nested = | Some (Some x) => x | Some None => 1 | None => 0
+lastTwo = | [a, b] => a + b | (_ :: rest) => lastTwo rest | [] => 0
+
+main =
+  ( map classify [Circle 0, Circle 500, Circle 3, Square 4, Triangle 2 2 2, Triangle 1 2 3]
+  , zip [1, 2, 3] [\"a\", \"b\"]
+  , map greet [\"Ada\", \"Grace\", \"x\"]
+  , map huge [100000000000000000000, 0, 7]
+  , map nested [Some (Some 5), Some None, None]
+  , lastTwo [1, 2, 3, 4] )
+",
+    );
+}
+
+#[test]
 fn aborts_exit_with_status_2() {
     agrees("division", "main = 1 / 0\n");
     agrees("explicit", "main = (1, abort \"stop here\")\n");
@@ -243,6 +285,16 @@ fn the_lisp_surface_builds_too() {
         "26\n",
         "{}",
         shown(&output)
+    );
+    agrees_in(
+        &directory,
+        "alternatives",
+        "(define describe
+  ([(as whole (or (list x) (list x _)))] (+ x (length whole)))
+  ([(or (Cons 0 _) Nil)] 0)
+  ([_] 100))
+(define main (map describe (list (list 5) (list 7 8) (list 0 1 2) (list) (list 3 4 5))))
+",
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
