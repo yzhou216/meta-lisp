@@ -4,7 +4,7 @@
 
 //! Which parameters a signature declares lazy.  A parameter is lazy when its type is
 //! `%lazy t`, possibly through aliases such as the prelude's `Lazy a`; arrows are found the same
-//! way, through aliases such as `_->_` and the first part `->` that stands for it.
+//! way, through aliases such as `_→_` and the first part `→` that stands for it.
 
 use std::sync::Arc;
 

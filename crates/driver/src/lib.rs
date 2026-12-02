@@ -58,6 +58,10 @@ const BUNDLED: &[(&str, &str)] = &[
         include_str!("../../../library/standard/syntax.mlisp"),
     ),
     (
+        "standard/symbols",
+        include_str!("../../../library/standard/symbols.mlisp"),
+    ),
+    (
         "lisp/variadic",
         include_str!("../../../library/lisp/variadic.mlisp"),
     ),
@@ -77,11 +81,16 @@ const LISP_PRELUDE: &str = "lisp/prelude";
 /// The starting scope of the Lisp layer itself: the kernel and the standard prelude's values.
 const LISP_STARTING: &str = "lisp/starting";
 
+/// The starting scope of a project with `prelude = "standard"`: the standard prelude with the
+/// shorthand spellings of its symbols.
+const STANDARD_STARTING: &str = "standard/starting";
+
 /// The modules a combined starting scope is made of, or `None` for a module.
 fn combined_parts(id: &str) -> Option<&'static [&'static str]> {
     match id {
-        LISP_PRELUDE => Some(&["standard/prelude", "lisp/notation"]),
+        LISP_PRELUDE => Some(&["standard/prelude", "lisp/notation", "standard/symbols"]),
         LISP_STARTING => Some(&["standard/prelude"]),
+        STANDARD_STARTING => Some(&["standard/prelude", "standard/symbols"]),
         _ => None,
     }
 }
@@ -345,7 +354,7 @@ impl<'sources> Session<'sources> {
         surface: Surface,
     ) -> Outcome<String> {
         let expanded = self.expand_source(id, origin, source.clone())?;
-        let text = format(&expanded, surface)?;
+        let text = format(&expanded, surface, self.manifest.format)?;
         let fault = |detail: String| {
             Box::new(
                 Diagnostic::error(
@@ -421,25 +430,46 @@ impl<'sources> Session<'sources> {
         self.module(&Symbol::from(name), Origin::Bundled(name), None, None)
     }
 
+    /// The standard prelude with the shorthand spellings of its symbols, which a module of
+    /// the standard surface starts in.
+    fn standard_starting(&self) -> Outcome<Starting> {
+        let standard = self.bundled_module("standard/prelude")?;
+        let symbols = self.bundled_module("standard/symbols")?;
+        Ok(Starting::Prelude(Arc::new(combined(
+            STANDARD_STARTING,
+            &[&standard.exports, &symbols.exports],
+            standard
+                .exports
+                .notation
+                .iter()
+                .cloned()
+                .chain(symbol_aliases(&symbols.exports))
+                .collect(),
+        ))))
+    }
+
     /// The starting scope of the project's own modules.
     fn user_starting(&self) -> Outcome<Starting> {
         match (&self.manifest.prelude, self.prelude_origin()) {
             (_, None) => Ok(Starting::Kernel),
+            (PreludeChoice::Standard, _) => self.standard_starting(),
             (PreludeChoice::Lisp, _) => {
                 let standard = self.bundled_module("standard/prelude")?;
                 let lisp = self.bundled_module("lisp/notation")?;
+                let symbols = self.bundled_module("standard/symbols")?;
                 // The standard notation comes first, as when a standard-surface file opens
                 // the Lisp layer: the layer hides its tokens and rules, and its fixities stay
                 // with their spellings for surface conversion
                 Ok(Starting::Prelude(Arc::new(combined(
                     LISP_PRELUDE,
-                    &[&standard.exports, &lisp.exports],
+                    &[&standard.exports, &lisp.exports, &symbols.exports],
                     standard
                         .exports
                         .notation
                         .iter()
                         .chain(&lisp.exports.notation)
                         .cloned()
+                        .chain(symbol_aliases(&symbols.exports))
                         .collect(),
                 ))))
             }
@@ -466,10 +496,7 @@ impl<'sources> Session<'sources> {
                 ))))
             }
             // The variadic operators are written in the standard surface
-            Origin::Bundled("lisp/variadic") => {
-                let standard = self.bundled_module("standard/prelude")?;
-                Ok(Starting::Prelude(standard.exports.clone()))
-            }
+            Origin::Bundled("lisp/variadic") => self.standard_starting(),
             Origin::Bundled(_) => Ok(Starting::Kernel),
             Origin::File(_) if is_prelude => Ok(Starting::Kernel),
             Origin::File(_) => self.user_starting(),
@@ -789,6 +816,19 @@ fn with_scopes_where_missing(
 
 /// Several modules' values, types and bindings as one, with the given notation, as the
 /// starting scope of a surface that sits on another library's values.
+/// The shorthand spellings that the symbols module declares, without the comment marker it
+/// uses for its own text.
+fn symbol_aliases(
+    symbols: &ModuleExports,
+) -> impl Iterator<Item = meta_lisp_tree::NotationBinding> + '_ {
+    symbols.notation.iter().filter_map(|binding| match binding {
+        meta_lisp_tree::NotationBinding::Token(rule @ meta_lisp_tree::TokenRule::Alias(..)) => {
+            Some(meta_lisp_tree::NotationBinding::Token(rule.clone()))
+        }
+        _ => None,
+    })
+}
+
 fn combined(
     id: &str,
     parts: &[&ModuleExports],

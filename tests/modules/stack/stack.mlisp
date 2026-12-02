@@ -7,11 +7,11 @@ type Stack a = | Stack (List a)
 
 empty = Stack Nil
 
-push x (Stack items) = Stack (x :: items)
+push x (Stack items) = Stack (x ∷ items)
 
 pop =
-  | Stack Nil => None
-  | Stack (x :: rest) => Some (x, Stack rest)
+  | Stack Nil ⇒ None
+  | Stack (x ∷ rest) ⇒ Some (x, Stack rest)
 
 infix right 5 _|>>_
 

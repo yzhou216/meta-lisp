@@ -132,8 +132,8 @@ A comment marker is recognized only where a token could start, so `x--y` stays o
 comment is trivia: the reader keeps it attached to the neighboring node for the formatter and
 the surface converter, and it takes no part in layout.
 
-A token alias replaces whole tokens only. With `"≤"` aliased to `"<="`, the token `≤` reads as
-`<=`, while `a≤b` is still the single name `a≤b` unless `≤` is also a delimiter.
+A token alias replaces whole tokens only. With `"<="` aliased to `"≤"`, the token `<=` reads as
+`≤`, while `a<=b` is still the single name `a<=b` unless `<=` is also a delimiter.
 
 When several declared spellings could start at the same position, the longest one wins. With
 both `.` and `..` declared as delimiters, `a..b` lexes as `a`, `..`, `b`. A spelling must be

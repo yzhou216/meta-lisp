@@ -8,7 +8,7 @@ type Tree a =
   | Node (Tree a) a (Tree a)
 
 size tree = match tree
-  | Leaf => 0
-  | Node left _ right => size left + 1 + size right
+  | Leaf ⇒ 0
+  | Node left _ right ⇒ size left + 1 + size right
 
 main = size (Node (Node Leaf 1 Leaf) 2 (Node Leaf 3 (Node Leaf 4 Leaf)))

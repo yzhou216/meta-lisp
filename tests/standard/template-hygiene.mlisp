@@ -10,8 +10,8 @@ type Light =
   | Off
 
 classify n = match n
-  | 0 => "zero"
-  | k when k > 0 => "positive"
-  | _ => "negative"
+  | 0 ⇒ "zero"
+  | k when k > 0 ⇒ "positive"
+  | _ ⇒ "negative"
 
 main = (map classify [0, 5, - 5], [True, Off])

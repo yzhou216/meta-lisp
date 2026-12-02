@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
+use meta_lisp_printer::FormatOptions;
 use serde::Deserialize;
 
 /// Which library supplies a project's notation and standard values.
@@ -49,6 +50,8 @@ pub struct Manifest {
     /// The file `mlisp run` runs when it is given none
     pub main: Option<PathBuf>,
     pub expansion: ExpansionLimits,
+    /// How `mlisp format` spells what it may spell more than one way
+    pub format: FormatOptions,
 }
 
 impl Default for Manifest {
@@ -59,6 +62,7 @@ impl Default for Manifest {
             source_directories: vec![PathBuf::from("."), PathBuf::from("source")],
             main: None,
             expansion: ExpansionLimits::default(),
+            format: FormatOptions::default(),
         }
     }
 }
@@ -69,6 +73,15 @@ struct ManifestFile {
     package: Option<PackageTable>,
     prelude: Option<String>,
     expansion: Option<ExpansionTable>,
+    format: Option<FormatTable>,
+}
+
+/// `[format]`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+struct FormatTable {
+    /// Whether ASCII shorthands of symbols are written with their main Unicode spellings
+    unicode_symbols: Option<bool>,
 }
 
 /// `[expansion]`, where `0` turns a limit off.
@@ -137,6 +150,11 @@ impl Manifest {
                 .and_then(|package| package.source_directories)
                 .unwrap_or(defaults.source_directories),
             expansion,
+            format: file.format.map_or(defaults.format, |table| {
+                defaults
+                    .format
+                    .unicode_symbols(table.unicode_symbols.unwrap_or(true))
+            }),
         })
     }
 }

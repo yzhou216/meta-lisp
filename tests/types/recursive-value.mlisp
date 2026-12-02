@@ -4,6 +4,6 @@
 
 -- Evaluation is strict, so a value cannot be defined in terms of itself: `ones` would need its
 -- own value before it has one.
-ones = 1 :: ones
+ones = 1 ∷ ones
 
 main = ones

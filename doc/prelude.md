@@ -558,20 +558,25 @@ every level.
 |---|---|---|---|---|
 | 0 | right | `_,_` | Constructor of `Pair` | Lowest, so `(x + 1, y * 2)` needs no inner parentheses |
 | 0 | prefix | `if_then_else_` | Function with two `Lazy` branches | The last hole is open at level 0, so `else if` chains and `else b + 1` takes the whole sum |
-| 1 | left | `_\|>_` | `x \|> f = f x` | Pipelines sit below logic and comparison: `items \|> map price \|> sum` |
-| 2 | right | `_\|\|_` | Function with a `Lazy` right operand | Evaluates the right side only when the left is `False` |
-| 3 | right | `_&&_` | Function with a `Lazy` right operand | Binds tighter than `\|\|`, as in most languages |
-| 4 | none | `_==_ _!=_ _<_ _<=_ _>_ _>=_` | Built on `%equal` and `%compare` | Non-associative, so `a == b == c` is a parse error |
-| 5 | right | `_::_` | Constructor of `List` | `x :: y :: rest` is `x :: (y :: rest)` |
-| 5 | right | `_++_` | `%string.append` | String concatenation; lists use `List.append` |
+| 1 | left | `_▷_` | `x ▷ f = f x` | Pipelines sit below logic and comparison: `items ▷ map price ▷ sum` |
+| 2 | right | `_∨_` | Function with a `Lazy` right operand | Evaluates the right side only when the left is `False` |
+| 3 | right | `_∧_` | Function with a `Lazy` right operand | Binds tighter than `∨`, as in most languages |
+| 4 | none | `_==_ _≠_ _<_ _≤_ _>_ _≥_` | Built on `%equal` and `%compare` | Non-associative, so `a == b == c` is a parse error |
+| 5 | right | `_∷_` | Constructor of `List` | `x ∷ y ∷ rest` is `x ∷ (y ∷ rest)` |
+| 5 | right | `_⧺_` | `%string.append` | String concatenation; lists use `List.append` |
 | 6 | left | `_+_ _-_` | `%integer.add`, `%integer.subtract` | Integer only; floats use `Float` |
 | 7 | left | `_*_ _/_` | `%integer.multiply`, `%integer.divide` | `_/_` aborts on a zero divisor |
-| 9 | right | `_>>_ _<<_` | `f >> g = x => g (f x)`, `f << g = x => f (g x)` | Composition: `map (show << double) items` |
+| 9 | right | `_⨾_ _∘_` | `f ⨾ g = x ⇒ g (f x)`, `f ∘ g = x ⇒ f (g x)` | Composition: `map (show ∘ double) items` |
 | 10 | prefix | `-_` | `negate` | Negation, tighter than every infix operator: `- x * y` is `(- x) * y` |
 
 Level 8 is unused, which leaves room for a user's power operator between multiplication and
-composition. At the type level, `_->_` is `infix right 1`, and `_,_` at level 0 builds pair
-types, so `(Integer, String) -> Integer` is `Pair Integer String -> Integer`.
+composition. At the type level, `_→_` is `infix right 1`, and `_,_` at level 0 builds pair
+types, so `(Integer, String) → Integer` is `Pair Integer String → Integer`.
+
+Each operator above has its main spelling, and the ones written with more than one ASCII
+character in other languages have an ASCII shorthand: `->`, `=>`, `<=`, `>=`, `!=`, `&&`,
+`||`, `::`, `++`, `|>`, `<<` and `>>`, as [notation](notation.md#main-spellings-and-shorthands)
+lists. The examples in these documents often use the shorthands, which mean the same.
 
 `_++_` works on strings only, because there is no overloading yet and the most common use of
 `++` in examples is building text. Once overloading is settled ([open

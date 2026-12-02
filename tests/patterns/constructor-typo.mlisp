@@ -5,8 +5,8 @@
 -- `Nnoe` is not a constructor, so it is a variable that matches everything, and the clause
 -- after it can never be chosen.  The error suggests `None`.
 describe =
-  | Some x => x
-  | Nnoe => 0
-  | None => 1
+  | Some x ⇒ x
+  | Nnoe ⇒ 0
+  | None ⇒ 1
 
 main = describe (Some 3)

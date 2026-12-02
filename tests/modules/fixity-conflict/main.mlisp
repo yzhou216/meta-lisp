@@ -6,4 +6,4 @@
 -- on, and the compiler warns.
 open (import "pretty")
 
-main = "a" ++ "b" ++ "c"
+main = "a" ⧺ "b" ⧺ "c"

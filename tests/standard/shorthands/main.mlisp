@@ -1,0 +1,15 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The ASCII shorthands of the symbols read as their main Unicode spellings, so this program
+-- means the same as one written with `≤`, `⇒` and `∷`.  The manifest turns off the formatter's
+-- conversion to the main spellings, so the shorthands stay as written, and one `⇒` the source
+-- wrote in Unicode stays too.
+twice : (a -> a) -> a -> a
+twice f = f >> f
+
+between low high x = low <= x && x <= high
+
+main =
+  ([1, 2, 3] |> map (x => x * 10), 0 :: [1], "con" ++ "cat", between 1 3 2 || False, twice (x ⇒ x + 1) 0, 1 != 2)

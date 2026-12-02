@@ -7,8 +7,8 @@ status: Some(0)
 stdout:
 (("one", 1), 2)
 types:
-Deeper : Nested (List a) -> Nested a
-Flat : a -> Nested a
-depth : Nested a -> Integer
+Deeper : Nested (List a) → Nested a
+Flat : a → Nested a
+depth : Nested a → Integer
 main : ((String, Integer), Integer)
-swap : (a, b) -> (b, a)
+swap : (a, b) → (b, a)

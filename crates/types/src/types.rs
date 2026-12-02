@@ -217,7 +217,7 @@ fn written(type_: &Type, names: &Names, nested: bool) -> String {
                 .join(" "),
         ),
         Type::Arrow(parameter, result) => wrap(format!(
-            "{} -> {}",
+            "{} → {}",
             written(parameter, names, matches!(**parameter, Type::Arrow(..))),
             written(result, names, false)
         )),

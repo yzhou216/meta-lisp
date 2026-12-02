@@ -1,0 +1,41 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: LGPL-3.0-or-later
+
+; The spellings of symbols.  Every symbol has one main spelling, in Unicode, and the ASCII
+; spellings below are shorthands that the reader reads as it, so both compile and mean the
+; same.  The formatter writes the main spelling unless `unicode-symbols` is off in the
+; `[format]` table of mlisp.toml.  Both preludes start with these rules, and each operator's
+; mixfix name has a shorthand too, so `_<=_` names `_≤_`.
+
+; Types and functions
+(%token alias "->" "→")
+(%token alias "_->_" "_→_")
+(%token alias "=>" "⇒")
+
+; Comparison and logic
+(%token alias "<=" "≤")
+(%token alias "_<=_" "_≤_")
+(%token alias ">=" "≥")
+(%token alias "_>=_" "_≥_")
+(%token alias "!=" "≠")
+(%token alias "_!=_" "_≠_")
+(%token alias "&&" "∧")
+(%token alias "_&&_" "_∧_")
+(%token alias "||" "∨")
+(%token alias "_||_" "_∨_")
+
+; Lists and strings
+(%token alias "::" "∷")
+(%token alias "_::_" "_∷_")
+(%token alias "++" "⧺")
+(%token alias "_++_" "_⧺_")
+
+; Passing values on and composing functions
+(%token alias "|>" "▷")
+(%token alias "_|>_" "_▷_")
+(%token alias "<<" "∘")
+(%token alias "_<<_" "_∘_")
+(%token alias ">>" "⨾")
+(%token alias "_>>_" "_⨾_")

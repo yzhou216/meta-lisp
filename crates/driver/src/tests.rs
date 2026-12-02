@@ -939,10 +939,7 @@ fn operators_are_parenthesized_where_precedence_needs_it() {
         ("(define main (+ 1 (* 2 3)))", "main = 1 + 2 * 3"),
         ("(define main (- 10 (- 3 2)))", "main = 10 - (3 - 2)"),
         ("(define main (- (- 10 3) 2))", "main = 10 - 3 - 2"),
-        (
-            "(define main (:: 1 (:: 2 (list 3))))",
-            "main = 1 :: 2 :: [3]",
-        ),
+        ("(define main (:: 1 (:: 2 (list 3))))", "main = 1 ∷ 2 ∷ [3]"),
         ("(define main (+ (negate 1) 2))", "main = - 1 + 2"),
         ("(define main (negate (+ 1 2)))", "main = - (1 + 2)"),
         (
@@ -965,7 +962,7 @@ fn operators_are_parenthesized_where_precedence_needs_it() {
         ),
         (
             "(define main (map (lambda (x) (+ x 1)) (list 1)))",
-            "main = map (x => x + 1) [1]",
+            "main = map (x ⇒ x + 1) [1]",
         ),
         (
             "(define (_<+>_ a b) (+ a b))\n(define main (<+> 1 2))",
@@ -1029,7 +1026,7 @@ fn formatting_keeps_meaning_and_is_idempotent() {
 type Tree a = | Leaf | Node (Tree a) a (Tree a)
 
 -- Insertion keeps the tree ordered
-insert : a -> Tree a -> Tree a
+insert : a → Tree a → Tree a
 insert item Leaf = Node Leaf item Leaf -- a new leaf
 -- An existing node
 insert item (Node left value right) =
@@ -1057,7 +1054,7 @@ main = statistics [1, 2, 3] -- the answer
     );
     assert_eq!(
         reformatted,
-        "describe =\n  | 0 => \"none\"\n  -- negative numbers\n  | n when n < 0 => \"negative\"\n  | _ => \"many\"\nmain = describe (1 + 2)\n"
+        "describe =\n  | 0 ⇒ \"none\"\n  -- negative numbers\n  | n when n < 0 ⇒ \"negative\"\n  | _ ⇒ \"many\"\nmain = describe (1 + 2)\n"
     );
     [
         "syntax expression \"twice\" body:expression = body + body\nmain = twice 2",
@@ -1287,7 +1284,7 @@ fn the_debug_macro_shows_its_source_text() {
     );
     assert_eq!(
         value("open (import \"./macros\")\nmain = debug ((1 + 2) * 3 :: [4])"),
-        "\"((1 + 2) * 3) :: [4] = [9, 4]\""
+        "\"((1 + 2) * 3) ∷ [4] = [9, 4]\""
     );
 }
 
@@ -1339,4 +1336,42 @@ fn the_manifest_sets_the_expansion_limits() {
             .expansion,
         ExpansionLimits::default()
     );
+}
+
+#[test]
+fn ascii_shorthands_read_as_the_main_unicode_spellings() {
+    assert_eq!(
+        standard("main = (1 <= 2, 0 :: [1], (x => x ++ \"!\") \"a\", True && False || True)"),
+        standard("main = (1 ≤ 2, 0 ∷ [1], (x ⇒ x ⧺ \"!\") \"a\", True ∧ False ∨ True)")
+    );
+    assert_eq!(standard("main = foldLeft _<=_ True [False]"), "False");
+    assert_eq!(
+        lisp(
+            "(signature twice (-> Integer Integer))\n(define (twice x) (+ x x))\n(define main (pair (<= 1 2) (|> 2 twice)))"
+        ),
+        "(True, 4)"
+    );
+}
+
+/// The formatter writes the main Unicode spelling of each symbol, unless the manifest turns
+/// that off, and then it keeps each spelling as the source wrote it.
+#[test]
+fn formatting_writes_unicode_symbols_unless_told_not_to() {
+    let program = "main = (1 <= 2, \"<= in a string\", 0 :: [1], (x ⇒ x) 3)\n";
+    assert_eq!(
+        formatted_in(Surface::Standard, program),
+        "main = (1 ≤ 2, \"<= in a string\", 0 ∷ [1], (x ⇒ x) 3)\n"
+    );
+    let memory = Memory(HashMap::from([(
+        PathBuf::from("/project/main.mlisp"),
+        program.to_owned(),
+    )]));
+    let manifest = Manifest {
+        format: Manifest::default().format.unicode_symbols(false),
+        ..Manifest::default()
+    };
+    let kept = Session::new("/project", manifest, &memory)
+        .format_file(Path::new("main.mlisp"))
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    assert_eq!(kept, program);
 }

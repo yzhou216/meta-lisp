@@ -7,5 +7,5 @@ status: Some(1)
 stderr:
 error: this function does not cover every case
   at non-exhaustive.mlisp, line 12, column 3
-  | Circle radius => 3 * radius * radius
+  | Circle radius ⇒ 3 * radius * radius
   for example, no clause matches `Triangle _ _ _`

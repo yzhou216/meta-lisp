@@ -9,4 +9,4 @@ twice f x = f (f x)
 
 main =
   pair x = (x, x)
-  (identity 1, identity "one", pair True, twice (x => x * 3) 2, twice (x => x ++ "!") "hi")
+  (identity 1, identity "one", pair True, twice (x ⇒ x * 3) 2, twice (x ⇒ x ⧺ "!") "hi")

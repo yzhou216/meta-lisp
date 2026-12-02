@@ -3,14 +3,14 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 
 -- Signatures with rigid type variables, and polymorphic recursion through a signature.
-swap : Pair a b -> Pair b a
+swap : Pair a b → Pair b a
 swap (x, y) = (y, x)
 
 type Nested a =
   | Flat a
   | Deeper (Nested (List a))
 
-depth : Nested a -> Integer
+depth : Nested a → Integer
 depth (Flat _) = 0
 depth (Deeper inner) = 1 + depth inner
 

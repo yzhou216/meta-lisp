@@ -7,5 +7,5 @@ status: Some(0)
 stdout:
 ("Hello, Dr. Hopper!", "Hello, Ada!")
 types:
-greet : { formal : Boolean, name : String | a } -> String
+greet : { formal : Boolean, name : String | a } → String
 main : (String, String)

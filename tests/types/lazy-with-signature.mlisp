@@ -6,7 +6,7 @@
 -- branch chosen runs.
 infix right 1 _?_:_
 
-_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+_?_:_ : Boolean → Lazy a → Lazy a → a
 True ? whenTrue : _ = whenTrue
 False ? _ : whenFalse = whenFalse
 

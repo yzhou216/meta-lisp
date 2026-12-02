@@ -277,7 +277,7 @@ fn has_clauses(expression: &Expression) -> bool {
 /// Literals of the standard prelude's rules that a name with the same spelling would be read
 /// as, where the rule can start or go on.
 const KEYWORDS: &[&str] = &[
-    "where", "with", "when", "=>", "|", "=", ":", "quote", "unquote", "type", "open", "hide",
+    "where", "with", "when", "⇒", "|", "=", ":", "quote", "unquote", "type", "open", "hide",
     "alias", "infix", "prefix", "postfix", "syntax", "token", "macro",
 ];
 
@@ -955,7 +955,7 @@ impl Printer<'_> {
             Expression::Lambda { clauses, span } => {
                 let text = match &clauses[..] {
                     [clause] if clause.guard.is_none() => format!(
-                        "{} => {}",
+                        "{} ⇒ {}",
                         self.parameters(clause, span.as_ref())?,
                         self.expression(&clause.body, Position::Line, indent)?
                     ),
@@ -1008,7 +1008,7 @@ impl Printer<'_> {
             )),
             Expression::Constructor(info, _) => Ok(match info.id {
                 ConstructorId::Kernel(KernelConstructor::Nil) => "Nil".to_owned(),
-                ConstructorId::Kernel(KernelConstructor::Cons) => "_::_".to_owned(),
+                ConstructorId::Kernel(KernelConstructor::Cons) => "_∷_".to_owned(),
                 _ => info.name.to_string(),
             }),
             Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
@@ -1045,7 +1045,7 @@ impl Printer<'_> {
             Expression::Constructor(info, _)
                 if info.id == ConstructorId::Kernel(KernelConstructor::Cons) =>
             {
-                Symbol::from("_::_")
+                Symbol::from("_∷_")
             }
             _ => return None,
         };
@@ -1154,7 +1154,7 @@ impl Printer<'_> {
             .iter()
             .map(|clause| {
                 Ok(format!(
-                    "| {}{} => {}",
+                    "| {}{} ⇒ {}",
                     self.parameters(clause, span)?,
                     self.guard(clause, indent)?,
                     self.expression(&clause.body, Position::Clause, indent)?
@@ -1266,7 +1266,7 @@ impl Printer<'_> {
             },
             Pattern::Constructor(info, arguments, _) => {
                 let head = match info.id {
-                    ConstructorId::Kernel(KernelConstructor::Cons) => Symbol::from("_::_"),
+                    ConstructorId::Kernel(KernelConstructor::Cons) => Symbol::from("_∷_"),
                     ConstructorId::Kernel(KernelConstructor::Nil) => Symbol::from("Nil"),
                     _ => info.name.clone(),
                 };
@@ -1338,7 +1338,7 @@ impl Printer<'_> {
             TypeSyntax::Apply(head, arguments, _) => match &arguments[..] {
                 [parameter, result] if is_arrow(head) => Ok(wrapped(
                     format!(
-                        "{} -> {}",
+                        "{} → {}",
                         self.type_syntax(parameter, Position::Operand(Neighbors::default()))?,
                         self.type_syntax(result, Position::Line)?
                     ),
@@ -1440,9 +1440,9 @@ fn module_expression(module: &Syntax) -> String {
 /// A raw tree read as a type, as the right side of a type alias holds it.
 fn raw_type(syntax: &Syntax, position: Position) -> String {
     match syntax.as_group() {
-        Some([head, parameter, result]) if head.is_name("_->_") || head.is_name("->") => wrapped(
+        Some([head, parameter, result]) if head.is_name("_→_") || head.is_name("→") => wrapped(
             format!(
-                "{} -> {}",
+                "{} → {}",
                 raw_type(parameter, Position::Operand(Neighbors::default())),
                 raw_type(result, Position::Line)
             ),

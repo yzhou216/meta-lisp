@@ -474,6 +474,26 @@ pub fn comments(
         .collect()
 }
 
+/// The tokens that start between two offsets of a source file, read under fixed token rules,
+/// in order.  A token's text is its spelling after token aliases, and its span covers what the
+/// source wrote.
+pub fn tokens(
+    source: &Arc<SourceFile>,
+    start: usize,
+    end: usize,
+    rules: &TokenRules,
+) -> Outcome<Vec<Token>> {
+    let mut lexer = Lexer::new(source, start, rules);
+    std::iter::from_fn(|| lexer.advance())
+        .take_while(|scanned| !matches!(scanned, Ok((offset, _)) if *offset >= end))
+        .filter_map(|scanned| match scanned {
+            Ok((_, Start::Lexeme(Lexeme::Token(token), _))) => Some(Ok(token)),
+            Ok(_) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
+}
+
 /// Decodes the escapes of a string literal's contents, which start at `base` in the file.
 fn decode_escapes(contents: &str, base: usize, lexer: &Lexer<'_>) -> Outcome<String> {
     let mut characters = contents.char_indices().peekable();

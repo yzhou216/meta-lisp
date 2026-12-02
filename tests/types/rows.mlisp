@@ -6,7 +6,7 @@
 -- any record with those two fields.
 greet person =
   title = if person.formal then "Dr. " else ""
-  "Hello, " ++ title ++ person.name ++ "!"
+  "Hello, " ⧺ title ⧺ person.name ⧺ "!"
 
 main =
   (greet { formal = True, name = "Hopper" }, greet { formal = False, name = "Ada", born = 1815 })

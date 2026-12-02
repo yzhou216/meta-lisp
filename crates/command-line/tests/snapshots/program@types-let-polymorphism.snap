@@ -7,6 +7,6 @@ status: Some(0)
 stdout:
 (1, ("one", ((True, True), (18, "hi!!"))))
 types:
-identity : a -> a
+identity : a → a
 main : (Integer, (String, ((Boolean, Boolean), (Integer, String))))
-twice : (a -> a) -> a -> a
+twice : (a → a) → a → a

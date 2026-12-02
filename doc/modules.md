@@ -369,6 +369,9 @@ calendar = { git = "https://example.org/calendar.git", commit = "9c1e4b7f0d2a8e6
 [expansion]
 depth-limit = 1000
 step-limit = 100000000
+
+[format]
+unicode-symbols = true
 ```
 
 | Key | Default | Meaning |
@@ -382,6 +385,7 @@ step-limit = 100000000
 | `dependencies.<name>` | None | `{ path = "..." }` for a local directory, or `{ git = "...", commit = "..." }` with a full commit hash. The key must equal the dependency's `package.name`. |
 | `expansion.depth-limit` | `1000` | The deepest chain of nested macro expansions; `0` turns the limit off. See [macros](macros.md). |
 | `expansion.step-limit` | `100000000` | The most evaluator steps one macro run may take; `0` turns the limit off. |
+| `format.unicode-symbols` | `true` | Whether `mlisp format` writes the main Unicode spelling of a symbol written with an ASCII shorthand, such as `≤` for `<=`. See [notation](notation.md#main-spellings-and-shorthands). |
 
 A dependency is pinned by its path or its commit, so a build needs no lock file and gives the
 same result on every machine. A build contains at most one package of each name; two

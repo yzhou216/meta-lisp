@@ -7,6 +7,6 @@ status: Some(0)
 stdout:
 (5, 0)
 types:
-_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+_?_:_ : Boolean → Lazy a → Lazy a → a
 main : (Integer, Integer)
-safeDivide : Integer -> Integer -> Integer
+safeDivide : Integer → Integer → Integer

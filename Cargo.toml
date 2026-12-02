@@ -9,7 +9,7 @@ members = ["crates/*"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"                         # Rust that malachite 0.15 asks for
+rust-version = "1.100"                               # Rust that malachite 0.15 asks for
 license = "GPL-3.0-or-later"
 repository = "https://github.com/yzhou216/meta-lisp"
 

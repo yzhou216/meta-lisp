@@ -186,7 +186,7 @@ pub(crate) fn local_open(fragments: &[Fragment]) -> Option<&Syntax> {
 
 /// Whether a type is the function type `a -> b`, however the surface spelled the arrow.
 pub(crate) fn is_arrow(head: &TypeSyntax) -> bool {
-    matches!(head, TypeSyntax::Name(name) if matches!(&*name.name, "_->_" | "->" | "%arrow"))
+    matches!(head, TypeSyntax::Name(name) if matches!(&*name.name, "_→_" | "→" | "%arrow"))
 }
 
 /// What a name refers to, through the first-part rule when it is not bound itself.
@@ -602,12 +602,103 @@ pub fn convert(module: &ExpandedModule, surface: Surface) -> Outcome<String> {
     }
 }
 
+/// How the formatter prints what it may spell in more than one way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FormatOptions {
+    unicode_symbols: bool,
+}
+
+impl Default for FormatOptions {
+    fn default() -> Self {
+        Self {
+            unicode_symbols: true,
+        }
+    }
+}
+
+impl FormatOptions {
+    /// Whether a symbol written with an ASCII shorthand, such as `<=`, is printed with its
+    /// main Unicode spelling, `≤`.  When it is not, each symbol keeps the spelling the source
+    /// gave it.
+    pub fn unicode_symbols(self, unicode_symbols: bool) -> Self {
+        Self { unicode_symbols }
+    }
+}
+
+/// The printed text with each token aliased to another spelling written as the source wrote
+/// it.  The printers write every token in its main spelling, so for each main spelling the
+/// tokens of the source and of the text that read as it are matched in order; when they are
+/// not equally many, that spelling is left alone.  A spelling and its aliases read the same,
+/// so a mismatch could only change how the text looks, never what it means.
+fn source_spellings(module: &ExpandedModule, text: &str) -> String {
+    let rules = &module.notation.tokens;
+    let printed = SourceFile::new(module.source.path(), text);
+    let read = |source: &Arc<SourceFile>| {
+        meta_lisp_reader::tokens(source, 0, source.text().len(), rules).map(|tokens| {
+            tokens
+                .into_iter()
+                .filter(|token| token.kind == meta_lisp_reader::TokenKind::Name)
+                .map(|token| (token.text.clone(), token.span.text().to_owned(), token.span))
+                .collect::<Vec<_>>()
+        })
+    };
+    let (Ok(source), Ok(output)) = (read(&module.source), read(&printed)) else {
+        return text.to_owned();
+    };
+    fn written<'tokens>(
+        tokens: &'tokens [(Symbol, String, Span)],
+        main: &Symbol,
+    ) -> Vec<&'tokens (Symbol, String, Span)> {
+        tokens
+            .iter()
+            .filter(|(spelling, _, _)| spelling == main)
+            .collect()
+    }
+    let aliased = source
+        .iter()
+        .filter(|(main, written, _)| **main != **written)
+        .map(|(main, _, _)| main.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    let replacements = aliased
+        .iter()
+        .flat_map(|main| {
+            let from = written(&source, main);
+            let into = written(&output, main);
+            if from.len() == into.len() {
+                into.into_iter()
+                    .zip(from)
+                    .filter(|((_, printed, _), (_, original, _))| printed != original)
+                    .map(|((_, _, span), (_, original, _))| {
+                        ((span.start(), span.end()), original.clone())
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            }
+        })
+        .collect::<std::collections::BTreeMap<(usize, usize), String>>();
+    let (rest, pieces) = replacements.iter().fold(
+        (0, String::new()),
+        |(from, pieces), ((start, end), original)| (*end, pieces + &text[from..*start] + original),
+    );
+    pieces + &text[rest..]
+}
+
 /// Prints a module again in its own surface.  A raw kernel form, a line the printer cannot
 /// write, and the rest of a standard-surface file after it opens the Lisp notation stay as
 /// written.
-pub fn format(module: &ExpandedModule, surface: Surface) -> Outcome<String> {
-    match surface {
+pub fn format(
+    module: &ExpandedModule,
+    surface: Surface,
+    options: FormatOptions,
+) -> Outcome<String> {
+    let text = match surface {
         Surface::Lisp => lisp::module(module, Mode::Format),
         Surface::Standard => standard::module(module, Mode::Format),
-    }
+    }?;
+    Ok(if options.unicode_symbols {
+        text
+    } else {
+        source_spellings(module, &text)
+    })
 }

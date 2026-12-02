@@ -13,7 +13,7 @@ pub use layout::{
     BlockShape, Item, Line, LineStart, NestedGroup, block_lines, next_block_line, peek_line,
     read_continuation, read_line,
 };
-pub use lexer::{Comment, Token, TokenKind, comments};
+pub use lexer::{Comment, Token, TokenKind, comments, tokens};
 
 #[cfg(test)]
 mod tests {

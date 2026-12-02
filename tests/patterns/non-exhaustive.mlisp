@@ -9,7 +9,7 @@ type Shape =
   | Triangle Integer Integer Integer
 
 area =
-  | Circle radius => 3 * radius * radius
-  | Square side => side * side
+  | Circle radius ⇒ 3 * radius * radius
+  | Square side ⇒ side * side
 
 main = area (Square 2)

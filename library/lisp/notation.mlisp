@@ -78,8 +78,8 @@
   (%data name (parameters) constructors))
 (%syntax binding ("(" "type-alias" header:group aliased:type ")") (%alias header aliased))
 
-; A function type takes any number of types and nests to the right: (-> a b c) is a -> b -> c
-(%syntax type ("(" "->" types:type+ ")") (%arrow types))
+; A function type takes any number of types and nests to the right: (→ a b c) is a → b → c
+(%syntax type ("(" "→" types:type+ ")") (%arrow types))
 
 ; Fixity of mixfix names, in the words of the standard surface, which other modules that read
 ; the names with mixfix on use
@@ -117,7 +117,7 @@
 (%open (import "lisp/variadic"))
 (%alias + +)
 (%alias * *)
-(%alias ++ ++)
+(%alias ⧺ ⧺)
 (%alias and and)
 (%alias or or)
 
@@ -125,4 +125,4 @@
 (%alias - _-_)
 (%alias negate -_)
 (%alias pair _,_)
-(%alias Cons _::_)
+(%alias Cons _∷_)

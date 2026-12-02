@@ -11,12 +11,12 @@
 -- The operator is introduced at the call site, so it means whatever the operator means there,
 -- as in `a + b`: after `open Float`, `(+ 1.5 2.5)` adds floats.
 
-folded : Context -> String -> Syntax -> List Syntax -> Syntax
+folded : Context → String → Syntax → List Syntax → Syntax
 folded context spelling empty arguments =
   operator = Syntax.introduceAtUseSite context (Name spelling)
   match arguments
-    | Nil => empty
-    | first :: others => foldLeft (total next => Group [operator, total, next]) first others
+    | Nil ⇒ empty
+    | first ∷ others ⇒ foldLeft (total next ⇒ Group [operator, total, next]) first others
 
 macro + (context : Context) (arguments : List Syntax) : Syntax =
   folded context "_+_" (IntegerLiteral 0) arguments
@@ -24,13 +24,13 @@ macro + (context : Context) (arguments : List Syntax) : Syntax =
 macro * (context : Context) (arguments : List Syntax) : Syntax =
   folded context "_*_" (IntegerLiteral 1) arguments
 
--- The empty string would fix the type, so `(++)` is rejected
-macro ++ (context : Context) (arguments : List Syntax) : Syntax = match arguments
-  | Nil => Syntax.reject (Name "++") "`(++)` needs at least one argument"
-  | _ => folded context "_++_" (TextLiteral "") arguments
+-- The empty string would fix the type, so `(⧺)` is rejected
+macro ⧺ (context : Context) (arguments : List Syntax) : Syntax = match arguments
+  | Nil ⇒ Syntax.reject (Name "⧺") "`(⧺)` needs at least one argument"
+  | _ ⇒ folded context "_⧺_" (TextLiteral "") arguments
 
 macro and (context : Context) (arguments : List Syntax) : Syntax =
-  folded context "_&&_" (Name "True") arguments
+  folded context "_∧_" (Name "True") arguments
 
 macro or (context : Context) (arguments : List Syntax) : Syntax =
-  folded context "_||_" (Name "False") arguments
+  folded context "_∨_" (Name "False") arguments

@@ -85,9 +85,9 @@ const LAYER_ALIASES: &[&str] = &["-", "negate", "pair", "Cons"];
 const VARIADIC: &[(&str, &str)] = &[
     ("_+_", "+"),
     ("_*_", "*"),
-    ("_++_", "++"),
-    ("_&&_", "and"),
-    ("_||_", "or"),
+    ("_⧺_", "⧺"),
+    ("_∧_", "and"),
+    ("_∨_", "or"),
 ];
 
 /// Atoms that start a form of the Lisp layer
@@ -122,7 +122,7 @@ fn lisp_spelling(spelling: &str) -> String {
         "-_" => "negate".to_owned(),
         "_-_" => "-".to_owned(),
         "_,_" => "pair".to_owned(),
-        "_::_" => "Cons".to_owned(),
+        "_∷_" => "Cons".to_owned(),
         _ => operator(spelling)
             .and_then(|elements| {
                 elements.iter().find_map(|element| match element {
@@ -654,7 +654,7 @@ impl Printer<'_> {
             // A function type is written with every parameter, as in (-> a b c)
             TypeSyntax::Apply(head, arguments, _) if is_arrow(head) && arguments.len() == 2 => {
                 Ok(list(
-                    std::iter::once(Ok(atom("->")))
+                    std::iter::once(Ok(atom("→")))
                         .chain(
                             arrow_parts(syntax)
                                 .into_iter()

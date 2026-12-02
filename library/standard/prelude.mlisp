@@ -27,15 +27,15 @@ syntax binding "prefix" level:integer operators:name+ = %fixity prefix level ope
 syntax binding "postfix" level:integer operators:name+ = %fixity postfix level operators
 
 infix right 0 _,_
-infix left 1 _|>_
-infix right 1 _->_
-infix right 2 _||_
-infix right 3 _&&_
-infix 4 _==_ _!=_ _<_ _<=_ _>_ _>=_
-infix right 5 _::_ _++_
+infix left 1 _▷_
+infix right 1 _→_
+infix right 2 _∨_
+infix right 3 _∧_
+infix 4 _==_ _≠_ _<_ _≤_ _>_ _≥_
+infix right 5 _∷_ _⧺_
 infix left 6 _+_ _-_
 infix left 7 _*_ _/_
-infix right 9 _>>_ _<<_
+infix right 9 _⨾_ _∘_
 prefix 10 -_
 prefix 0 if_then_else_
 
@@ -48,8 +48,8 @@ syntax binding left:pattern+ guard:("when" condition:expression)? "=" body:block
 syntax binding subject:name ":" annotation:type = %signature subject annotation
 
 -- Lambdas, and lambdas with several clauses
-syntax expression patterns:pattern+ "=>" body:block = %lambda (%clause (patterns) body)
-syntax expression clauses:("|" patterns:pattern+ guard:("when" condition:expression)? "=>" body:block)+ =
+syntax expression patterns:pattern+ "⇒" body:block = %lambda (%clause (patterns) body)
+syntax expression clauses:("|" patterns:pattern+ guard:("when" condition:expression)? "⇒" body:block)+ =
   %lambda (%each clauses (%clause (patterns) (%each guard (%when condition True)) body))
 
 -- Projection and qualified names bind tighter than application
@@ -107,12 +107,12 @@ type Integer = %integer
 type Float = %float
 type String = %string
 type Lazy a = %lazy a
-type _->_ a b = %arrow a b
+type _→_ a b = %arrow a b
 type List a = %list a
 type Unit = {}
 
 alias Nil %nil
-alias _::_ %cons
+alias _∷_ %cons
 
 type Syntax = %tree
 alias Name %name
@@ -134,49 +134,49 @@ type Ordering = | Less | Equal | Greater
 
 -- Functions
 
-match : a -> (a -> b) -> b
+match : a → (a → b) → b
 match subject cases = cases subject
 
 identity x = x
 constant x _ = x
-x |> f = f x
-f >> g = x => g (f x)
-f << g = x => f (g x)
+x ▷ f = f x
+f ⨾ g = x ⇒ g (f x)
+f ∘ g = x ⇒ f (g x)
 
-not = | True => False | False => True
+not = | True ⇒ False | False ⇒ True
 
-if_then_else_ : Boolean -> Lazy a -> Lazy a -> a
+if_then_else_ : Boolean → Lazy a → Lazy a → a
 if True then whenTrue else _ = whenTrue
 if False then _ else whenFalse = whenFalse
 
-_&&_ : Boolean -> Lazy Boolean -> Boolean
-True && right = right
-False && _ = False
+_∧_ : Boolean → Lazy Boolean → Boolean
+True ∧ right = right
+False ∧ _ = False
 
-_||_ : Boolean -> Lazy Boolean -> Boolean
-True || _ = True
-False || right = right
+_∨_ : Boolean → Lazy Boolean → Boolean
+True ∨ _ = True
+False ∨ right = right
 
 -- Equality and ordering, structural on every type without functions
 
 x == y = match (%equal x y)
-  | 1 => True
-  | _ => False
+  | 1 ⇒ True
+  | _ ⇒ False
 
-x != y = not (x == y)
+x ≠ y = not (x == y)
 
 compare x y = match (%compare x y)
-  | 0 => Equal
-  | 1 => Greater
-  | _ => Less
+  | 0 ⇒ Equal
+  | 1 ⇒ Greater
+  | _ ⇒ Less
 
 x < y = match (compare x y)
-  | Less => True
-  | _ => False
+  | Less ⇒ True
+  | _ ⇒ False
 
 x > y = y < x
-x <= y = not (y < x)
-x >= y = not (x < y)
+x ≤ y = not (y < x)
+x ≥ y = not (x < y)
 
 minimum x y = if y < x then y else x
 maximum x y = if x < y then y else x
@@ -195,7 +195,7 @@ Float = import "standard/float"
 
 -- Strings and values in general
 
-_++_ = %string.append
+_⧺_ = %string.append
 show = %show
 abort = %abort
 
@@ -212,26 +212,26 @@ withDefault _ (Some value) = value
 -- Lists
 
 map change Nil = Nil
-map change (x :: rest) = change x :: map change rest
+map change (x ∷ rest) = change x ∷ map change rest
 
 filter keep Nil = Nil
-filter keep (x :: rest) = if keep x then x :: filter keep rest else filter keep rest
+filter keep (x ∷ rest) = if keep x then x ∷ filter keep rest else filter keep rest
 
 foldLeft step accumulator Nil = accumulator
-foldLeft step accumulator (x :: rest) = foldLeft step (step accumulator x) rest
+foldLeft step accumulator (x ∷ rest) = foldLeft step (step accumulator x) rest
 
 foldRight step accumulator Nil = accumulator
-foldRight step accumulator (x :: rest) = step x (foldRight step accumulator rest)
+foldRight step accumulator (x ∷ rest) = step x (foldRight step accumulator rest)
 
-length list = foldLeft (count _ => count + 1) 0 list
+length list = foldLeft (count _ ⇒ count + 1) 0 list
 sum list = foldLeft _+_ 0 list
-reverse list = foldLeft (rest x => x :: rest) Nil list
-append front back = foldRight _::_ back front
+reverse list = foldLeft (rest x ⇒ x ∷ rest) Nil list
+append front back = foldRight _∷_ back front
 concatenate lists = foldRight append Nil lists
 
-range low high = if low > high then Nil else low :: range (low + 1) high
+range low high = if low > high then Nil else low ∷ range (low + 1) high
 
-isEmpty = | Nil => True | _ => False
+isEmpty = | Nil ⇒ True | _ ⇒ False
 
-all keep list = foldLeft (sofar x => sofar && keep x) True list
-any keep list = foldLeft (sofar x => sofar || keep x) False list
+all keep list = foldLeft (sofar x ⇒ sofar ∧ keep x) True list
+any keep list = foldLeft (sofar x ⇒ sofar ∨ keep x) False list

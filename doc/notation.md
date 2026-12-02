@@ -503,11 +503,31 @@ affects nothing else.
 | Rule hidden or replaced | Not affected; the alias is a value | Follows the new rule | Both spellings go with the rule |
 | Scope | From the next line to the end of the block | From the next line to the end of the block | That rule only |
 
-The optional `Unicode` module adds `λ`, `≤`, `≥`, `≠`, `→` and `∘`. Its `≤`, `≥`, `≠` and `→`
-are token aliases for `<=`, `>=`, `!=` and `->`, and `∘` is a token alias for `<<`, the
-right-to-left composition. Since the default prelude has no `lambda` rule, `Unicode` defines
-`λ` as a rule of its own: `syntax expression "λ" patterns:pattern+ "=>" body:block`. The
-default prelude uses only the spelled-out forms.
+### Main spellings and shorthands
+
+The language encourages Unicode symbols without requiring them. Every symbol of the standard
+library has one main spelling, which is Unicode, and may have ASCII shorthands, which are
+token aliases of it: the reader reads `<=` as `≤`, so a program written either way compiles
+to the same terms, and `_<=_` names `_≤_` as well. The prelude defines the operators under
+their main spellings, and both bundled preludes start with the shorthands, which the bundled
+module `standard/symbols` declares:
+
+| Main spelling | Shorthand | Main spelling | Shorthand |
+|---|---|---|---|
+| `→` | `->` | `⇒` | `=>` |
+| `≤` | `<=` | `≥` | `>=` |
+| `≠` | `!=` | `∧` | `&&` |
+| `∨` | `\|\|` | `∷` | `::` |
+| `⧺` | `++` | `▷` | `\|>` |
+| `∘` | `<<` | `⨾` | `>>` |
+
+Symbols that ASCII already writes in one character, such as `+`, `<` and `=`, have no other
+spelling, and neither does `==`.
+
+The formatter writes the main spelling of every symbol, so `mlisp format` turns `x <= y` into
+`x ≤ y`. Setting `unicode-symbols = false` in the `[format]` table of the manifest turns that
+off: the formatter then keeps each symbol as the source spelled it, shorthand or not. The
+printers, `mlisp types` and diagnostics always use the main spellings.
 
 ## Token rules
 
