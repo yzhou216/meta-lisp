@@ -89,7 +89,7 @@ syntax binding "type" typeName:name parameters:name* "=" constructors:("|" const
 
 -- Quotation and procedural macros.  A macro is a function from syntax trees to a syntax tree
 -- that runs at compile time; it can be used in the modules that import the one defining it.
-syntax expression "quote" body:expression = %quote body
+syntax expression "quote" body:block = %quote body
 syntax expression level 11 "unquote" body:expression = %unquote body
 syntax binding "macro" macroName:name parameters:pattern+ ":" result:type "=" body:block =
   %macro macroName (%lambda (%clause (parameters) body))

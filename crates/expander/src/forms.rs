@@ -17,8 +17,8 @@ use meta_lisp_kernel::{
 };
 use meta_lisp_notation::parse_pieces;
 use meta_lisp_tree::{
-    Associativity, Fixity, Level, MixfixElement, NotationBinding, Scope, ScopeSet, Symbol, Syntax,
-    SyntaxKind, SyntaxRule, TokenRule, mixfix_elements,
+    Associativity, BlockReference, Fixity, Level, MixfixElement, NotationBinding, Scope, ScopeSet,
+    Symbol, Syntax, SyntaxKind, SyntaxRule, TokenRule, mixfix_elements,
 };
 
 use crate::{
@@ -613,10 +613,24 @@ impl Module<'_> {
         chain: &Vector<Symbol>,
     ) -> Outcome<Syntax> {
         if *module == self.id {
-            return Err(error(
-                "macro-phase",
-                "a macro can be used only in modules that import the module defining it",
-                syntax.span.as_ref(),
+            let head = syntax
+                .as_group()
+                .and_then(|items| items.first())
+                .unwrap_or(syntax);
+            let named = head.as_name().map_or_else(
+                || "this macro".to_owned(),
+                |name| format!("the macro `{name}`"),
+            );
+            return Err(Box::new(
+                Diagnostic::error(
+                    "macro-phase",
+                    format!("{named} is defined in this module, so it cannot be called here"),
+                )
+                .at_optional(syntax.span.clone())
+                .with_note(
+                    "a macro runs while its callers are read, so its module must be compiled first",
+                )
+                .with_hint("move the macro to a module of its own, and import that module here"),
             ));
         }
         let depth = chain.len();
@@ -1751,8 +1765,9 @@ impl Module<'_> {
                     state,
                 ))
             }
-            (KernelForm::Quote, [_, item]) => {
-                let (template, unquoted) = self.unquotes(item, &state, 0, Vec::new());
+            (KernelForm::Quote, [head, item]) => {
+                let (template, unquoted) =
+                    self.unquotes(item, &head.scopes, &state, 0, Vec::new())?;
                 let (splices, state) = unquoted.iter().enumerate().try_fold(
                     (Vec::new(), state),
                     |(splices, state), (index, expression)| {
@@ -1813,14 +1828,23 @@ impl Module<'_> {
     }
 
     /// A quoted tree with its own unquotes replaced by `(%splice n)` placeholders, and the
-    /// expressions they held.  An unquote inside a nested quote belongs to that quote.
+    /// expressions they held.  An unquote inside a nested quote belongs to that quote.  An
+    /// indented block is read first, since its unquotes are still text until then; `kernel`
+    /// holds the scopes of the `%quote` form, where the kernel's forms are bound.
     fn unquotes(
         &self,
         syntax: &Syntax,
+        kernel: &ScopeSet,
         state: &State,
         depth: usize,
         found: Vec<Syntax>,
-    ) -> (Syntax, Vec<Syntax>) {
+    ) -> Outcome<(Syntax, Vec<Syntax>)> {
+        if let SyntaxKind::Block(block) = &syntax.kind
+            && !block.bindings_only
+        {
+            let read = self.quoted_block(block, &syntax.scopes, kernel, state)?;
+            return self.unquotes(&read, kernel, state, depth, found);
+        }
         match (self.head_form(syntax, state), syntax.as_group()) {
             (Some(KernelForm::Unquote), Some([_, inner])) if depth == 0 => {
                 let index = found.len();
@@ -1835,7 +1859,7 @@ impl Module<'_> {
                     ],
                     syntax.span.clone(),
                 );
-                (placeholder, pushed(found, inner.clone()))
+                Ok((placeholder, pushed(found, inner.clone())))
             }
             (form, Some(items)) => {
                 let depth = match form {
@@ -1846,13 +1870,63 @@ impl Module<'_> {
                 let (items, found) =
                     items
                         .iter()
-                        .fold((Vec::new(), found), |(items, found), item| {
-                            let (item, found) = self.unquotes(item, state, depth, found);
-                            (pushed(items, item), found)
-                        });
-                (Syntax::group(items, syntax.span.clone()), found)
+                        .try_fold((Vec::new(), found), |(items, found), item| {
+                            let (item, found) = self.unquotes(item, kernel, state, depth, found)?;
+                            Ok::<_, Box<Diagnostic>>((pushed(items, item), found))
+                        })?;
+                Ok((Syntax::group(items, syntax.span.clone()), found))
             }
-            _ => (syntax.clone(), found),
+            _ => Ok((syntax.clone(), found)),
+        }
+    }
+
+    /// A quoted indented block as the form `(%let (line ...) last)` of its lines, which the
+    /// expander reads as it would have read the block.  Every line is read with the notation at
+    /// the start of the block, so a fixity or rule that a line of a quoted block declares does
+    /// not change how the later lines read.
+    fn quoted_block(
+        &self,
+        block: &BlockReference,
+        scopes: &ScopeSet,
+        kernel: &ScopeSet,
+        state: &State,
+    ) -> Outcome<Syntax> {
+        let reading = State {
+            notation: block.notation.clone(),
+            ..state.clone()
+        };
+        let lines = self.block_lines(
+            vec![Source::of_block(block, scopes.clone())],
+            &reading,
+            Vec::new(),
+        )?;
+        match lines.split_last() {
+            Some((last, [])) => Ok(last.clone()),
+            Some((last, earlier)) => Ok(Syntax::group(
+                [
+                    Syntax::name("%let", last.span.clone(), kernel.clone()),
+                    Syntax::group(earlier.iter().cloned(), None),
+                    last.clone(),
+                ],
+                None,
+            )),
+            None => Err(error("malformed-quote", "a quoted block is empty", None)),
+        }
+    }
+
+    /// The lines still to read from a block, after those already read.
+    fn block_lines(
+        &self,
+        sources: Vec<Source>,
+        reading: &State,
+        read: Vec<Syntax>,
+    ) -> Outcome<Vec<Syntax>> {
+        let line = next_line(&sources, &ScopeSet::empty(), reading, &|syntax| {
+            self.fragment_form(syntax, reading).is_some()
+        })?;
+        match line {
+            None => Ok(read),
+            Some(line) => self.block_lines(line.rest, reading, pushed(read, line.syntax)),
         }
     }
 
