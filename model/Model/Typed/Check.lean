@@ -79,7 +79,7 @@ def admitted (name : String) (instantiation : List Ty) : Bool :=
 
 /-- Whether no two definitions share a name, as the functions of a group must not. -/
 def distinctNames (definitions : List Definition) : Bool :=
-  (definitions.map (·.name)).eraseDups.length = definitions.length
+  decide (definitions.map (·.name)).Nodup
 
 /-- Whether a term is a lambda, as each definition of a group of functions must be. -/
 def Term.isLambda : Term → Bool

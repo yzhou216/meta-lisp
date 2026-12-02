@@ -15,7 +15,8 @@ to, in the evaluator of `Model.Eval` that is tested against the interpreter.  A 
 erase to nested blocks, one for each group, so that each group sees only the groups before it.
 The untyped evaluator makes every lambda of a block a recursive function, so a group of one
 value erases to `force (delay value)`, which computes the value where it is and refers to no
-name of the group.
+name of the group.  The body sits in an empty block of its own, so that every level of a
+block takes a step of fuel.
 -/
 
 namespace Model.Typed
@@ -56,7 +57,7 @@ mutual
     | .apply function arguments => .apply (function.erase data) (Term.eraseAll data arguments)
     | .block groups body =>
       (Group.eraseAll data groups).foldr (fun definitions inner => .block definitions inner)
-        (body.erase data)
+        (.block [] (body.erase data))
     | .record fields => .record (Field.eraseAll data fields)
     | .field record label => .field (record.erase data) label
     | .update record fields => .update (record.erase data) (Field.eraseAll data fields)
