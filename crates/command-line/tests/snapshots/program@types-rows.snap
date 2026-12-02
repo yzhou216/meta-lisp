@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/types/rows.mlisp
+---
+status: Some(0)
+stdout:
+("Hello, Dr. Hopper!", "Hello, Ada!")

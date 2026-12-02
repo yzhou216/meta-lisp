@@ -1,0 +1,12 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; 30! is far past the small integers, so the product crosses into big ones.
+(%define factorial
+  (%lambda
+    (%clause (0) 1)
+    (%clause (n) (%integer.multiply n (factorial (%integer.subtract n 1))))))
+
+(%define main (%list (factorial 20) (factorial 30)))

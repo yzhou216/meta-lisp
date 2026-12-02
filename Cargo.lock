@@ -484,6 +484,7 @@ name = "meta-lisp-command-line"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "insta",
  "meta-lisp-diagnostics",
  "meta-lisp-driver",
 ]

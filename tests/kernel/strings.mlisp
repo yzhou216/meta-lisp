@@ -1,0 +1,16 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Strings are appended, measured and sliced by characters, and values are shown as text.
+(%define greeting (%string.append "Hello, " "world"))
+
+(%define main
+  (%list
+    greeting
+    (%integer.toString (%string.length greeting))
+    (%string.slice greeting 7 12)
+    (%string.slice "naïve" 2 3)
+    (%show (%list 1 2 3))
+    (%show "quoted \"text\"")))

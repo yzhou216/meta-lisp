@@ -1,0 +1,14 @@
+(%token comment "#")
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# A comment marker that changes in the middle of the file, and comments that hold
+# parentheses (unbalanced ones too
+(%define first 1)
+(%hide (%token comment "#"))
+(%token comment ";")
+; Another comment ) with a closing parenthesis, and a # that is now ordinary text
+(%define second (%integer.add first 1))
+
+(%define main (%list first second))

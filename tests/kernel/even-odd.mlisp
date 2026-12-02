@@ -1,0 +1,13 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Mutually recursive tail calls, which run in constant space.  The interpreter makes a million
+; of them here; the native tests make ten million.
+(%data Boolean () False True)
+
+(%define isEven (%lambda (%clause (0) True) (%clause (n) (isOdd (%integer.subtract n 1)))))
+(%define isOdd (%lambda (%clause (0) False) (%clause (n) (isEven (%integer.subtract n 1)))))
+
+(%define main (%list (isEven 1000000) (isOdd 1000001) (isEven 7)))

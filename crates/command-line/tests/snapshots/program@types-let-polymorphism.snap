@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/types/let-polymorphism.mlisp
+---
+status: Some(0)
+stdout:
+(1, ("one", ((True, True), (18, "hi!!"))))

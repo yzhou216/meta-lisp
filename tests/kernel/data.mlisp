@@ -1,0 +1,40 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Data types with parameters, nested patterns, guards and or-patterns.
+(%data Option (a) None (Some a))
+(%data Tree (a) Leaf (Node (Tree a) a (Tree a)))
+
+(%define insert
+  (%lambda
+    (%clause (x Leaf) (Node Leaf x Leaf))
+    (%clause (x (Node left value right))
+      (%when (%compare value x) 1)
+      (Node (insert x left) value right))
+    (%clause (x (Node left value right))
+      (%when (%compare x value) 1)
+      (Node left value (insert x right)))
+    (%clause (_ tree) tree)))
+
+(%define toList
+  (%lambda
+    (%clause (Leaf rest) rest)
+    (%clause ((Node left value right) rest) (toList left (%cons value (toList right rest))))))
+
+(%define fold
+  (%lambda
+    (%clause (_ result %nil) result)
+    (%clause (step result (%cons x rest)) (fold step (step x result) rest))))
+
+(%define depth
+  (%lambda
+    (%clause ((Some (Some _))) 2)
+    (%clause ((%or (Some None) None)) 1)))
+
+(%define main
+  (%list
+    (toList (fold insert Leaf (%list 5 2 8 1 5 9)) %nil)
+    (%list (depth (Some (Some 3))) (depth (Some None)) (depth None))
+    (%list (%equal (Some 1) (Some 1)) (%equal (Some 1) None) (%compare None (Some 0)))))

@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/standard/precedence.mlisp
+---
+status: Some(0)
+stdout:
+(True, (1, (5, (12, ([1, 2, 3], "abc")))))

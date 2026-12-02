@@ -32,8 +32,11 @@ target, and the entries below say what the code does today.
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
 
-The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface.
-`nix flake check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
+The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface. The
+programs from the milestones are files under `tests/kernel/`, `tests/standard/` and
+`tests/types/`, which `crates/command-line/tests/corpus.rs` runs against golden output and, on
+Unix, builds natively and compares with the interpreter. `nix flake check` builds the tool, runs
+the tests, and checks clippy, REUSE and formatting.
 
 ## Departures from the design
 
@@ -210,11 +213,14 @@ local open, `Cons`, and a variadic `->`.
 `crates/lowering` turns resolved modules into first-order functions with flat closures,
 `crates/code-generation` prints them as one LLVM IR module, and `crates/runtime` is the static
 library they link against, the one crate that uses `unsafe`. Every function uses the calling
-convention `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`, and every call goes through generated
-`ml_apply.N` functions that tail call the callee, so tail calls take no stack whether the callee
-is known or not. The tests in `crates/command-line/tests/native.rs` build programs and compare
-them with the interpreter, check that no object is alive at exit, and run ten million mutually
-recursive tail calls in constant memory and a million-element list natively.
+convention `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`. A call of a known function calls it
+directly, and any other call goes through a generated `ml_apply.N` function that tail calls
+the callee, so tail calls take no stack whether the callee is known or not. The tests in
+`crates/command-line/tests/native.rs` build programs and compare them with the interpreter,
+check that no object is alive at exit, and run ten million mutually recursive tail calls in
+constant memory and a million-element list natively. `tests/kernel/even-odd.mlisp` makes a
+million calls rather than the ten million of the milestone, since the interpreter's debug build
+would take minutes over ten million.
 
 - **Reference counting, not Perceus.** Objects count their references and are freed through a
   work list, so a long list frees without recursion. The counts are not the precise ones of

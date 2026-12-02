@@ -1,0 +1,15 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- `if` is a prelude function with lazy branches, so `else if` chains read as nested calls and
+-- an `abort` in a branch that is not taken never runs.
+grade score =
+  if score >= 90 then "A"
+  else if score >= 80 then "B"
+  else if score >= 70 then "C"
+  else "F"
+
+safe = if 1 < 2 then "taken" else abort "never runs"
+
+main = (map grade [95, 85, 75, 10], safe, False && abort "never runs", True || abort "nor this")

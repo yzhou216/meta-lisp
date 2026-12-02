@@ -1,0 +1,18 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; A million-element list, built by a tail-recursive function and counted by one that is not.
+; Dropping the list frees it without recursion.
+(%define build
+  (%lambda
+    (%clause (0 list) list)
+    (%clause (n list) (build (%integer.subtract n 1) (%cons n list)))))
+
+(%define length
+  (%lambda
+    (%clause (%nil) 0)
+    (%clause ((%cons _ rest)) (%integer.add 1 (length rest)))))
+
+(%define main (length (build 1000000 %nil)))

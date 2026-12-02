@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/kernel/comment-change.mlisp
+---
+status: Some(0)
+stdout:
+[1, 2]

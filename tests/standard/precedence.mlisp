@@ -1,0 +1,11 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Operators follow the prelude's fixity table: `*` binds tighter than `+`, which binds
+-- tighter than `==`; prefix `-` applies to the atom after it; `|>` passes a value to a
+-- function; `::` and `++` associate to the right.
+double x = x * 2
+
+main =
+  (1 + 2 * 3 == 7, - 1 + 2, 10 - 3 - 2, 3 |> double |> double, 1 :: 2 :: [3], "a" ++ "b" ++ "c")

@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/standard/contextual-literals.mlisp
+---
+status: Some(0)
+stdout:
+(3, 7)

@@ -11,14 +11,14 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::{
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
 };
 
-fn mlisp() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_mlisp"))
-}
+use common::{built, mlisp, observed, shown};
 
 /// A directory of its own for one test.
 fn directory(name: &str) -> PathBuf {
@@ -28,59 +28,11 @@ fn directory(name: &str) -> PathBuf {
     directory
 }
 
-fn runtime_is_built() {
-    let runtime = Path::new(env!("CARGO_BIN_EXE_mlisp")).with_file_name("libmeta_lisp_runtime.a");
-    assert!(
-        std::env::var_os("MLISP_RUNTIME").is_some() || runtime.is_file(),
-        "{} is missing; build the whole workspace with `cargo build` before these tests",
-        runtime.display()
-    );
-}
-
-fn shown(output: &Output) -> String {
-    format!(
-        "status {:?}\nstdout {}\nstderr {}",
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
-/// Asserts that a program that finished left no object alive, as its leak check reports.
-fn freed_everything(name: &str, output: &Output) {
-    if output.status.success() {
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains("mlisp: 0 objects are alive at exit"),
-            "{name} leaked:\n{}",
-            shown(output)
-        );
-    }
-}
-
 /// Builds a program and runs it with the leak check, returning its output.
 fn native(directory: &Path, name: &str, program: &str) -> Output {
-    runtime_is_built();
     let source = directory.join(format!("{name}.mlisp"));
-    let executable = directory.join(name);
     std::fs::write(&source, program).expect("the program can be written");
-    let build = mlisp()
-        .arg("build")
-        .arg(&source)
-        .arg("--output")
-        .arg(&executable)
-        .output()
-        .expect("mlisp runs");
-    assert!(
-        build.status.success(),
-        "building {name} failed:\n{}",
-        shown(&build)
-    );
-    let output = Command::new(&executable)
-        .env("MLISP_LEAK_CHECK", "1")
-        .output()
-        .expect("the program runs");
-    freed_everything(name, &output);
-    output
+    built(&source, &directory.join(name))
 }
 
 /// Runs a program in the interpreter and natively, and compares what they print and how they
@@ -102,14 +54,8 @@ fn agrees_in(directory: &Path, name: &str, program: &str) {
         .expect("mlisp runs");
     let compiled = native(directory, name, program);
     assert_eq!(
-        (
-            interpreted.status.code(),
-            String::from_utf8_lossy(&interpreted.stdout)
-        ),
-        (
-            compiled.status.code(),
-            String::from_utf8_lossy(&compiled.stdout)
-        ),
+        observed(&interpreted),
+        observed(&compiled),
         "{name}:\ninterpreted: {}\nnative: {}",
         shown(&interpreted),
         shown(&compiled)

@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/types/signatures.mlisp
+---
+status: Some(0)
+stdout:
+(("one", 1), 2)

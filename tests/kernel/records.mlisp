@@ -1,0 +1,16 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Records are built, projected and updated; an update leaves the original as it was.
+(%define person (%record (name "Ada") (age 36)))
+(%define older (%update person (age 37)))
+(%define birthday (%lambda (%clause (someone) (%update someone (age (%integer.add (%field someone age) 1))))))
+
+(%define main
+  (%record
+    (older older)
+    (was (%field person age))
+    (twice (%field (birthday (birthday person)) age))
+    (empty (%record))))

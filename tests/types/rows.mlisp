@@ -1,0 +1,12 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- `greet` is inferred as `{ formal : Boolean, name : String | rest } -> String`, so it takes
+-- any record with those two fields.
+greet person =
+  title = if person.formal then "Dr. " else ""
+  "Hello, " ++ title ++ person.name ++ "!"
+
+main =
+  (greet { formal = True, name = "Hopper" }, greet { formal = False, name = "Ada", born = 1815 })

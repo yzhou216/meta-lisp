@@ -1,0 +1,9 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Division by zero aborts the program with exit status 2.
+(%define ratio (%lambda (%clause (a b) (%integer.divide a b))))
+
+(%define main (%integer.add 1 (ratio 10 0)))

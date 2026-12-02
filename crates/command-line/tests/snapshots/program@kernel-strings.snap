@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/kernel/strings.mlisp
+---
+status: Some(0)
+stdout:
+["Hello, world", "12", "world", "ï", "[1, 2, 3]", "\"quoted \\\"text\\\"\""]

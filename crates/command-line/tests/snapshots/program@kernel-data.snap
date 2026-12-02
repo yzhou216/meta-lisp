@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: golden(interpreted)
+input_file: tests/kernel/data.mlisp
+---
+status: Some(0)
+stdout:
+[[1, 2, 5, 8, 9], [2, 1, 1], [1, 0, -1]]
