@@ -227,9 +227,15 @@ recursive tail calls in constant memory and a million-element list natively.
 - **Unshared lazy values in tail position.** Forcing a pending thunk that nothing else refers
   to, in tail position, tail calls its closure instead of recording the value, which nobody
   could see. This is what keeps a chain of the prelude's lazy `if` in constant stack.
-- **Everything goes through the runtime.** Arithmetic, field access, matching and application
-  are calls into the runtime library, with no inline fast paths and no direct calls of known
-  functions. Small integers are tagged words, as designed, and big ones use `num-bigint`.
+- **Most work goes through the runtime.** Arithmetic, field access and the tests of matching
+  are calls into the runtime library, with no inline fast paths. Small integers are tagged
+  words, as designed, and big ones use `num-bigint`.
+- **Direct calls of known functions.** A call of a function that a recursive group defines,
+  with as many arguments as the function takes, calls the function's code directly. A member
+  of a group calls the group's other members with its own closure, since they share one
+  environment, so such a call allocates nothing. Any other call goes through a generated
+  `ml_apply` function, which checks what it was given and handles partial and excess
+  application.
 - **Decision trees.** A match compiles to a decision tree in the manner of Maranget, so each
   constructor and literal is tested once. A constructor test is one `switch` on the descriptor,
   a test of small integers is one `switch` on the word, and other literals are compared one
@@ -254,5 +260,5 @@ recursive tail calls in constant memory and a million-element list natively.
 
 ## Not started
 
-Inline fast paths, direct calls of known functions and separate compilation for native code
-(the rest of M6), the Lean kernel model, the language server, and effects.
+Inline fast paths and separate compilation for native code (the rest of M6), the Lean kernel
+model, the language server, and effects.

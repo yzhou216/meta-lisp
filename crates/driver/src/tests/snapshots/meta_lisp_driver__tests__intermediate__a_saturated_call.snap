@@ -65,7 +65,7 @@ entry:
   store i64 %duplicate.3, ptr @global.0
   %local.4 = load i64, ptr %slot.1
   %duplicate.5 = call i64 @ml_dup(i64 %local.4)
-  %result.6 = call tailcc i64 @ml_apply.3(i64 %duplicate.5, i64 3, i64 5, i64 7)
+  %result.6 = call tailcc i64 @function.0(i64 %duplicate.5, i64 3, i64 5, i64 7, i64 0, i64 0, i64 0)
   store i64 %result.6, ptr %slot.2
   %value.7 = load i64, ptr %slot.2
   %duplicate.8 = call i64 @ml_dup(i64 %value.7)

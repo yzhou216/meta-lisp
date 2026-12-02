@@ -83,3 +83,12 @@ fn a_thunk_and_its_force() {
 (%define main (pick No (%integer.divide 1 0) 2))"
     ));
 }
+
+#[test]
+fn a_call_within_a_recursive_group() {
+    insta::assert_snapshot!(intermediate(
+        "(%define isEven (%lambda (%clause (0) 1) (%clause (n) (isOdd (%integer.subtract n 1)))))
+(%define isOdd (%lambda (%clause (0) 0) (%clause (n) (isEven (%integer.subtract n 1)))))
+(%define main (isEven 10))"
+    ));
+}

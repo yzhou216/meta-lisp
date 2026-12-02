@@ -64,6 +64,9 @@ pub enum Code {
     Captured(usize),
     /// Another function of the running closure's recursive group, sharing its environment
     Member(FunctionId),
+    /// The closure the running function was called with.  The functions of a recursive group
+    /// share one environment, so a member calls the others with its own closure.
+    OwnClosure,
     /// The record of a module, which its initializer has computed
     ModuleValue(usize),
     /// A top-level definition of a module that an earlier initializer computed
@@ -114,6 +117,14 @@ pub enum Code {
     },
     Apply {
         function: Box<Code>,
+        arguments: Vec<Code>,
+        tail: bool,
+    },
+    /// A call of a known function with as many arguments as it takes, which needs none of the
+    /// checks that `Apply` makes.  The function reads its captured values through `closure`.
+    Call {
+        function: FunctionId,
+        closure: Box<Code>,
         arguments: Vec<Code>,
         tail: bool,
     },

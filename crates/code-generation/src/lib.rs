@@ -842,6 +842,23 @@ impl Generator<'_> {
                 );
                 Ok(body.line(format!("ret i64 {result}")))
             }
+            Code::Call {
+                function,
+                closure,
+                arguments,
+                tail: true,
+            } => {
+                let (closure, body) = self.value(closure, body)?;
+                let (arguments, body) = self.values(arguments, body)?;
+                let (result, body) = body.release().instruction(
+                    "result",
+                    format!(
+                        "tail call tailcc i64 @function.{function}({})",
+                        uniform_arguments(&closure, &arguments)
+                    ),
+                );
+                Ok(body.line(format!("ret i64 {result}")))
+            }
             Code::Match {
                 scrutinees,
                 clauses,
@@ -1005,6 +1022,7 @@ impl Generator<'_> {
                     ),
                 ))
             }
+            Code::OwnClosure => Ok(body.duplicate("%self")),
             Code::ModuleValue(index) => {
                 let (word, body) =
                     body.instruction("module", format!("load i64, ptr @module.{index}.value"));
@@ -1143,6 +1161,22 @@ impl Generator<'_> {
                         "call tailcc i64 @ml_apply.{}(i64 {function}, {})",
                         arguments.len(),
                         typed(&arguments)
+                    ),
+                ))
+            }
+            Code::Call {
+                function,
+                closure,
+                arguments,
+                ..
+            } => {
+                let (closure, body) = self.value(closure, body)?;
+                let (arguments, body) = self.values(arguments, body)?;
+                Ok(body.instruction(
+                    "result",
+                    format!(
+                        "call tailcc i64 @function.{function}({})",
+                        uniform_arguments(&closure, &arguments)
                     ),
                 ))
             }
@@ -1575,6 +1609,11 @@ fn borrowed_slots(code: &Code) -> std::collections::BTreeSet<usize> {
         } => nested(std::iter::once(&**function).chain(arguments).collect())
             .into_iter()
             .collect(),
+        Code::Call {
+            closure, arguments, ..
+        } => nested(std::iter::once(&**closure).chain(arguments).collect())
+            .into_iter()
+            .collect(),
         Code::Record { values, .. } => nested(values.iter().collect()).into_iter().collect(),
         Code::Field { record, .. } | Code::Force(record) => borrowed_slots(record),
         Code::Update { record, fields } => nested(
@@ -1587,6 +1626,7 @@ fn borrowed_slots(code: &Code) -> std::collections::BTreeSet<usize> {
         Code::Local(_)
         | Code::Captured(_)
         | Code::Member(_)
+        | Code::OwnClosure
         | Code::ModuleValue(_)
         | Code::Global(_)
         | Code::Integer(_)

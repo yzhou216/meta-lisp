@@ -9,7 +9,8 @@
 //! captured value or another member of the running function's recursive group.  The members
 //! of a recursive group share one environment of the values they capture from outside, so the
 //! environment never points to the group's own functions.  Calls in tail position are marked,
-//! and `decision` gives the decision tree of a match, which code generation follows.
+//! a call of a group's function with as many arguments as it takes is direct, and `decision`
+//! gives the decision tree of a match, which code generation follows.
 
 mod code;
 mod decision;
@@ -130,6 +131,9 @@ struct Output {
     /// The global of every top-level definition lowered so far, which later modules use the
     /// way the interpreter's table of globals lets them
     globals: OrdMap<VariableId, usize>,
+    /// The function and arity of every variable bound to a function of a recursive group,
+    /// which a call with as many arguments calls directly
+    known: OrdMap<VariableId, (FunctionId, usize)>,
 }
 
 impl Output {
@@ -158,6 +162,7 @@ impl Output {
             .collect(),
             shapes: Vector::new(),
             globals: OrdMap::new(),
+            known: OrdMap::new(),
         }
     }
 
@@ -183,6 +188,14 @@ impl Output {
         match (scope.places.contains_key(&id), self.globals.get(&id)) {
             (false, Some(global)) => Ok(Code::Global(*global)),
             _ => scope.code(id, name, span),
+        }
+    }
+
+    /// Records that a variable is bound to a function of `arity` parameters.
+    fn know(self, id: VariableId, function: FunctionId, arity: usize) -> Output {
+        Output {
+            known: self.known.update(id, (function, arity)),
+            ..self
         }
     }
 
@@ -736,6 +749,29 @@ impl Lowering<'_> {
             let (arguments, scope, output) = self.terms(arguments, scope, output)?;
             return Ok((Code::Primitive(primitive, arguments), scope, output));
         }
+        // A function of a recursive group is called directly, and a member of the running
+        // function's own group with the running function's closure, which shares its
+        // environment
+        if let Term::Variable { id, name, span } = function
+            && let Some(&(known, arity)) = output.known.get(id)
+            && arity == arguments.len()
+        {
+            let closure = match scope.places.get(id) {
+                Some(Place::Member(_)) => Code::OwnClosure,
+                _ => output.variable(&scope, *id, name, span.as_ref())?,
+            };
+            let (arguments, scope, output) = self.terms(arguments, scope, output)?;
+            return Ok((
+                Code::Call {
+                    function: known,
+                    closure: Box::new(closure),
+                    arguments,
+                    tail,
+                },
+                scope,
+                output,
+            ));
+        }
         if let Term::Constructor(info, span) = function
             && info.arity == arguments.len()
             && info.arity > 0
@@ -1100,6 +1136,16 @@ impl Lowering<'_> {
                 })
             })
             .collect::<Outcome<Vec<_>>>()?;
+        let output = functions.iter().zip(&lambdas).fold(
+            output,
+            |output, ((definition, function), lambda)| {
+                if (1..=MOST_PARAMETERS).contains(&lambda.arity) {
+                    output.know(definition.id, *function, lambda.arity)
+                } else {
+                    output
+                }
+            },
+        );
         let free = lambdas
             .iter()
             .flat_map(|lambda| lambda_free_variables(lambda))
