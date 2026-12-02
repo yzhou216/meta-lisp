@@ -171,9 +171,20 @@ pub(crate) fn written_as_value(
     }
 }
 
+/// The module of a local open, `M.(body)`: a block whose only line opens `M`.
+pub(crate) fn local_open(fragments: &[Fragment]) -> Option<&Syntax> {
+    match fragments {
+        [Fragment::Step { form, syntax, .. }] if &**form == "%open" => match syntax.as_group() {
+            Some([_, module]) if !opens_lisp_notation(module) => Some(module),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether a type is the function type `a -> b`, however the surface spelled the arrow.
 pub(crate) fn is_arrow(head: &TypeSyntax) -> bool {
-    matches!(head, TypeSyntax::Name(name) if matches!(&*name.name, "_->_" | "->"))
+    matches!(head, TypeSyntax::Name(name) if matches!(&*name.name, "_->_" | "->" | "%arrow"))
 }
 
 /// What a name refers to, through the first-part rule when it is not bound itself.

@@ -1635,11 +1635,15 @@ impl Module<'_> {
                 ))
             }
             (KernelForm::Let, [_, fragments, body]) => {
+                // A list of fragments holds forms, so a group led by a name is one fragment,
+                // as in `(%let (%open Float) body)`, which a template cannot write with two
+                // pairs of parentheses where parentheses only group
+                let fragments = match fragments.as_group() {
+                    Some([head, ..]) if head.as_name().is_some() => vec![fragments.clone()],
+                    _ => group_items(fragments),
+                };
                 let sources = vec![Source::Syntax {
-                    items: group_items(fragments)
-                        .into_iter()
-                        .chain([body.clone()])
-                        .collect(),
+                    items: fragments.into_iter().chain([body.clone()]).collect(),
                     index: 0,
                 }];
                 let (steps, after) =
@@ -2057,6 +2061,19 @@ impl Module<'_> {
                         rest,
                         span,
                     })
+                }
+                // `%arrow` takes any number of types and nests to the right, so
+                // `(%arrow a b c)` is `(%arrow a (%arrow b c))`
+                [head, first, rest @ ..] if head.is_name("%arrow") && rest.len() > 1 => {
+                    let nested = Syntax::group(
+                        std::iter::once(head.clone()).chain(rest.iter().cloned()),
+                        span.clone(),
+                    );
+                    Ok(TypeSyntax::Apply(
+                        Arc::new(self.type_syntax(head)?),
+                        Arc::from([self.type_syntax(first)?, self.type_syntax(&nested)?]),
+                        span,
+                    ))
                 }
                 [head, arguments @ ..] => Ok(TypeSyntax::Apply(
                     Arc::new(self.type_syntax(head)?),

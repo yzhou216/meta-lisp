@@ -58,6 +58,11 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
   fixities and comment markers at every point.
 - **A block that binds nothing is its expression.** A right side on lines of its own expands
   to the expression, not to a `%let` with no bindings.
+- **`%let` takes one fragment directly.** `(%let (%open Float) body)` is a let of one
+  fragment, since a template in the standard surface cannot write the two pairs of parentheses
+  around it; parentheses there only group.
+- **`%arrow` takes any number of types.** `(%arrow a b c)` nests to the right, which the Lisp
+  surface's `(-> a b c)` uses.
 
 ### Notation
 
@@ -73,9 +78,13 @@ The test suite in `crates/driver/src/tests.rs` runs whole programs in every surf
   `(- a b)` and `a - b` therefore differ until resolution.
 - **Literal-led rules cannot be shadowed by values.** A value named `if` does not hide the
   `if_then_else_` operator.
-- **Missing forms.** Local open, `Module.( ... )`, and destructuring bindings such as
-  `(low, high) = bounds` are not implemented. There are no record patterns, which matches the
-  kernel.
+- **A local open brings in names, not notation.** `Float.(pi * r * r)` and the Lisp
+  `Float.(* pi r r)` expand to `%let (%open Float) body`, so the module's names are in scope
+  inside the parentheses. The parentheses are read before the open, in the notation around
+  them, so a local open of another surface's notation, as in `Standard.Notation.( ... )`, does
+  not switch surfaces.
+- **Missing forms.** Destructuring bindings such as `(low, high) = bounds` are not implemented.
+  There are no record patterns, which matches the kernel.
 
 ### Types and evaluation
 
@@ -167,6 +176,13 @@ standard form needs the printer's parentheses; `PROPTEST_CASES` sets how many.
   it, and they convert a program with a type error as it is.
 
 ### Lisp surface
+
+The layer has every form of [surfaces](surfaces.md#the-lisp-surface) except token aliases,
+which it settles with ordinary aliases (below): `define`, `signature`, `lambda`, `match`,
+`match-lambda`, `cond`, `let`, `list`, `record`, `update`, `annotate`, `as` and `or` patterns,
+`type`, `type-alias`, `open`, `hide`, `alias`, `fixity`, `syntax`, `quote`, `unquote`,
+`macro` with `(context name)` and `(rest name)` parameters, `infix`, `prefix` and `postfix`,
+local open, `Cons`, and a variadic `->`.
 
 - **`cond` aborts when no clause applies.** `otherwise` is another name for `True`, and a
   `cond` without it aborts if every condition is false.

@@ -28,8 +28,8 @@ use crate::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
-    grouped, hole_count, is_arrow, opens_lisp_notation, operator, print_module, unconvertible,
-    without_empty_blocks, written_as_value,
+    grouped, hole_count, is_arrow, local_open, opens_lisp_notation, operator, print_module,
+    unconvertible, without_empty_blocks, written_as_value,
 };
 
 /// Marker of the standard surface's line comments
@@ -965,6 +965,15 @@ impl Printer<'_> {
                 // leaves it bare
                 Ok(wrapped(text, position != Position::Line))
             }
+            Expression::Let {
+                fragments, body, ..
+            } if local_open(fragments).is_some() => Ok(format!(
+                "{}.({})",
+                local_open(fragments)
+                    .map(module_expression)
+                    .unwrap_or_default(),
+                self.expression(body, Position::Delimited, indent)?
+            )),
             Expression::Let {
                 fragments,
                 body,

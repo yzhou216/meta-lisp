@@ -896,7 +896,7 @@ fn constructs_without_a_spelling_are_reported() {
     assert_eq!(
         unconvertible(
             Surface::Lisp,
-            "circleArea radius =\n  open Float\n  pi * radius * radius\nmain = circleArea 2.0"
+            "leftToRight a b c =\n  infix left 7 _+_\n  a + b * c\nmain = leftToRight 1 2 3"
         ),
         "unconvertible"
     );
@@ -1170,4 +1170,82 @@ fn macro_parameters_follow_their_annotations() {
     );
     let error = with_macros("open (import \"./macros\")\nmain = twice 1 2").unwrap_err();
     assert!(error.starts_with("macro-arity"), "{error}");
+}
+
+#[test]
+fn local_open_brings_a_module_into_one_expression() {
+    assert_eq!(
+        standard("area r = Float.(pi * r * r)\nmain = (area 2.0, 1 + 2)"),
+        "(12.566370614359172, 3)"
+    );
+    assert_eq!(
+        lisp("(define (area r) Float.(* pi r r))\n(define main (pair (area 2.0) (+ 1 2)))"),
+        "(12.566370614359172, 3)"
+    );
+    // Outside the parentheses the integer operators are back
+    assert_eq!(standard_error("main = Float.(pi) + 1"), "type-mismatch");
+    let lisp_text = converted(
+        &compiled_in(
+            Surface::Standard,
+            "area r = Float.(2.0 * pi * r)\nmain = area 1.0\n",
+        ),
+        Surface::Lisp,
+    );
+    assert_eq!(
+        lisp_text,
+        "(define (area r) Float.(* 2.0 pi r))\n(define main (area 1.0))\n"
+    );
+    assert_round_trip(
+        Surface::Standard,
+        "area r = Float.(pi * r * r)\nmain = area 2.0",
+    );
+}
+
+#[test]
+fn the_lisp_layer_has_every_form_of_the_design() {
+    // A classifier from the surfaces document, with a variadic function type
+    let classify = "; Classify a reading.  Readings above the limit are reported.
+(signature classify (-> Integer Integer (Option String) (Option String)))
+(define (classify reading limit then)
+  (cond
+    ((> reading limit) (Some (++ \"high: \" (show reading))))
+    ((< reading 0) (Some \"negative\"))
+    (otherwise then)))
+(define main (map (lambda (reading) (classify reading 100 None)) (list 150 (negate 1) 5)))";
+    assert_eq!(
+        lisp(classify),
+        "[Some \"high: 150\", Some \"negative\", None]"
+    );
+    assert_eq!(lisp("(define main (Cons 1 (Cons 2 Nil)))"), "[1, 2]");
+    assert_eq!(
+        lisp(
+            "(syntax expression (\"unless\" condition:expression otherwise:expression then:expression) (if condition then otherwise))\n(define main (unless False 1 2))"
+        ),
+        "1"
+    );
+    assert_eq!(
+        lisp("(hide _>>_)\n(define main (show (quote (f x))))"),
+        "\"(f x)\""
+    );
+    let macros = "(macro (twice expression) (quote (pair (unquote expression) (unquote expression))))
+(macro (count (rest items)) (IntegerLiteral (length items)))
+(macro (plusIt (context site) value) (Group (list (Name \"_+_\") value (Syntax.introduceAtUseSite site (Name \"it\")))))
+";
+    let memory = Memory(HashMap::from([
+        (PathBuf::from("/project/macros.mlisp"), macros.to_owned()),
+        (
+            PathBuf::from("/project/main.mlisp"),
+            "(open (import \"./macros\"))\n(define it 41)\n(define main (pair (twice 1) (pair (count a b c) (plusIt 1))))\n".to_owned(),
+        ),
+    ]));
+    let manifest = Manifest {
+        prelude: PreludeChoice::Lisp,
+        ..Manifest::default()
+    };
+    let session = Session::new("/project", manifest, &memory);
+    let value = session
+        .compile_file(Path::new("main.mlisp"))
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    assert_eq!(value, "((1, 1), (3, 42))");
 }

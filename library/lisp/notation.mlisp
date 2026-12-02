@@ -17,6 +17,11 @@
 ; Projection and qualified names, as in Stack.push
 (%syntax expression application (record:expression "." field:name) (%field record field))
 
+; A local open: the module's names are in scope inside the group, as in Float.(* pi r r)
+(%syntax expression application
+  (module:expression "." "(" body:expression* ")")
+  (%let ((%open module)) (body)))
+
 ; Definitions: a value, a function with a parameter list, or a function by clauses with one
 ; bracketed pattern list per clause
 (%syntax binding ("(" "define" name:name value:expression ")") (%define name value))
@@ -73,14 +78,40 @@
   (%data name (parameters) constructors))
 (%syntax binding ("(" "type-alias" header:group aliased:type ")") (%alias header aliased))
 
-; Fixity of mixfix names, which other modules that read them with mixfix on use
+; A function type takes any number of types and nests to the right: (-> a b c) is a -> b -> c
+(%syntax type ("(" "->" types:type+ ")") (%arrow types))
+
+; Fixity of mixfix names, in the words of the standard surface, which other modules that read
+; the names with mixfix on use
 (%syntax binding
-  ("(" "fixity" associativity:name level:integer operators:name+ ")")
-  (%fixity associativity level operators))
+  ("(" "infix" "left" level:integer operators:name+ ")")
+  (%fixity left level operators))
+(%syntax binding
+  ("(" "infix" "right" level:integer operators:name+ ")")
+  (%fixity right level operators))
+(%syntax binding ("(" "infix" level:integer operators:name+ ")") (%fixity none level operators))
+(%syntax binding ("(" "prefix" level:integer operators:name+ ")") (%fixity prefix level operators))
+(%syntax binding ("(" "postfix" level:integer operators:name+ ")") (%fixity postfix level operators))
 
 ; Modules and bindings
 (%syntax binding ("(" "open" module:expression ")") (%open module))
+(%syntax binding ("(" "hide" targets:name+ ")") (%hide targets))
 (%syntax binding ("(" "alias" new:name existing:name ")") (%alias new existing))
+
+; Syntax rules, with the pieces as one group and the template after them
+(%syntax binding
+  ("(" "syntax" category:name pieces:group template:expression ")")
+  (%syntax category pieces template))
+
+; Quotation and procedural macros.  A macro's parameters are trees, except that
+; (context name) receives the call site and (rest name) the remaining arguments.
+(%syntax expression ("(" "quote" body:expression ")") (%quote body))
+(%syntax expression ("(" "unquote" body:expression ")") (%unquote body))
+(%syntax pattern ("(" "context" name:name ")") (%annotate name Context))
+(%syntax pattern ("(" "rest" name:name ")") (%annotate name (List Syntax)))
+(%syntax binding
+  ("(" "macro" "(" name:name parameters:pattern* ")" body:expression ")")
+  (%macro name (%lambda (%clause (parameters) body))))
 
 ; The variadic operators, passed on to the modules that open this layer
 (%open (import "lisp/variadic"))
@@ -94,3 +125,4 @@
 (%alias - _-_)
 (%alias negate -_)
 (%alias pair _,_)
+(%alias Cons _::_)
