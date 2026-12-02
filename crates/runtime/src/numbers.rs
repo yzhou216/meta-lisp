@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Integers of any size and floats.  An integer that fits in 63 bits is a small integer word,
 //! and any other is a big integer object, so every integer has one representation.  The

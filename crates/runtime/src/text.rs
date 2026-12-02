@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Strings, which are UTF-8 and counted in Unicode scalar values, as in the interpreter.  The
 //! operations consume their arguments, and the equality test that patterns use borrows them.

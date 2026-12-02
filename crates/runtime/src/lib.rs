@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! The runtime library of native Meta Lisp programs.  Generated code calls these C functions to
 //! build values and take them apart, and the runtime runs the program and prints its `main`.

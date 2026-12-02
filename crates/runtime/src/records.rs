@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Records.  A record points to its shape, the sorted list of its labels, which generated code
 //! emits as constant data, and holds one value for each label in that order.  The operations

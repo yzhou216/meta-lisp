@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Values in the standard surface's literal notation, exactly as the interpreter's `%show` and
 //! `mlisp run` print them.

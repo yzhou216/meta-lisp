@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Reference counting.  Every object counts the references to it, and is freed when the last
 //! one is dropped.  The heap has no cycles except through a recursive group's environment when

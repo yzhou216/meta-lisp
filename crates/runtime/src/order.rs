@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 //
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: LGPL-3.0-or-later
 
 //! Structural equality and ordering, as the interpreter's `%equal` and `%compare` have them.
 //! Constructors order by their position in their type, then by their fields; records by their
