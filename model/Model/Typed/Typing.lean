@@ -1,0 +1,274 @@
+/-
+SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+
+SPDX-License-Identifier: GPL-3.0-or-later
+-/
+
+import Model.Typed.Check
+
+/-!
+# The typing relation
+
+`HasType context term type` says that `term` has `type` in `context`.  The relation is syntax
+directed, as the typed kernel's annotations allow: each form of term has one rule.  A pattern's
+bindings are those that `patternBindings` gives, which follow the type of the value matched.
+
+The theorem `infer_sound` says that the checker is sound: a type it gives is one the relation
+gives too, so a term that the checker accepts is well typed.
+-/
+
+namespace Model.Typed
+
+mutual
+  inductive HasType : Context → Term → Ty → Prop
+    | variable {context name instantiation scheme type} :
+        context.lookup name = some scheme → scheme.instantiate instantiation = some type →
+        HasType context (.variable name instantiation) type
+    | integer {context value} : HasType context (.integer value) .integer
+    | text {context value} : HasType context (.text value) .string
+    | constructor {context name instantiation fields value} :
+        context.constructorFields name instantiation = some (fields, value) →
+        HasType context (.constructor name instantiation) (arrows fields value)
+    | primitive {context name instantiation scheme type} :
+        primitiveScheme name = some scheme → scheme.instantiate instantiation = some type →
+        HasType context (.primitive name instantiation) type
+    | lambda {context parameters result clauses} :
+        parameters ≠ [] → clauses ≠ [] → ClausesHaveType context parameters result clauses →
+        HasType context (.lambda parameters result clauses) (arrows parameters result)
+    | apply {context function arguments type types result} :
+        HasType context function type → AllHaveTypes context arguments types →
+        applied type types = some result → HasType context (.apply function arguments) result
+    | block {context definitions body type} :
+        DefinitionsHaveTypes
+          (context.extend (definitions.map fun definition => (definition.name, definition.scheme)))
+          definitions →
+        HasType
+          (context.extend (definitions.map fun definition => (definition.name, definition.scheme)))
+          body type →
+        HasType context (.block definitions body) type
+    | record {context fields types} :
+        FieldsHaveTypes context fields types → distinctLabels types = true →
+        HasType context (.record fields) (.record (.ofList (sortFields types)))
+    | field {context record fields label type} :
+        HasType context record (.record fields) → fieldType fields.toList label = some type →
+        HasType context (.field record label) type
+    | update {context record fields updates types} :
+        HasType context record (.record fields) → FieldsHaveTypes context updates types →
+        (types.all fun (label, type) => fieldType fields.toList label = some type) = true →
+        HasType context (.update record updates) (.record fields)
+    | delay {context inner type} :
+        HasType context inner type → HasType context (.delay inner) (.lazy type)
+    | force {context inner type} :
+        HasType context inner (.lazy type) → HasType context (.force inner) type
+
+  inductive AllHaveTypes : Context → List Term → List Ty → Prop
+    | nil {context} : AllHaveTypes context [] []
+    | cons {context term terms type types} :
+        HasType context term type → AllHaveTypes context terms types →
+        AllHaveTypes context (term :: terms) (type :: types)
+
+  inductive FieldsHaveTypes : Context → List Field → List (String × Ty) → Prop
+    | nil {context} : FieldsHaveTypes context [] []
+    | cons {context label value fields type types} :
+        HasType context value type → FieldsHaveTypes context fields types →
+        FieldsHaveTypes context (.mk label value :: fields) ((label, type) :: types)
+
+  inductive ClausesHaveType : Context → List Ty → Ty → List Clause → Prop
+    | nil {context parameters result} : ClausesHaveType context parameters result []
+    | plain {context parameters result patterns body clauses bindings} :
+        patternsBindings context patterns parameters = some bindings →
+        HasType (context.extend bindings) body result →
+        ClausesHaveType context parameters result clauses →
+        ClausesHaveType context parameters result (.plain patterns body :: clauses)
+    | guarded {context parameters result patterns condition pattern body clauses bindings type
+        more} :
+        patternsBindings context patterns parameters = some bindings →
+        HasType (context.extend bindings) condition type →
+        patternBindings context pattern type = some more →
+        HasType ((context.extend bindings).extend more) body result →
+        ClausesHaveType context parameters result clauses →
+        ClausesHaveType context parameters result (.guarded patterns condition pattern body :: clauses)
+
+  inductive DefinitionsHaveTypes : Context → List Definition → Prop
+    | nil {context} : DefinitionsHaveTypes context []
+    | cons {context name scheme value definitions} :
+        HasType context value scheme.body → DefinitionsHaveTypes context definitions →
+        DefinitionsHaveTypes context (.mk name scheme value :: definitions)
+end
+
+mutual
+  theorem infer_sound : (context : Context) → (term : Term) → (type : Ty) →
+      infer context term = some type → HasType context term type
+    | context, .variable name instantiation, type, found => by
+      simp only [infer] at found
+      cases scheme : context.lookup name with
+      | none => simp [scheme] at found
+      | some scheme' =>
+        simp only [scheme, Option.bind_some] at found
+        exact .variable scheme found
+    | _, .integer _, type, found => by
+      simp only [infer, Option.some.injEq] at found
+      subst found
+      exact .integer
+    | _, .text _, type, found => by
+      simp only [infer, Option.some.injEq] at found
+      subst found
+      exact .text
+    | context, .constructor name instantiation, type, found => by
+      simp only [infer] at found
+      cases fields : context.constructorFields name instantiation with
+      | none => simp [fields] at found
+      | some pair =>
+        simp only [fields, Option.map_some, Option.some.injEq] at found
+        subst found
+        exact .constructor fields
+    | context, .primitive name instantiation, type, found => by
+      simp only [infer] at found
+      cases scheme : primitiveScheme name with
+      | none => simp [scheme] at found
+      | some scheme' =>
+        simp only [scheme, Option.bind_some] at found
+        exact .primitive scheme found
+    | context, .lambda parameters result clauses, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i accepted
+        simp only [Option.some.injEq] at found
+        subst found
+        simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff] at accepted
+        obtain ⟨⟨nonempty, clausesNonempty⟩, checked⟩ := accepted
+        exact .lambda nonempty clausesNonempty
+          (checkClauses_sound context parameters result clauses checked)
+      · contradiction
+    | context, .apply function arguments, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i functionType argumentTypes inferred inferredAll
+        exact .apply (infer_sound context function functionType inferred)
+          (inferAll_sound context arguments argumentTypes inferredAll) found
+      · contradiction
+    | context, .block definitions body, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i checked
+        exact .block (checkDefinitions_sound _ definitions checked) (infer_sound _ body type found)
+      · contradiction
+    | context, .record fields, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i types inferred
+        split at found
+        · rename_i distinct
+          simp only [Option.some.injEq] at found
+          subst found
+          exact .record (inferFields_sound context fields types inferred) distinct
+        · contradiction
+      · contradiction
+    | context, .field record label, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i fields inferred
+        exact .field (infer_sound context record _ inferred) found
+      · contradiction
+    | context, .update record updates, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i fields types inferred inferredFields
+        split at found
+        · rename_i agreeing
+          simp only [Option.some.injEq] at found
+          subst found
+          exact .update (infer_sound context record _ inferred)
+            (inferFields_sound context updates types inferredFields) agreeing
+        · contradiction
+      · contradiction
+    | context, .delay inner, type, found => by
+      simp only [infer] at found
+      cases inferred : infer context inner with
+      | none => simp [inferred] at found
+      | some innerType =>
+        simp only [inferred, Option.map_some, Option.some.injEq] at found
+        subst found
+        exact .delay (infer_sound context inner innerType inferred)
+    | context, .force inner, type, found => by
+      simp only [infer] at found
+      split at found
+      · rename_i innerType inferred
+        simp only [Option.some.injEq] at found
+        subst found
+        exact .force (infer_sound context inner _ inferred)
+      · contradiction
+
+  theorem inferAll_sound : (context : Context) → (terms : List Term) → (types : List Ty) →
+      inferAll context terms = some types → AllHaveTypes context terms types
+    | _, [], types, found => by
+      simp only [inferAll, Option.some.injEq] at found
+      subst found
+      exact .nil
+    | context, term :: terms, types, found => by
+      simp only [inferAll] at found
+      split at found
+      · rename_i first others inferred inferredOthers
+        simp only [Option.some.injEq] at found
+        subst found
+        exact .cons (infer_sound context term first inferred)
+          (inferAll_sound context terms others inferredOthers)
+      · contradiction
+
+  theorem inferFields_sound : (context : Context) → (fields : List Field) →
+      (types : List (String × Ty)) →
+      inferFields context fields = some types → FieldsHaveTypes context fields types
+    | _, [], types, found => by
+      simp only [inferFields, Option.some.injEq] at found
+      subst found
+      exact .nil
+    | context, .mk label value :: fields, types, found => by
+      simp only [inferFields] at found
+      split at found
+      · rename_i first others inferred inferredOthers
+        simp only [Option.some.injEq] at found
+        subst found
+        exact .cons (infer_sound context value first inferred)
+          (inferFields_sound context fields others inferredOthers)
+      · contradiction
+
+  theorem checkClauses_sound : (context : Context) → (parameters : List Ty) → (result : Ty) →
+      (clauses : List Clause) →
+      checkClauses context parameters result clauses = true →
+      ClausesHaveType context parameters result clauses
+    | _, _, _, [], _ => .nil
+    | context, parameters, result, .plain patterns body :: clauses, checked => by
+      simp only [checkClauses] at checked
+      split at checked
+      · rename_i bindings bound
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at checked
+        exact .plain bound (infer_sound _ body result checked.1)
+          (checkClauses_sound context parameters result clauses checked.2)
+      · contradiction
+    | context, parameters, result, .guarded patterns condition pattern body :: clauses,
+        checked => by
+      simp only [checkClauses] at checked
+      split at checked
+      · rename_i bindings bound
+        split at checked
+        · rename_i type inferred
+          split at checked
+          · rename_i more boundMore
+            simp only [Bool.and_eq_true, decide_eq_true_eq] at checked
+            exact .guarded bound (infer_sound _ condition type inferred) boundMore
+              (infer_sound _ body result checked.1)
+              (checkClauses_sound context parameters result clauses checked.2)
+          · contradiction
+        · contradiction
+      · contradiction
+
+  theorem checkDefinitions_sound : (context : Context) → (definitions : List Definition) →
+      checkDefinitions context definitions = true → DefinitionsHaveTypes context definitions
+    | _, [], _ => .nil
+    | context, .mk name scheme value :: definitions, checked => by
+      simp only [checkDefinitions, Bool.and_eq_true, decide_eq_true_eq] at checked
+      exact .cons (infer_sound context value scheme.body checked.1)
+        (checkDefinitions_sound context definitions checked.2)
+end
+
+end Model.Typed

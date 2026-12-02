@@ -9,3 +9,4 @@ import Model.Syntax
 import Model.Eval
 import Model.Typed.Syntax
 import Model.Typed.Check
+import Model.Typed.Typing
