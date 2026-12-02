@@ -78,33 +78,44 @@ def Value.arity : Value → Option Nat
   | _ => none
 
 /-- The elements of a list value, if it is one. -/
-partial def Value.listElements : Value → Option (List Value)
+def Value.listElements : Value → Option (List Value)
   | .constructed constructor [] => if constructor.name == "%nil" then some [] else none
   | .constructed constructor [head, tail] =>
     if constructor.name == "%cons" then tail.listElements.map (head :: ·) else none
   | _ => none
 
-/-- Structural order: constructors by position in their type and then by fields, records by
-labels and then values, strings by code point.  Functions cannot be compared. -/
-partial def compare : Value → Value → Result Ordering
-  | .integer left, .integer right => pure (Ord.compare left right)
-  | .text left, .text right => pure (Ord.compare left right)
-  | .constructed left leftFields, .constructed right rightFields =>
-    match Ord.compare left.index right.index with
-    | .eq => compareAll leftFields rightFields
-    | other => pure other
-  | .record left, .record right =>
-    match Ord.compare (left.map (·.1)) (right.map (·.1)) with
-    | .eq => compareAll (left.map (·.2)) (right.map (·.2))
-    | other => pure other
-  | _, _ => stuck "only data can be compared"
-where
-  compareAll : List Value → List Value → Result Ordering
+mutual
+  /-- Structural order: constructors by position in their type and then by fields, records by
+  labels and then values, strings by code point.  Functions cannot be compared. -/
+  def compare : Value → Value → Result Ordering
+    | .integer left, .integer right => pure (Ord.compare left right)
+    | .text left, .text right => pure (Ord.compare left right)
+    | .constructed left leftFields, .constructed right rightFields =>
+      match Ord.compare left.index right.index with
+      | .eq => compareAll leftFields rightFields
+      | other => pure other
+    | .record left, .record right =>
+      match Ord.compare (left.map (·.1)) (right.map (·.1)) with
+      | .eq => compareFields left right
+      | other => pure other
+    | _, _ => stuck "only data can be compared"
+
+  /-- The order of the first values that differ. -/
+  def compareAll : List Value → List Value → Result Ordering
     | left :: lefts, right :: rights => do
       match ← compare left right with
       | .eq => compareAll lefts rights
       | other => pure other
     | _, _ => pure .eq
+
+  /-- The order of the first field values that differ, the labels being the same. -/
+  def compareFields : List (String × Value) → List (String × Value) → Result Ordering
+    | (_, left) :: lefts, (_, right) :: rights => do
+      match ← compare left right with
+      | .eq => compareFields lefts rights
+      | other => pure other
+    | _, _ => pure .eq
+end
 
 /-- A character the interpreter shows as an escape. -/
 def isControl (character : Char) : Bool :=
@@ -197,7 +208,7 @@ def primitive (name : String) (arguments : List Value) : Result Value :=
 
 mutual
   /-- The bindings a pattern makes when it matches a value. -/
-  partial def matchPattern : Pattern → Value → Option Environment
+  def matchPattern : Pattern → Value → Option Environment
     | .wildcard, _ => some []
     | .variable name, value => some [(name, value)]
     | .integer expected, .integer value => if expected == value then some [] else none
@@ -208,7 +219,7 @@ mutual
     | .or alternatives, value => matchFirst alternatives value
     | _, _ => none
 
-  partial def matchAll : List Pattern → List Value → Option Environment
+  def matchAll : List Pattern → List Value → Option Environment
     | [], [] => some []
     | pattern :: patterns, value :: values => do
       let first ← matchPattern pattern value
@@ -216,7 +227,7 @@ mutual
       some (first ++ others)
     | _, _ => none
 
-  partial def matchFirst : List Pattern → Value → Option Environment
+  def matchFirst : List Pattern → Value → Option Environment
     | [], _ => none
     | alternative :: alternatives, value =>
       (matchPattern alternative value).orElse fun _ => matchFirst alternatives value
