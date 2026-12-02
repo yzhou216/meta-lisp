@@ -165,7 +165,7 @@ theorem group_values_typed {data : List DataType} {values : Model.Environment}
           simp only [Group.bindings, List.mem_map]
           exact ⟨_, member, rfl⟩)
       exact .cons someMono.1.1
-        (.recursive same valuesTyped lambdas typed mono rfl looked rfl)
+        (.recursive same valuesTyped lambdas distinct typed mono rfl looked rfl)
         (group_values_typed same valuesTyped lambdas distinct typed mono rest
           (fun definition inRest => within definition (List.mem_cons_of_mem _ inRest))
           someLambdas.2 someMono.2)

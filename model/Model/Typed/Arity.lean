@@ -144,7 +144,7 @@ theorem function_shape {data : List DataType} {function : Model.Value} {type : T
     refine ⟨_, _, shape, nonempty, ?_⟩
     rw [erased, split]
     simp [Model.Value.arity, length]
-  | recursive _ _ lambdas typedDefinitions mono group found shape =>
+  | recursive _ _ lambdas _ typedDefinitions mono group found shape =>
     obtain ⟨parameters, result, clauses, groupFound, body, nonempty, clausesNonempty, clausesTyped,
       _, _⟩ := groupOf_find (data := data) lambdas typedDefinitions mono found
     obtain ⟨first, rest, split, length⟩ := clauses_arity (data := data) clausesNonempty clausesTyped

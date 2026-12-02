@@ -81,7 +81,7 @@ theorem data_constructed {data : List DataType} {value : Model.Value} {name : St
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
     rw [arrow] at shape
     cases shape
-  | recursive _ _ lambdas typedDefinitions _ _ found shape =>
+  | recursive _ _ lambdas _ typedDefinitions _ _ found shape =>
     obtain ⟨_, _, arrow⟩ := group_arrow lambdas typedDefinitions found
     rw [arrow] at shape
     cases shape

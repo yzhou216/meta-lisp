@@ -19,10 +19,6 @@ substitution lemma on typed terms, which is still to come.
 
 namespace Model.Typed
 
-/-- A data context in which each constructor name names one constructor. -/
-def WellFormed (data : List DataType) : Prop :=
-  (data.flatMap fun type => type.constructors.map (·.1)).Nodup
-
 mutual
   /-- Whether no definition in a term generalizes a type variable. -/
   def Term.monomorphic : Term → Bool
@@ -95,6 +91,7 @@ mutual
     | recursive {values definitions group name scheme type} {context : Context} :
         context.data = data → EnvironmentHasType data values context.values →
         (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
+        distinctNames definitions = true →
         DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
         Definition.monomorphicAll definitions = true →
         group = groupOf data definitions →
@@ -145,18 +142,23 @@ mutual
         EnvironmentHasType data ((name, value) :: environment) ((name, scheme) :: context)
 end
 
-/-- What type safety allows an evaluation to give: a value of the type, an abort, or the end of
-the fuel, but not a stuck term. -/
-def Safe (data : List DataType) (type : Ty) : Model.Result Model.Value → Prop
-  | .ok value => ValueHasType data value type
+/-- What type safety allows a computation to give: a result with the property, an abort, or the
+end of the fuel, but not a stuck term. -/
+def Holds {α : Type} (property : α → Prop) : Model.Result α → Prop
+  | .ok result => property result
   | .error (.stuck _) => False
   | .error _ => True
+
+/-- What type safety allows an evaluation to give: a value of the type, an abort, or the end of
+the fuel. -/
+def Safe (data : List DataType) (type : Ty) : Model.Result Model.Value → Prop :=
+  Holds fun value => ValueHasType data value type
 
 /-- Type safety for monomorphic programs: a well-typed term, in an environment of values of
 its context's types, never gets stuck, and a value it gives has its type. -/
 def TypeSafety : Prop :=
   ∀ (fuel : Nat) (context : Context) (term : Term) (type : Ty) (environment : Model.Environment),
-    WellFormed context.data → HasType context term type → term.monomorphic = true →
+    HasType context term type → term.monomorphic = true →
     EnvironmentHasType context.data environment context.values →
     Safe context.data type (Model.eval fuel environment (term.erase context.data))
 

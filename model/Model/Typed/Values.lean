@@ -35,7 +35,7 @@ theorem function_types {data : List DataType} {value : Model.Value} {type : Ty}
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
     rw [shape, arrow]
     exact .inl rfl
-  | recursive _ _ lambdas typedDefinitions _ _ found shape =>
+  | recursive _ _ lambdas _ typedDefinitions _ _ found shape =>
     obtain ⟨_, _, arrow⟩ := group_arrow lambdas typedDefinitions found
     rw [shape, arrow]
     exact .inl rfl
