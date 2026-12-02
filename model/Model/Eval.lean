@@ -71,6 +71,17 @@ def stuck {α : Type} (message : String) : Result α := throw (.stuck message)
 def withGroup (values : Environment) (group : List (String × List Clause)) : Environment :=
   group.map (fun (name, _) => (name, Value.recursive values group name)) ++ values
 
+/-- The functions of a block: its definitions whose values are lambdas. -/
+def lambdasOf (definitions : List (String × Term)) : List (String × List Clause) :=
+  definitions.filterMap fun (name, value) =>
+    match value with
+    | .lambda clauses => some (name, clauses)
+    | _ => none
+
+/-- A record's fields after an update, each with the updated value when there is one. -/
+def updateFields (fields updates : List (String × Value)) : List (String × Value) :=
+  fields.map fun (label, value) => (label, ((updates.find? (·.1 == label)).map (·.2)).getD value)
+
 def lookup (environment : Environment) (name : String) : Result Value :=
   match environment.find? (·.1 == name) with
   | some (_, value) => pure value
@@ -266,10 +277,7 @@ mutual
         let arguments ← evalAll fuel environment arguments
         apply fuel function arguments
       | .block definitions body => do
-        let group := definitions.filterMap fun (name, value) =>
-          match value with
-          | .lambda clauses => some (name, clauses)
-          | _ => none
+        let group := lambdasOf definitions
         let values ← evalBlock fuel environment group definitions
         eval fuel (withGroup values group) body
       | .record fields => do
@@ -285,8 +293,7 @@ mutual
         match record with
         | .record fields =>
           if updates.all fun (label, _) => fields.any (·.1 == label) then
-            pure (.record (fields.map fun (label, value) =>
-              (label, ((updates.find? (·.1 == label)).map (·.2)).getD value)))
+            pure (.record (updateFields fields updates))
           else stuck "an update names a field the record does not have"
         | _ => stuck "a value that is not a record is updated"
       | .delay inner => pure (.thunk environment inner)

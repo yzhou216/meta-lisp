@@ -147,10 +147,8 @@ theorem update_typed {data : List DataType} {fields : List (String × Model.Valu
       (fields.find? (·.1 == label)).map (·.2) = some value → ValueHasType data value type)
     (updatesTyped : FieldValuesHaveTypes data updates updateTypes)
     (agreeing : (updateTypes.all fun (label, type) => fieldType types label = some type) = true) :
-    ValueHasType data
-      (.record (fields.map fun (label, value) =>
-        (label, ((updates.find? (·.1 == label)).map (·.2)).getD value)))
-      (.record (.ofList types)) := by
+    ValueHasType data (.record (Model.updateFields fields updates)) (.record (.ofList types)) := by
+  unfold Model.updateFields
   have shape : (fields.map fun (label, value) =>
       (label, ((updates.find? (·.1 == label)).map (·.2)).getD value)) =
       fields.map fun field =>

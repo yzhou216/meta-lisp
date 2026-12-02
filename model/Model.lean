@@ -19,3 +19,4 @@ import Model.Typed.Values
 import Model.Typed.Primitives
 import Model.Typed.Records
 import Model.Typed.Functions
+import Model.Typed.Groups
