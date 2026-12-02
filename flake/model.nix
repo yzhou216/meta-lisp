@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The kernel model in Lean, and its differential check against the interpreter
+# The kernel model in Lean, and its differential check against the interpreter and native code
 {
   perSystem =
     {
@@ -51,7 +51,7 @@
     in
     {
       packages.model = model;
-      # The model and the interpreter agree on every program under tests/kernel
+      # The model, the interpreter and native code agree on every program under tests/kernel
       checks.model =
         pkgs.runCommand "model-differential"
           {

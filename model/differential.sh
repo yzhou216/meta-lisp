@@ -3,45 +3,71 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Differential testing of the model against the interpreter.  Each kernel program in the
-# directory runs under `mlisp run` and, from what `mlisp expand` prints for it, in the model's
-# evaluator.  The two must print the same value and exit with the same status, and an abort
-# must give the same message.  `mlisp` and `model` must be on the path.
+# Differential testing of the model against the interpreter and native code.  Each kernel
+# program in the directory runs under `mlisp run`, as the executable `mlisp build` makes of it,
+# and, from what `mlisp expand` prints for it, in the model's evaluator.  All three must print
+# the same value and exit with the same status, and an abort must give the same message.
+# `mlisp` and `model` must be on the path, and `mlisp build` must find clang and the runtime.
 
 set -euo pipefail
 
 directory=${1:?usage: differential.sh DIRECTORY}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cd "$directory"
+# Copy of the programs, since building writes caches next to the manifest
+cp -r "$directory" "$work/programs"
+chmod -R u+w "$work/programs"
+cd "$work/programs"
 
 # The first line of a diagnostic, which names an abort's message
 first_line() {
 	head -n 1 "$1"
 }
 
+# Runs a command, recording its output, the first line of its errors and its status under the
+# given prefix
+record() {
+	local prefix=$1
+	shift
+	local status=0
+	"$@" >"$prefix.out" 2>"$prefix.err" || status=$?
+	echo "$status" >"$prefix.status"
+	first_line "$prefix.err" >"$prefix.message"
+}
+
+# Whether two recorded runs agree: the same status and output, and the same message on an abort
+agree() {
+	cmp -s "$1.status" "$2.status" && cmp -s "$1.out" "$2.out" &&
+		{ [[ $(cat "$1.status") != 2 ]] || cmp -s "$1.message" "$2.message"; }
+}
+
+# One line describing a recorded run
+describe() {
+	echo "  $2, status $(cat "$1.status"): $(cat "$1.out") $(cat "$1.message")"
+}
+
 failures=0
 for program in *.mlisp; do
 	name=${program%.mlisp}
-	mlisp expand "$program" >"$work/$name.kernel"
-	interpreted=0
-	mlisp run "$program" >"$work/$name.interpreted" 2>"$work/$name.interpreted.err" ||
-		interpreted=$?
-	modeled=0
-	model "$work/$name.kernel" >"$work/$name.modeled" 2>"$work/$name.modeled.err" ||
-		modeled=$?
-	if [[ $interpreted != "$modeled" ]] ||
-		! cmp -s "$work/$name.interpreted" "$work/$name.modeled" ||
-		{ [[ $interpreted == 2 ]] &&
-			[[ $(first_line "$work/$name.interpreted.err") != $(first_line "$work/$name.modeled.err") ]]; }; then
-		failures=$((failures + 1))
-		echo "$program: the interpreter and the model disagree"
-		echo "  interpreter, status $interpreted: $(cat "$work/$name.interpreted")" \
-			"$(first_line "$work/$name.interpreted.err")"
-		echo "  model, status $modeled: $(cat "$work/$name.modeled")" \
-			"$(first_line "$work/$name.modeled.err")"
+	base=$work/$name
+	mlisp expand "$program" >"$base.kernel"
+	record "$base.interpreted" mlisp run "$program"
+	record "$base.modeled" model "$base.kernel"
+	if mlisp build "$program" -o "$base.executable" 2>"$base.build.err"; then
+		record "$base.native" "$base.executable"
 	else
-		echo "$program: agrees, status $interpreted"
+		echo 1 >"$base.native.status"
+		: >"$base.native.out"
+		first_line "$base.build.err" >"$base.native.message"
+	fi
+	if agree "$base.interpreted" "$base.modeled" && agree "$base.interpreted" "$base.native"; then
+		echo "$program: agrees, status $(cat "$base.interpreted.status")"
+	else
+		failures=$((failures + 1))
+		echo "$program: the interpreter, the model and native code disagree"
+		describe "$base.interpreted" interpreter
+		describe "$base.modeled" model
+		describe "$base.native" "native code"
 	fi
 done
 

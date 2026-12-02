@@ -290,8 +290,9 @@ would take minutes over ten million.
 ### Kernel model
 
 `model/` reads what `mlisp expand` prints for a module, evaluates it, and prints `main` as
-`mlisp run` does. `model/differential.sh` runs every program under `tests/kernel/` both ways
-and compares the values, the exit statuses and the messages of aborts; the flake's `model`
+`mlisp run` does. `model/differential.sh` runs every program under `tests/kernel/` three ways,
+under `mlisp run`, as the executable `mlisp build` makes and in the model, and compares the
+values, the exit statuses and the messages of aborts, which is milestone L3; the flake's `model`
 check builds the model with Lake and runs it.
 
 - **No `cargo xtask model`.** The flake check and the script take its place, and there is no
