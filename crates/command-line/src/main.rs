@@ -6,6 +6,7 @@
 //! reads the manifest and source files and prints what the driver produces.
 
 use std::{
+    io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
 };
@@ -142,6 +143,21 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     std::path::absolute(path).map_err(|error| format!("cannot resolve {}: {error}", path.display()))
 }
 
+/// Writes a command's output.  A reader that stops early, as `head` does, closes the pipe, which
+/// ends the output quietly instead of failing.
+fn emit(text: &str) -> Result<(), String> {
+    let mut stdout = std::io::stdout().lock();
+    match stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(format!("cannot write the output: {error}"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn report(diagnostic: &Diagnostic) -> ExitCode {
     eprintln!("{}", diagnostic.render());
     ExitCode::from(if diagnostic.code == "abort" {
@@ -175,7 +191,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let session = Session::new(root, manifest, &FileSystem);
             Ok(match session.compile_file(&file) {
                 Ok(compiled) => {
-                    println!("{}", main_value(&compiled.value));
+                    emit(&format!("{}\n", main_value(&compiled.value)))?;
                     ExitCode::SUCCESS
                 }
                 Err(diagnostic) => report(&diagnostic),
@@ -213,11 +229,14 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let session = Session::new(root, manifest, &FileSystem);
             Ok(match session.compile_file(&file) {
                 Ok(compiled) => {
-                    compiled
-                        .types
-                        .record
-                        .iter()
-                        .for_each(|(name, scheme)| println!("{name} : {scheme}"));
+                    emit(
+                        &compiled
+                            .types
+                            .record
+                            .iter()
+                            .map(|(name, scheme)| format!("{name} : {scheme}\n"))
+                            .collect::<String>(),
+                    )?;
                     ExitCode::SUCCESS
                 }
                 Err(diagnostic) => report(&diagnostic),
@@ -230,7 +249,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let session = Session::new(root, manifest, &FileSystem);
             Ok(match session.convert_file(&file, to.into()) {
                 Ok(text) => {
-                    print!("{text}");
+                    emit(&text)?;
                     ExitCode::SUCCESS
                 }
                 Err(diagnostic) => report(&diagnostic),
@@ -302,7 +321,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let session = Session::new(root, manifest, &FileSystem);
             Ok(match session.expand_file(&file) {
                 Ok(expanded) => {
-                    println!("{}", kernel_terms(&expanded));
+                    emit(&format!("{}\n", kernel_terms(&expanded)))?;
                     ExitCode::SUCCESS
                 }
                 Err(diagnostic) => report(&diagnostic),
@@ -381,10 +400,7 @@ fn format_one(session: &Session, file: &Path, action: FormatAction) -> Result<Ex
     let original = std::fs::read_to_string(file)
         .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
     match action {
-        FormatAction::Print => {
-            print!("{formatted}");
-            Ok(ExitCode::SUCCESS)
-        }
+        FormatAction::Print => emit(&formatted).map(|()| ExitCode::SUCCESS),
         FormatAction::Write if formatted != original => std::fs::write(file, formatted)
             .map(|()| ExitCode::SUCCESS)
             .map_err(|error| format!("cannot write {}: {error}", file.display())),
