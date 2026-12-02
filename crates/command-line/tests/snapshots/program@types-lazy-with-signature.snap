@@ -1,8 +1,12 @@
 ---
 source: crates/command-line/tests/corpus.rs
-expression: golden(interpreted)
+expression: "golden(&ran.run, ran.types.as_ref())"
 input_file: tests/types/lazy-with-signature.mlisp
 ---
 status: Some(0)
 stdout:
 (5, 0)
+types:
+_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+main : (Integer, Integer)
+safeDivide : Integer -> Integer -> Integer

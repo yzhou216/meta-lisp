@@ -1,0 +1,12 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Operators of one level with different associativity cannot be mixed without parentheses.
+infix left 6 _<+>_
+infix right 6 _<->_
+
+a <+> b = a + b
+a <-> b = a - b
+
+main = 1 <+> 2 <-> 3

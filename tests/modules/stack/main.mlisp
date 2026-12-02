@@ -1,0 +1,13 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A module bound to a name gives qualified access; opening it brings its fixity and its
+-- syntax rule into the block.
+Stack = import "stack"
+
+pushed = Stack.push 1 Stack.empty
+
+main =
+  open Stack
+  (pushed, 2 |>> 3 |>> empty, (single 4), pop (single 5), pop empty)

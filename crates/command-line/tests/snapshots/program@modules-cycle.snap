@@ -1,0 +1,14 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/modules/cycle/main.mlisp
+---
+status: Some(1)
+stderr:
+error: these imports form a cycle
+  at lexer.mlisp, line 5, column 10
+  Parser = import "parser"
+  parser.mlisp, line 5: import "lexer"
+  lexer.mlisp, line 5: import "parser"
+  a file cannot be read until the notation of every module it opens is known, so imports cannot form a cycle
+  Hint: move what these files share into a new file that each of them imports

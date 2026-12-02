@@ -1,0 +1,10 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A local open brings a module into one expression, so `*` is the multiplication of floats.
+area radius =
+  open Float
+  pi * radius * radius
+
+main = area 2.0

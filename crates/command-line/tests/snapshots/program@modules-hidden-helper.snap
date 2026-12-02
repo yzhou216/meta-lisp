@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/modules/hidden-helper/main.mlisp
+---
+status: Some(0)
+stdout:
+(42, "the importer's own double")

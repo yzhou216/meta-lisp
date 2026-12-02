@@ -1,0 +1,11 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/patterns/non-exhaustive.mlisp
+---
+status: Some(1)
+stderr:
+error: this function does not cover every case
+  at non-exhaustive.mlisp, line 12, column 3
+  | Circle radius => 3 * radius * radius
+  for example, no clause matches `Triangle _ _ _`

@@ -1,0 +1,20 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A stack, with a fixity and a syntax rule that `open` brings in with the values.
+type Stack a = | Stack (List a)
+
+empty = Stack Nil
+
+push x (Stack items) = Stack (x :: items)
+
+pop =
+  | Stack Nil => None
+  | Stack (x :: rest) => Some (x, Stack rest)
+
+infix right 5 _|>>_
+
+x |>> stack = push x stack
+
+syntax expression "single" item:expression = push item empty

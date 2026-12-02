@@ -1,0 +1,11 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A syntax rule whose template calls a helper that the module hides.  Templates resolve names
+-- where they are defined, so the rule works in importers that cannot name the helper.
+double x = x * 2
+
+syntax expression "twice" body:expression = double body
+
+hide double

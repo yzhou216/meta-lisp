@@ -1,10 +1,9 @@
 ---
 source: crates/command-line/tests/corpus.rs
-expression: golden(interpreted)
+expression: "golden(&ran.run, ran.types.as_ref())"
 input_file: tests/kernel/divide-by-zero.mlisp
 ---
 status: Some(2)
-stdout:
 stderr:
 error: evaluation aborted: division by zero
   at divide-by-zero.mlisp, line 7, column 41

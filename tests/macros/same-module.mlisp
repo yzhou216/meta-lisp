@@ -1,0 +1,9 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A macro cannot be called in the module that defines it, since the module is not compiled
+-- yet when the call is read.
+macro twice (expression : Syntax) : Syntax = quote (unquote expression + unquote expression)
+
+main = twice 21

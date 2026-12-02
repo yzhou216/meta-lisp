@@ -1,0 +1,8 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The transformer stops at the step limit.
+open (import "spinning")
+
+main = spin 1

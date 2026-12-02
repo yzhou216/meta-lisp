@@ -1,0 +1,12 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- `Nnoe` is not a constructor, so it is a variable that matches everything, and the clause
+-- after it can never be chosen.  The error suggests `None`.
+describe =
+  | Some x => x
+  | Nnoe => 0
+  | None => 1
+
+main = describe (Some 3)

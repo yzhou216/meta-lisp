@@ -1,0 +1,7 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+open (import "debugging")
+
+main = (debug (1 + 2), debug (length [1, 2, 3] * 2), debug (Some (2 - 3)))

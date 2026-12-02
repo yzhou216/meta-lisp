@@ -1,0 +1,9 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+open (import "twice")
+
+double = "the importer's own double"
+
+main = ((twice 21), double)

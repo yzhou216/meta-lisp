@@ -1,0 +1,15 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A match that misses a constructor is an error that names a value it misses.
+type Shape =
+  | Circle Integer
+  | Square Integer
+  | Triangle Integer Integer Integer
+
+area =
+  | Circle radius => 3 * radius * radius
+  | Square side => side * side
+
+main = area (Square 2)

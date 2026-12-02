@@ -1,0 +1,14 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Without a signature, `_?_:_` takes its arguments by value, so `safeDivide 1 0` divides by
+-- zero even though the condition chooses the other branch.
+infix right 1 _?_:_
+
+True ? whenTrue : _ = whenTrue
+False ? _ : whenFalse = whenFalse
+
+safeDivide x y = y == 0 ? 0 : x / y
+
+main = (safeDivide 10 2, safeDivide 1 0)

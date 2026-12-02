@@ -1,0 +1,11 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/macros/runaway-steps/main.mlisp
+---
+status: Some(1)
+stderr:
+error: a macro ran for 100000 evaluator steps without finishing
+  at main.mlisp, line 8, column 8
+  main = spin 1
+  Hint: raise or turn off `step-limit` in the `[expansion]` table of mlisp.toml

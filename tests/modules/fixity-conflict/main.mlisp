@@ -1,0 +1,9 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Opening a module that declares another fixity for `++` changes how `++` reads from there
+-- on, and the compiler warns.
+open (import "pretty")
+
+main = "a" ++ "b" ++ "c"

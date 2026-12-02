@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/macros/debug/main.mlisp
+---
+status: Some(0)
+stdout:
+("1 + 2 = 3", ("length [1, 2, 3] * 2 = 6", "Some (2 - 3) = Some (-1)"))

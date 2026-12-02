@@ -1,0 +1,10 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/types/lazy-without-signature.mlisp
+---
+status: Some(2)
+stderr:
+error: evaluation aborted: division by zero
+  at lazy-without-signature.mlisp, line 12, column 31
+  safeDivide x y = y == 0 ? 0 : x / y

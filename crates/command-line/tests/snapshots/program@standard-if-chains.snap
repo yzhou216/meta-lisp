@@ -1,6 +1,6 @@
 ---
 source: crates/command-line/tests/corpus.rs
-expression: golden(interpreted)
+expression: "golden(&ran.run, ran.types.as_ref())"
 input_file: tests/standard/if-chains.mlisp
 ---
 status: Some(0)

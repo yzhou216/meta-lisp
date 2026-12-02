@@ -1,0 +1,17 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The `or` macro from the macros document, whose temporary `result` must not capture a
+-- name of the same spelling at the call; `shown`, whose `show` means the prelude's whatever
+-- the call's module defines; and `withValue`, which binds `it` at the call on purpose.
+macro or (first : Syntax) (second : Syntax) : Syntax =
+  quote
+    result = unquote first
+    if result then result else unquote second
+
+macro withValue (context : Context) (option : Syntax) (body : Syntax) (default : Syntax) : Syntax =
+  it = Syntax.introduceAtUseSite context (Syntax.name "it")
+  quote (match (unquote option) | Some (unquote it) => unquote body | None => unquote default)
+
+macro shown (expression : Syntax) : Syntax = quote (show (unquote expression))

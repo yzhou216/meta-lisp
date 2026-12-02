@@ -1,0 +1,7 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Equality is defined only for types without functions, so comparing two functions is a type
+-- error.
+main = (x => x + 1) == (x => x + 1)

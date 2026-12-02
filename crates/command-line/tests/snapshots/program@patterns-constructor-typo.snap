@@ -1,0 +1,12 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/patterns/constructor-typo.mlisp
+---
+status: Some(1)
+stderr:
+error: clause 3 can never be chosen
+  at constructor-typo.mlisp, line 10, column 5
+  | None => 1
+  the clauses before it already match every value it matches
+  Hint: `Nnoe` is not a constructor in scope, so it is a new variable that matches every value; did you mean `None`?

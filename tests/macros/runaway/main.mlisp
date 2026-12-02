@@ -1,0 +1,8 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- The expansion stops at the depth limit, with the chain of calls in the diagnostic.
+open (import "loops")
+
+main = forever 1

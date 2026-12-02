@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/surfaces/area-standard/main.mlisp
+---
+status: Some(0)
+stdout:
+[3, 6]

@@ -1,8 +1,14 @@
 ---
 source: crates/command-line/tests/corpus.rs
-expression: golden(interpreted)
+expression: "golden(&ran.run, ran.types.as_ref())"
 input_file: tests/types/signatures.mlisp
 ---
 status: Some(0)
 stdout:
 (("one", 1), 2)
+types:
+Deeper : Nested (List a) -> Nested a
+Flat : a -> Nested a
+depth : Nested a -> Integer
+main : ((String, Integer), Integer)
+swap : (a, b) -> (b, a)

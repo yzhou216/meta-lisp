@@ -34,10 +34,13 @@ target, and the entries below say what the code does today.
 | Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface. The
-programs from the milestones are files under `tests/kernel/`, `tests/standard/` and
-`tests/types/`, which `crates/command-line/tests/corpus.rs` runs against golden output and, on
-Unix, builds natively and compares with the interpreter. `nix flake check` builds the tool, runs
-the tests, and checks clippy, REUSE and formatting.
+programs that the milestones name are files under `tests/`, in the suites `kernel`, `standard`,
+`types`, `patterns`, `modules`, `surfaces` and `macros`. `crates/command-line/tests/corpus.rs`
+runs each against golden output, which holds diagnostics and warnings and, for `types`, the
+schemes `mlisp types` prints. It checks that every program that reads is formatted, that the
+standard and Lisp versions under `tests/surfaces/` expand to the same kernel terms, and, on
+Unix, that the programs of `kernel`, `standard` and `types` behave the same natively. `nix flake
+check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
 
 ## Departures from the design
 
@@ -84,6 +87,9 @@ the tests, and checks clippy, REUSE and formatting.
   `(- a b)` and `a - b` therefore differ until resolution.
 - **Literal-led rules cannot be shadowed by values.** A value named `if` does not hide the
   `if_then_else_` operator.
+- **The open warning is shorter.** An `open` that changes a spelling's fixity warns with the
+  old and new fixity, but does not name the module the old one came from or show how an
+  expression now groups.
 - **A local open brings in names, not notation.** `Float.(pi * r * r)` and the Lisp
   `Float.(* pi r r)` expand to `%let (%open Float) body`, so the module's names are in scope
   inside the parentheses. The parentheses are read before the open, in the notation around
@@ -94,6 +100,8 @@ the tests, and checks clippy, REUSE and formatting.
 
 ### Types and evaluation
 
+- **Row variables print as type variables.** `mlisp types` prints `greet` as
+  `{ formal : Boolean, name : String | a } -> String`, where the design writes `| rest`.
 - **Rows without duplicate labels.** Records use Rémy-style rows. [Types](types.md#records)
   chooses Leijen's scoped labels, which only matters once records can be extended.
 - **Laziness comes from the resolver.** A call that names a function with `Lazy` parameters
@@ -132,6 +140,9 @@ the tests, and checks clippy, REUSE and formatting.
   exist.
 - **Names built from text.** A name that a macro builds with `Name "x"` gets the scopes of the
   macro module's top level, so it resolves where the macro is defined.
+- **Quoted blocks.** `quote` takes a block. Its lines are read when the quote is expanded, so
+  that the unquotes in them can be found, and every line is read with the notation at the start
+  of the block.
 - **Expansion limits.** The `[expansion]` table of `mlisp.toml` sets `depth-limit` (1000 by
   default) and `step-limit` (100,000,000 machine steps in one macro run); `0` turns a limit off.
   An exceeded depth names the last five expansions of the chain. The design's expansion record
@@ -149,8 +160,14 @@ standard form needs the printer's parentheses; `PROPTEST_CASES` sets how many.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that the standard
   rules produce: clause definitions, `if` chains, `match`, blocks, `where`, records, lists and
-  tuples. A form that a rule expanded is printed as its expansion, so a Lisp `cond` becomes a
-  lambda with guarded clauses applied to `{}` in the standard surface. Where the source made a
+  tuples. A form that a library rule expanded is printed as its expansion, so a Lisp `cond`
+  becomes a lambda with guarded clauses applied to `{}` in the standard surface.
+- **The program's own macros and rules stay as written.** A line that calls a macro from
+  outside the bundled library, or uses a syntax rule the program defines, is printed as
+  written when formatting, and conversion refuses it, since its expansion's names resolve
+  where the macro or rule is defined and printing them would change what they mean. The
+  printer finds such a rule's names by their introduction scope, which it recomputes from each
+  name's span. Where the source made a
   choice that kernel terms keep a trace of, the printers follow it: a function written as a
   name bound to a lambda stays one, and an `if` chain or `|` clauses written across lines stay
   across lines.

@@ -1,0 +1,6 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A macro whose expansion calls it again, forever.
+macro forever (expression : Syntax) : Syntax = quote (forever (unquote expression))
