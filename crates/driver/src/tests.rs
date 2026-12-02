@@ -112,6 +112,15 @@ fn deep_recursion_and_long_lists_do_not_overflow() {
 }
 
 #[test]
+fn a_clause_of_one_pattern_form_keeps_it_whole() {
+    let program = "(%data Option (a) None (Some a))
+(%define depth (%lambda (%clause ((%or None (Some None))) 0) (%clause ((%as whole (Some _))) 1)))
+(%define first (%lambda (%clause ((%list x _)) x) (%clause (_) 0)))
+(%define main (%list (depth None) (depth (Some None)) (depth (Some (Some 2))) (first (%list 7 8))))";
+    assert_eq!(value(program), "[0, 0, 1, 7]");
+}
+
+#[test]
 fn division_by_zero_aborts() {
     assert_eq!(error_code("(%define main (%integer.divide 1 0))"), "abort");
 }

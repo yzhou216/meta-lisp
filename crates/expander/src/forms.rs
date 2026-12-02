@@ -1904,13 +1904,18 @@ impl Module<'_> {
             ));
         }
         match items.as_slice() {
-            [_, patterns, rest @ ..] if !rest.is_empty() => self.clause_from_parts(
-                &group_items(patterns),
-                rest,
-                syntax.span.as_ref(),
-                &state,
-                path,
-            ),
+            [_, patterns, rest @ ..] if !rest.is_empty() => {
+                // Parentheses around one expression only group it, so the reader gives
+                // `((%or 1 2))` as `(%or 1 2)`.  A list of patterns led by a pattern form is
+                // therefore that one pattern, since a form's name is never a variable.
+                let patterns = match self.head_form(patterns, &state) {
+                    Some(
+                        KernelForm::As | KernelForm::Or | KernelForm::List | KernelForm::Annotate,
+                    ) => vec![patterns.clone()],
+                    _ => group_items(patterns),
+                };
+                self.clause_from_parts(&patterns, rest, syntax.span.as_ref(), &state, path)
+            }
             _ => Err(error(
                 "malformed-clause",
                 "`%clause` takes a group of patterns, an optional guard and a body",
