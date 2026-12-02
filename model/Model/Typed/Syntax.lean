@@ -101,8 +101,8 @@ mutual
     /-- A function of the given parameter types and result type, by clauses -/
     | lambda (parameters : List Ty) (result : Ty) (clauses : List Clause)
     | apply (function : Term) (arguments : List Term)
-    /-- Definitions that may refer to each other, then a value -/
-    | block (definitions : List Definition) (body : Term)
+    /-- Groups of definitions in order, each seeing those before it, then a value -/
+    | block (groups : List Group) (body : Term)
     | record (fields : List Field)
     | field (record : Term) (label : String)
     | update (record : Term) (fields : List Field)
@@ -123,6 +123,13 @@ mutual
   inductive Definition where
     | mk (name : String) (scheme : Scheme) (value : Term)
     deriving Repr, Inhabited
+
+  /-- Definitions that are compiled together: functions that may call each other, or one value,
+  which cannot refer to itself -/
+  inductive Group where
+    | functions (definitions : List Definition)
+    | value (definition : Definition)
+    deriving Repr, Inhabited
 end
 
 def Field.label : Field → String
@@ -133,6 +140,11 @@ def Definition.name : Definition → String
 
 def Definition.scheme : Definition → Scheme
   | .mk _ scheme _ => scheme
+
+/-- The names a group binds, with their schemes. -/
+def Group.bindings : Group → List (String × Scheme)
+  | .functions definitions => definitions.map fun definition => (definition.name, definition.scheme)
+  | .value definition => [(definition.name, definition.scheme)]
 
 /-- A function type from its parameter types and its result. -/
 def arrows (parameters : List Ty) (result : Ty) : Ty :=

@@ -38,14 +38,9 @@ mutual
     | apply {context function arguments type types result} :
         HasType context function type → AllHaveTypes context arguments types →
         applied type types = some result → HasType context (.apply function arguments) result
-    | block {context definitions body type} :
-        DefinitionsHaveTypes
-          (context.extend (definitions.map fun definition => (definition.name, definition.scheme)))
-          definitions →
-        HasType
-          (context.extend (definitions.map fun definition => (definition.name, definition.scheme)))
-          body type →
-        HasType context (.block definitions body) type
+    | block {context groups inner body type} :
+        GroupsHaveTypes context groups inner → HasType inner body type →
+        HasType context (.block groups body) type
     | record {context fields types} :
         FieldsHaveTypes context fields types → distinctLabels types = true →
         HasType context (.record fields) (.record (.ofList (sortFields types)))
@@ -94,6 +89,18 @@ mutual
     | cons {context name scheme value definitions} :
         HasType context value scheme.body → DefinitionsHaveTypes context definitions →
         DefinitionsHaveTypes context (.mk name scheme value :: definitions)
+
+  /-- Groups in order are well typed, and the context after them is `inner`. -/
+  inductive GroupsHaveTypes : Context → List Group → Context → Prop
+    | nil {context} : GroupsHaveTypes context [] context
+    | functions {context definitions groups inner} :
+        DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
+        GroupsHaveTypes (context.extend (Group.functions definitions).bindings) groups inner →
+        GroupsHaveTypes context (.functions definitions :: groups) inner
+    | value {context name scheme value groups inner} :
+        HasType context value scheme.body →
+        GroupsHaveTypes (context.extend [(name, scheme)]) groups inner →
+        GroupsHaveTypes context (.value (.mk name scheme value) :: groups) inner
 end
 
 mutual
@@ -147,11 +154,11 @@ mutual
         exact .apply (infer_sound context function functionType inferred)
           (inferAll_sound context arguments argumentTypes inferredAll) found
       · contradiction
-    | context, .block definitions body, type, found => by
+    | context, .block groups body, type, found => by
       simp only [infer] at found
       split at found
-      · rename_i checked
-        exact .block (checkDefinitions_sound _ definitions checked) (infer_sound _ body type found)
+      · rename_i inner checked
+        exact .block (checkGroups_sound context groups inner checked) (infer_sound _ body type found)
       · contradiction
     | context, .record fields, type, found => by
       simp only [infer] at found
@@ -269,6 +276,27 @@ mutual
       simp only [checkDefinitions, Bool.and_eq_true, decide_eq_true_eq] at checked
       exact .cons (infer_sound context value scheme.body checked.1)
         (checkDefinitions_sound context definitions checked.2)
+
+  theorem checkGroups_sound : (context : Context) → (groups : List Group) → (inner : Context) →
+      checkGroups context groups = some inner → GroupsHaveTypes context groups inner
+    | _, [], inner, checked => by
+      simp only [checkGroups, Option.some.injEq] at checked
+      subst checked
+      exact .nil
+    | context, .functions definitions :: groups, inner, checked => by
+      simp only [checkGroups] at checked
+      split at checked
+      · rename_i accepted
+        exact .functions (checkDefinitions_sound _ definitions accepted)
+          (checkGroups_sound _ groups inner checked)
+      · contradiction
+    | context, .value (.mk name scheme value) :: groups, inner, checked => by
+      simp only [checkGroups] at checked
+      split at checked
+      · rename_i accepted
+        exact .value (infer_sound context value scheme.body accepted)
+          (checkGroups_sound _ groups inner checked)
+      · contradiction
 end
 
 end Model.Typed

@@ -130,10 +130,10 @@ mutual
       match infer context function, inferAll context arguments with
       | some function, some arguments => applied function arguments
       | _, _ => none
-    | .block definitions body =>
-      let inner := context.extend (definitions.map fun definition =>
-        (definition.name, definition.scheme))
-      if checkDefinitions inner definitions then infer inner body else none
+    | .block groups body =>
+      match checkGroups context groups with
+      | some inner => infer inner body
+      | none => none
     | .record fields =>
       match inferFields context fields with
       | some types =>
@@ -203,6 +203,19 @@ mutual
     | [] => true
     | .mk _ scheme value :: definitions =>
       infer context value = some scheme.body && checkDefinitions context definitions
+
+  /-- The context after groups in order, if each is well typed: a group of functions sees its
+  own functions, and a value sees only what comes before it. -/
+  def checkGroups (context : Context) : List Group → Option Context
+    | [] => some context
+    | .functions definitions :: groups =>
+      let inner := context.extend (Group.functions definitions).bindings
+      if checkDefinitions inner definitions then checkGroups inner groups else none
+    | .value (.mk name scheme value) :: groups =>
+      if infer context value = some scheme.body then
+        checkGroups (context.extend [(name, scheme)]) groups
+      else
+        none
 end
 
 end Model.Typed
