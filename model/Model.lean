@@ -17,3 +17,4 @@ import Model.Typed.Lemmas
 import Model.Typed.Matching
 import Model.Typed.Values
 import Model.Typed.Primitives
+import Model.Typed.Records
