@@ -63,11 +63,39 @@ declare i64 @ml_text_equal(i64, i64)
 declare i64 @ml_record(ptr, ptr)
 declare i64 @ml_record_get(i64, ptr)
 declare i64 @ml_record_update(i64, i64, ptr, ptr)
+declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)
+declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)
 ";
 
 /// What a program hears when native code runs a primitive on syntax trees, which only macros
 /// use and macros run in the interpreter.
 const SYNTAX_AT_RUN_TIME: &str = "native code does not support syntax trees at run time yet";
+
+/// A primitive that generated code computes inline when its arguments are words without
+/// objects, leaving big integers, objects and overflow to the runtime.
+#[derive(Clone, Copy, Debug)]
+enum Inline {
+    /// Arithmetic on small integers, through the LLVM intrinsic that reports overflow
+    Add,
+    Subtract,
+    Multiply,
+    /// Two small integers or constructors without fields, which are equal when their words are
+    Equal,
+    /// Two small integers, whose words are in the order of their values
+    Compare,
+}
+
+fn inline(primitive: Primitive) -> Option<Inline> {
+    match primitive {
+        Primitive::IntegerAdd => Some(Inline::Add),
+        Primitive::IntegerSubtract => Some(Inline::Subtract),
+        Primitive::IntegerMultiply => Some(Inline::Multiply),
+        Primitive::Equal => Some(Inline::Equal),
+        Primitive::Compare => Some(Inline::Compare),
+        _ => None,
+    }
+}
 
 /// The runtime function that carries out a primitive, if native code supports it.
 fn runtime_function(primitive: Primitive) -> Option<&'static str> {
@@ -138,6 +166,103 @@ fn uniform_arguments(closure: &str, arguments: &[String]) -> String {
         )
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// A primitive of two arguments computed inline when both are small enough, and by the runtime
+/// function `name` otherwise.  Words without objects need no references dropped, so the fast
+/// path consumes its arguments by ignoring them, as the runtime function would.
+fn inlined(inline: Inline, name: &str, left: &str, right: &str, body: Body) -> (String, Body) {
+    let (result, body) = body.alloca("result", "i64");
+    let (fast, body) = body.fresh("fast");
+    let (slow, body) = body.fresh("slow");
+    let (join, body) = body.fresh("join");
+    let (applies, body) = match inline {
+        Inline::Equal => {
+            let (left_tag, body) = body.instruction("tag", format!("and i64 {left}, 3"));
+            let (right_tag, body) = body.instruction("tag", format!("and i64 {right}, 3"));
+            let (left_word, body) =
+                body.instruction("immediate", format!("icmp ne i64 {left_tag}, 0"));
+            let (right_word, body) =
+                body.instruction("immediate", format!("icmp ne i64 {right_tag}, 0"));
+            body.instruction("immediates", format!("and i1 {left_word}, {right_word}"))
+        }
+        Inline::Add | Inline::Subtract | Inline::Multiply | Inline::Compare => {
+            let (both, body) = body.instruction("both", format!("and i64 {left}, {right}"));
+            let (tag, body) = body.instruction("tag", format!("and i64 {both}, 1"));
+            body.instruction("small", format!("icmp ne i64 {tag}, 0"))
+        }
+    };
+    let body = body
+        .line(format!("br i1 {applies}, label {fast}, label {slow}"))
+        .label(&fast);
+    let body = match inline {
+        // With x and y the integers, (2x + 1) + 2y is 2(x + y) + 1, (2x + 1) - 2y is
+        // 2(x - y) + 1, and 2x * y is 2xy, which overflow exactly when the result is not small
+        Inline::Add | Inline::Subtract | Inline::Multiply => {
+            let (intrinsic, scaled_left, scaled_right, body) = match inline {
+                Inline::Multiply => {
+                    let (doubled, body) = body.instruction("doubled", format!("sub i64 {left}, 1"));
+                    let (value, body) = body.instruction("value", format!("ashr i64 {right}, 1"));
+                    ("smul", doubled, value, body)
+                }
+                _ => {
+                    let (doubled, body) =
+                        body.instruction("doubled", format!("sub i64 {right}, 1"));
+                    let intrinsic = if matches!(inline, Inline::Add) {
+                        "sadd"
+                    } else {
+                        "ssub"
+                    };
+                    (intrinsic, left.to_owned(), doubled, body)
+                }
+            };
+            let (pair, body) = body.instruction(
+                "pair",
+                format!(
+                    "call {{ i64, i1 }} @llvm.{intrinsic}.with.overflow.i64(i64 {scaled_left}, i64 {scaled_right})"
+                ),
+            );
+            let (value, body) =
+                body.instruction("value", format!("extractvalue {{ i64, i1 }} {pair}, 0"));
+            let (overflow, body) =
+                body.instruction("overflow", format!("extractvalue {{ i64, i1 }} {pair}, 1"));
+            let (value, body) = if matches!(inline, Inline::Multiply) {
+                body.instruction("tagged", format!("or i64 {value}, 1"))
+            } else {
+                (value, body)
+            };
+            body.line(format!("store i64 {value}, ptr {result}"))
+                .line(format!("br i1 {overflow}, label {slow}, label {join}"))
+        }
+        // The results are the small integers 1 and 0 for equality, and -1, 0 and 1 for order
+        Inline::Equal => {
+            let (same, body) = body.instruction("same", format!("icmp eq i64 {left}, {right}"));
+            let (value, body) =
+                body.instruction("equal", format!("select i1 {same}, i64 3, i64 1"));
+            body.line(format!("store i64 {value}, ptr {result}"))
+                .line(format!("br label {join}"))
+        }
+        Inline::Compare => {
+            let (less, body) = body.instruction("less", format!("icmp slt i64 {left}, {right}"));
+            let (greater, body) =
+                body.instruction("greater", format!("icmp sgt i64 {left}, {right}"));
+            let (not_less, body) =
+                body.instruction("order", format!("select i1 {greater}, i64 3, i64 1"));
+            let (value, body) =
+                body.instruction("order", format!("select i1 {less}, i64 -1, i64 {not_less}"));
+            body.line(format!("store i64 {value}, ptr {result}"))
+                .line(format!("br label {join}"))
+        }
+    };
+    let (called, body) = body.label(&slow).instruction(
+        "called",
+        format!("call i64 @{name}(i64 {left}, i64 {right})"),
+    );
+    let body = body
+        .line(format!("store i64 {called}, ptr {result}"))
+        .line(format!("br label {join}"))
+        .label(&join);
+    body.instruction("primitive", format!("load i64, ptr {result}"))
 }
 
 fn typed(arguments: &[String]) -> String {
@@ -1080,12 +1205,21 @@ impl Generator<'_> {
             )),
             Code::Primitive(primitive, arguments) => {
                 let (arguments, body) = self.values(arguments, body)?;
-                match runtime_function(*primitive) {
-                    Some(name) => Ok(body.instruction(
+                match (
+                    runtime_function(*primitive),
+                    inline(*primitive),
+                    &arguments[..],
+                ) {
+                    (Some(name), Some(inline), [left, right]) => {
+                        Ok(inlined(inline, name, left, right, body))
+                    }
+                    (Some(name), _, _) => Ok(body.instruction(
                         "primitive",
                         format!("call i64 @{name}({})", typed(&arguments)),
                     )),
-                    None => self.value(&Code::Unsupported(SYNTAX_AT_RUN_TIME.to_owned()), body),
+                    (None, _, _) => {
+                        self.value(&Code::Unsupported(SYNTAX_AT_RUN_TIME.to_owned()), body)
+                    }
                 }
             }
             Code::Unsupported(message) => {

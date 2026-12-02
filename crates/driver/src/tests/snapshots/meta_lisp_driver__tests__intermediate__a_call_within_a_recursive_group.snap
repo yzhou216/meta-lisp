@@ -5,6 +5,7 @@ expression: "intermediate(\"(%define isEven (%lambda (%clause (0) 1) (%clause (n
 ; isEven
 define internal tailcc i64 @function.0(i64 %self, i64 %p.0, i64 %p.1, i64 %p.2, i64 %p.3, i64 %p.4, i64 %p.5) {
 entry:
+  %result.8 = alloca i64
   %slot.0 = alloca i64
   %slot.1 = alloca i64
   store i64 0, ptr %slot.1
@@ -25,17 +26,34 @@ match.1.body.1:
   %duplicate.5 = call i64 @ml_dup(i64 %self)
   %local.6 = load i64, ptr %slot.1
   %duplicate.7 = call i64 @ml_dup(i64 %local.6)
-  %primitive.8 = call i64 @ml_integer_subtract(i64 %duplicate.7, i64 3)
-  %owned.9 = load i64, ptr %slot.0
-  call void @ml_drop(i64 %owned.9)
+  %both.12 = and i64 %duplicate.7, 3
+  %tag.13 = and i64 %both.12, 1
+  %small.14 = icmp ne i64 %tag.13, 0
+  br i1 %small.14, label %fast.9, label %slow.10
+fast.9:
+  %doubled.15 = sub i64 3, 1
+  %pair.16 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %duplicate.7, i64 %doubled.15)
+  %value.17 = extractvalue { i64, i1 } %pair.16, 0
+  %overflow.18 = extractvalue { i64, i1 } %pair.16, 1
+  store i64 %value.17, ptr %result.8
+  br i1 %overflow.18, label %slow.10, label %join.11
+slow.10:
+  %called.19 = call i64 @ml_integer_subtract(i64 %duplicate.7, i64 3)
+  store i64 %called.19, ptr %result.8
+  br label %join.11
+join.11:
+  %primitive.20 = load i64, ptr %result.8
+  %owned.21 = load i64, ptr %slot.0
+  call void @ml_drop(i64 %owned.21)
   call void @ml_drop(i64 %self)
-  %result.10 = tail call tailcc i64 @function.1(i64 %duplicate.5, i64 %primitive.8, i64 0, i64 0, i64 0, i64 0, i64 0)
-  ret i64 %result.10
+  %result.22 = tail call tailcc i64 @function.1(i64 %duplicate.5, i64 %primitive.20, i64 0, i64 0, i64 0, i64 0, i64 0)
+  ret i64 %result.22
 }
 
 ; isOdd
 define internal tailcc i64 @function.1(i64 %self, i64 %p.0, i64 %p.1, i64 %p.2, i64 %p.3, i64 %p.4, i64 %p.5) {
 entry:
+  %result.8 = alloca i64
   %slot.0 = alloca i64
   %slot.1 = alloca i64
   store i64 0, ptr %slot.1
@@ -56,12 +74,28 @@ match.1.body.1:
   %duplicate.5 = call i64 @ml_dup(i64 %self)
   %local.6 = load i64, ptr %slot.1
   %duplicate.7 = call i64 @ml_dup(i64 %local.6)
-  %primitive.8 = call i64 @ml_integer_subtract(i64 %duplicate.7, i64 3)
-  %owned.9 = load i64, ptr %slot.0
-  call void @ml_drop(i64 %owned.9)
+  %both.12 = and i64 %duplicate.7, 3
+  %tag.13 = and i64 %both.12, 1
+  %small.14 = icmp ne i64 %tag.13, 0
+  br i1 %small.14, label %fast.9, label %slow.10
+fast.9:
+  %doubled.15 = sub i64 3, 1
+  %pair.16 = call { i64, i1 } @llvm.ssub.with.overflow.i64(i64 %duplicate.7, i64 %doubled.15)
+  %value.17 = extractvalue { i64, i1 } %pair.16, 0
+  %overflow.18 = extractvalue { i64, i1 } %pair.16, 1
+  store i64 %value.17, ptr %result.8
+  br i1 %overflow.18, label %slow.10, label %join.11
+slow.10:
+  %called.19 = call i64 @ml_integer_subtract(i64 %duplicate.7, i64 3)
+  store i64 %called.19, ptr %result.8
+  br label %join.11
+join.11:
+  %primitive.20 = load i64, ptr %result.8
+  %owned.21 = load i64, ptr %slot.0
+  call void @ml_drop(i64 %owned.21)
   call void @ml_drop(i64 %self)
-  %result.10 = tail call tailcc i64 @function.0(i64 %duplicate.5, i64 %primitive.8, i64 0, i64 0, i64 0, i64 0, i64 0)
-  ret i64 %result.10
+  %result.22 = tail call tailcc i64 @function.0(i64 %duplicate.5, i64 %primitive.20, i64 0, i64 0, i64 0, i64 0, i64 0)
+  ret i64 %result.22
 }
 
 define internal i64 @module.0() {

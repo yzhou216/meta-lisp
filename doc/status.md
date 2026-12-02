@@ -227,9 +227,12 @@ recursive tail calls in constant memory and a million-element list natively.
 - **Unshared lazy values in tail position.** Forcing a pending thunk that nothing else refers
   to, in tail position, tail calls its closure instead of recording the value, which nobody
   could see. This is what keeps a chain of the prelude's lazy `if` in constant stack.
-- **Most work goes through the runtime.** Arithmetic, field access and the tests of matching
-  are calls into the runtime library, with no inline fast paths. Small integers are tagged
-  words, as designed, and big ones use `num-bigint`.
+- **Most work goes through the runtime.** Field access, the tests of matching and most
+  primitives are calls into the runtime library. Small integers are tagged words, as designed,
+  and big ones use `num-bigint`. Addition, subtraction and multiplication of small integers
+  are inline, through LLVM's intrinsics that report overflow, and so are `%equal` of two words
+  without objects and `%compare` of two small integers; anything else, overflow included,
+  calls the runtime.
 - **Direct calls of known functions.** A call of a function that a recursive group defines,
   with as many arguments as the function takes, calls the function's code directly. A member
   of a group calls the group's other members with its own closure, since they share one
@@ -260,5 +263,5 @@ recursive tail calls in constant memory and a million-element list natively.
 
 ## Not started
 
-Inline fast paths and separate compilation for native code (the rest of M6), the Lean kernel
-model, the language server, and effects.
+Separate compilation for native code (the rest of M6), the Lean kernel model, the language
+server, and effects.

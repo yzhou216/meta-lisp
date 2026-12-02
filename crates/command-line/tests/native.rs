@@ -119,6 +119,18 @@ fn agrees_in(directory: &Path, name: &str, program: &str) {
 #[test]
 fn integers_lists_and_data_agree() {
     agrees(
+        "edges",
+        "largest = 4611686018427387903
+smallest = - 4611686018427387904
+huge = largest * largest
+main =
+  ( (largest + 1, largest + 1 - 1, smallest - 1, smallest - 1 + 1)
+  , (3037000499 * 3037000499, - 3037000499 * 3037000499, largest * 2, smallest * - 1)
+  , (compare 5 huge, compare huge 5, compare (- 3) 2, compare 2 2, huge == huge, 7 == 7, 7 == 8)
+  , (None == None, Some 1 == None, None == Some 1, [] == [1], (huge - huge) == 0) )
+",
+    );
+    agrees(
         "factorial",
         "factorial n = if n == 0 then 1 else n * factorial (n - 1)\nmain = (factorial 20, factorial 30, - 7 / 2, remainder (- 7) 2)\n",
     );
