@@ -305,6 +305,9 @@ impl Module<'_> {
             sources = line.rest;
             let line_path = path.child(index);
             index += 1;
+            if self.is_program_macro(&line.syntax, &state) {
+                state = state.with_macro_call(line.syntax.span.as_ref().or(line.span.as_ref()));
+            }
             let line = NextLine {
                 syntax: self.expand_macros(line.syntax, &state, line_path, &[])?,
                 span: line.span,
@@ -564,6 +567,12 @@ impl Module<'_> {
             }) => Some((module.clone(), *function, *shape)),
             _ => None,
         }
+    }
+
+    /// Whether a tree calls a macro that the program defines, rather than the bundled library.
+    fn is_program_macro(&self, syntax: &Syntax, state: &State) -> bool {
+        self.head_macro(syntax, state)
+            .is_some_and(|(module, _, _)| !self.loader.is_bundled(&module))
     }
 
     /// The tree with calls of macros at its head expanded, until its head names no macro.
@@ -1623,6 +1632,11 @@ impl Module<'_> {
                 // A group led by a macro is a call, even with no arguments, as `(+)` is
                 _ if self.head_macro(syntax, &state).is_some() => {
                     let expanded = self.expand_macros(syntax.clone(), &state, path, &[])?;
+                    let state = if self.is_program_macro(syntax, &state) {
+                        state.with_macro_call(syntax.span.as_ref())
+                    } else {
+                        state
+                    };
                     self.expression(&expanded, state, path.child("expanded"))
                 }
                 [single] if self.head_form(syntax, &state).is_none() => {

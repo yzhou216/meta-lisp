@@ -19,6 +19,8 @@ mod comments;
 mod lisp;
 mod standard;
 
+use std::sync::Arc;
+
 use comments::{
     Comment, Origin, after_leading, blank_line_before, module_comments, place, rendered,
 };
@@ -27,7 +29,7 @@ use meta_lisp_expander::{ExpandedModule, is_macro_function};
 use meta_lisp_kernel::{
     BindingTable, Expression, Fragment, Identifier, Pattern, Resolution, Target, TypeSyntax,
 };
-use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, mixfix_elements};
+use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, SyntaxRule, mixfix_elements};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -268,6 +270,109 @@ impl Unit<'_> {
     }
 }
 
+/// The expressions directly inside an expression, the values of its definitions included.
+fn children(expression: &Expression) -> Vec<&Expression> {
+    match expression {
+        Expression::Apply {
+            function,
+            arguments,
+            ..
+        } => std::iter::once(&**function)
+            .chain(arguments.iter())
+            .collect(),
+        Expression::Lambda { clauses, .. } => clauses
+            .iter()
+            .flat_map(|clause| {
+                std::iter::once(&clause.body)
+                    .chain(clause.guard.iter().map(|guard| &guard.expression))
+            })
+            .collect(),
+        Expression::Let {
+            fragments, body, ..
+        } => fragments
+            .iter()
+            .filter_map(|fragment| match fragment {
+                Fragment::Define { value, .. } => Some(value),
+                _ => None,
+            })
+            .chain([&**body])
+            .collect(),
+        Expression::Record { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expression::Update { record, fields, .. } => std::iter::once(&**record)
+            .chain(fields.iter().map(|(_, value)| value))
+            .collect(),
+        Expression::Field { record, .. } => vec![record],
+        Expression::Annotate { expression, .. } => vec![expression],
+        Expression::Quote { splices, .. } => splices.iter().collect(),
+        Expression::Name(_)
+        | Expression::Literal(..)
+        | Expression::Import { .. }
+        | Expression::Constructor(..) => Vec::new(),
+    }
+}
+
+/// An expression and every expression inside it.
+fn descendants(expression: &Expression) -> Vec<&Expression> {
+    std::iter::once(expression)
+        .chain(children(expression).into_iter().flat_map(descendants))
+        .collect()
+}
+
+/// The syntax rules of the program itself that a module could use: those in scope where it
+/// starts and after each of its steps, without the library's, which the printers know.
+fn program_rules(module: &ExpandedModule) -> Vec<Arc<SyntaxRule>> {
+    let (fragments, body) = parts(module);
+    let nested = fragments
+        .iter()
+        .filter_map(|fragment| match fragment {
+            Fragment::Define { value, .. } => Some(value),
+            _ => None,
+        })
+        .chain(body.iter())
+        .flat_map(descendants)
+        .flat_map(|expression| match expression {
+            Expression::Let { fragments, .. } => fragments.iter().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        });
+    let notations =
+        std::iter::once(&module.notation).chain(fragments.iter().chain(nested).filter_map(
+            |fragment| match fragment {
+                Fragment::Step { notation, .. } => Some(notation),
+                _ => None,
+            },
+        ));
+    let rules = notations
+        .flat_map(|notation| notation.rules.iter().cloned())
+        .filter(|rule| !rule.is_bundled())
+        .collect::<Vec<_>>();
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(index, rule)| {
+            !rules[..*index]
+                .iter()
+                .any(|earlier| Arc::ptr_eq(earlier, rule))
+        })
+        .map(|(_, rule)| rule.clone())
+        .collect()
+}
+
+/// A program rule that introduced a name the expression refers to, if one did.  Printing the
+/// expansion in place of the rule's syntax would change what the name means.
+fn introducing_rule(expression: &Expression, rules: &[Arc<SyntaxRule>]) -> Option<Arc<SyntaxRule>> {
+    descendants(expression)
+        .into_iter()
+        .find_map(|expression| match expression {
+            Expression::Name(name) => name.span.as_ref().and_then(|span| {
+                rules
+                    .iter()
+                    .find(|rule| name.scopes.contains(rule.introduction(span)))
+                    .cloned()
+            }),
+            _ => None,
+        })
+}
+
 fn line_start(text: &str, offset: usize) -> usize {
     text[..offset].rfind('\n').map_or(0, |newline| newline + 1)
 }
@@ -340,6 +445,33 @@ pub(crate) fn print_module<P: Clone>(
                 .starts_with("(%")
         })
     };
+    // Where an item is: from its first token up to the next item
+    let extent = |index: usize| {
+        let end = origins[index + 1..]
+            .iter()
+            .flatten()
+            .next()
+            .map_or(source.text().len(), |next| next.start);
+        origins[index].map(|origin| origin.start..end)
+    };
+    let within = |index: usize, span: &Span| {
+        span.source().path() == source.path()
+            && extent(index).is_some_and(|extent| extent.contains(&span.start()))
+    };
+    // The first macro call within an item.  An expansion cannot stand in for its call, since
+    // its names mean what they meant in the macro's module.
+    let macro_call = |index: usize| {
+        extent(index)?;
+        module.macro_calls.iter().find(|call| within(index, call))
+    };
+    // A syntax rule of the program, rather than one of the library's that the printers know,
+    // which built part of an item and introduced a name there
+    let rules = program_rules(module);
+    let rule_name = |index: usize| match units[index] {
+        Unit::Fragment(Fragment::Define { value, .. }) => introducing_rule(value, &rules),
+        Unit::Body(body) => introducing_rule(body, &rules),
+        Unit::Fragment(_) => None,
+    };
     // An item follows a blank line where the source has one before it or its comments
     let separated = |index: usize, first: Option<usize>| {
         first
@@ -365,12 +497,47 @@ pub(crate) fn print_module<P: Clone>(
             }
             // Text kept as written already holds the comments before it
             let (printed, written) = match mode {
-                Mode::Format if switched || is_raw(index) => (as_written(index), true),
+                Mode::Format
+                    if switched
+                        || is_raw(index)
+                        || macro_call(index).is_some()
+                        || rule_name(index).is_some() =>
+                {
+                    (as_written(index), true)
+                }
                 Mode::Format => match print(&printer, *unit, &placed.inner[index]) {
                     Ok(printed) => (printed, false),
                     Err(_) => (as_written(index), true),
                 },
-                Mode::Convert => (print(&printer, *unit, &placed.inner[index])?, false),
+                Mode::Convert => match (macro_call(index), rule_name(index)) {
+                    (Some(call), _) => {
+                        return Err(Box::new(
+                            Diagnostic::error(
+                                "convert-macro",
+                                "conversion cannot print a macro call in another surface yet",
+                            )
+                            .at(call.clone()),
+                        ));
+                    }
+                    (None, Some(rule)) => {
+                        return Err(Box::new(
+                            Diagnostic::error(
+                                "convert-rule",
+                                format!(
+                                    "conversion cannot print what a syntax rule of `{}` builds in \
+                                     another surface yet",
+                                    rule.origin
+                                        .as_ref()
+                                        .map_or("the program", |origin| origin.source().path())
+                                ),
+                            )
+                            .at_optional(origins[index].map(|origin| {
+                                Span::new(module.source.clone(), origin.start, origin.start)
+                            })),
+                        ));
+                    }
+                    (None, None) => (print(&printer, *unit, &placed.inner[index])?, false),
+                },
             };
             let fragment = match unit {
                 Unit::Fragment(fragment) => Some(*fragment),

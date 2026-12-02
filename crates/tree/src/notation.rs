@@ -11,7 +11,7 @@ use std::sync::Arc;
 use imbl::{HashMap, Vector};
 use meta_lisp_diagnostics::{SourceFile, Span};
 
-use crate::{ScopeSet, Symbol, Syntax};
+use crate::{Scope, ScopeSet, Symbol, Syntax};
 
 /// One token rule, as `%token` declares it.  `%token delimiter "," "."` declares two.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -238,6 +238,34 @@ pub struct SyntaxRule {
 }
 
 impl SyntaxRule {
+    /// The scope that names this rule's expansion at `use_span`, which every name its
+    /// template introduces there carries.  Introduced names are placed at the use, so a
+    /// printer can tell from a name's scopes and span whether this rule introduced it.
+    pub fn introduction(&self, use_span: &Span) -> Scope {
+        let origin = self.origin.as_ref().map(|origin| {
+            (
+                origin.source().path().to_owned(),
+                origin.start(),
+                origin.end(),
+            )
+        });
+        Scope::named((
+            "introduction",
+            origin,
+            self.literals(),
+            use_span.source().path().to_owned(),
+            use_span.start(),
+            use_span.end(),
+        ))
+    }
+
+    /// Whether the rule comes from the library that ships with the compiler.
+    pub fn is_bundled(&self) -> bool {
+        self.origin
+            .as_ref()
+            .is_none_or(|origin| origin.source().path().starts_with("<library>/"))
+    }
+
     /// The literal tokens of the rule in order, which name it for `hide`.
     pub fn literals(&self) -> Vec<Symbol> {
         fn collect(pieces: &[Piece]) -> Vec<Symbol> {

@@ -43,6 +43,12 @@ pub trait ModuleLoader: Sync {
 
     /// How many nested expansions one chain may go through, or `None` for no limit.
     fn depth_limit(&self) -> Option<usize>;
+
+    /// Whether a module is part of the library that ships with the compiler, whose macros the
+    /// printers know how to print.
+    fn is_bundled(&self, _module: &ModuleId) -> bool {
+        false
+    }
 }
 
 /// The arguments of a macro call, as the macro's shape takes them.
@@ -91,6 +97,9 @@ pub struct ExpandedModule {
     pub ends_in_binding: bool,
     /// The notation the module starts in, which surface conversion reads fixities from
     pub notation: Arc<NotationScope>,
+    /// Where the module calls macros.  A printer cannot print an expansion in place of its
+    /// call, since the expansion's names mean what they meant in the macro's module.
+    pub macro_calls: Vec<Span>,
 }
 
 /// A position in the program, hashed, which names the scopes and variables made there.  The
@@ -134,6 +143,19 @@ pub(crate) struct State {
     pub(crate) bindings: BindingTable,
     pub(crate) notation: Arc<NotationScope>,
     pub(crate) imports: Vector<ModuleId>,
+    /// Where the calls expanded so far of macros outside the bundled library are, which the
+    /// printers keep as written
+    pub(crate) macro_calls: Vector<Span>,
+}
+
+impl State {
+    /// This state with one more macro call recorded.
+    pub(crate) fn with_macro_call(self, span: Option<&Span>) -> State {
+        State {
+            macro_calls: self.macro_calls.clone() + span.into_iter().cloned().collect(),
+            ..self
+        }
+    }
 }
 
 /// The module that kernel names come from, which `import "kernel"` returns.
@@ -232,11 +254,13 @@ pub fn expand_module(
             bindings: bind_exports(&BindingTable::new(), &kernel_exports(), &root_scopes, None),
             notation: Arc::new(NotationScope::starting()),
             imports: Vector::new(),
+            macro_calls: Vector::new(),
         },
         Starting::Prelude(prelude) => State {
             bindings: bind_exports(&BindingTable::new(), prelude, &root_scopes, None),
             notation: Arc::new(NotationScope::starting().apply_all(&prelude.notation)),
             imports: Vector::unit(prelude.id.clone()),
+            macro_calls: Vector::new(),
         },
     };
     let module = forms::Module {
@@ -254,5 +278,6 @@ pub fn expand_module(
         imports: state.imports.into_iter().collect(),
         ends_in_binding,
         notation,
+        macro_calls: state.macro_calls.into_iter().collect(),
     })
 }

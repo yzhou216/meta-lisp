@@ -728,6 +728,10 @@ impl ModuleLoader for Session<'_> {
         }
     }
 
+    fn is_bundled(&self, module: &ModuleId) -> bool {
+        bundled(module).is_some()
+    }
+
     fn depth_limit(&self) -> Option<usize> {
         self.manifest.expansion.depth
     }

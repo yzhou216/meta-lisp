@@ -19,7 +19,7 @@ use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_reader::{Item, Token, TokenKind};
 use meta_lisp_tree::{
     Associativity, BlockReference, Fixity, Level, MixfixElement, NotationScope, Piece, Repeat,
-    Scope, ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, rule_continuation_index,
+    ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, rule_continuation_index,
 };
 
 use crate::{
@@ -969,21 +969,7 @@ impl<'context> Parser<'context> {
         bindings: &Bindings,
         use_span: Span,
     ) -> Result<Syntax, Failure> {
-        let origin = rule.origin.as_ref().map(|origin| {
-            (
-                origin.source().path().to_owned(),
-                origin.start(),
-                origin.end(),
-            )
-        });
-        let introduction = Scope::named((
-            "introduction",
-            origin,
-            rule.literals(),
-            use_span.source().path().to_owned(),
-            use_span.start(),
-            use_span.end(),
-        ));
+        let introduction = rule.introduction(&use_span);
         let offset = use_span.start();
         instantiate(rule, bindings, introduction, Some(use_span))
             .map_err(|diagnostic| Failure { diagnostic, offset })
