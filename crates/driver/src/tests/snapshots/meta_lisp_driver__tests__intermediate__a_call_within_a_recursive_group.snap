@@ -100,7 +100,7 @@ join.11:
 
 define internal i64 @module.0() {
 entry:
-  %array.25 = alloca [3 x i64]
+  %array.23 = alloca [3 x i64]
   %slot.0 = alloca i64
   store i64 0, ptr %slot.0
   %slot.1 = alloca i64
@@ -116,60 +116,58 @@ entry:
   %slot.6 = alloca i64
   store i64 0, ptr %slot.6
   store i64 0, ptr %slot.0
-  %duplicate.0 = call i64 @ml_dup(i64 0)
-  %closure.1 = call i64 @ml_closure(ptr @function.0, i64 1, i64 %duplicate.0)
-  store i64 %closure.1, ptr %slot.1
-  %duplicate.2 = call i64 @ml_dup(i64 0)
-  %closure.3 = call i64 @ml_closure(ptr @function.1, i64 1, i64 %duplicate.2)
-  store i64 %closure.3, ptr %slot.2
-  %value.4 = load i64, ptr %slot.1
+  %closure.0 = call i64 @ml_closure(ptr @function.0, i64 1, i64 0)
+  store i64 %closure.0, ptr %slot.1
+  %closure.1 = call i64 @ml_closure(ptr @function.1, i64 1, i64 0)
+  store i64 %closure.1, ptr %slot.2
+  %value.2 = load i64, ptr %slot.1
+  %duplicate.3 = call i64 @ml_dup(i64 %value.2)
+  store i64 %duplicate.3, ptr @global.0
+  %value.4 = load i64, ptr %slot.2
   %duplicate.5 = call i64 @ml_dup(i64 %value.4)
-  store i64 %duplicate.5, ptr @global.0
-  %value.6 = load i64, ptr %slot.2
-  %duplicate.7 = call i64 @ml_dup(i64 %value.6)
-  store i64 %duplicate.7, ptr @global.1
-  %local.8 = load i64, ptr %slot.1
-  %duplicate.9 = call i64 @ml_dup(i64 %local.8)
-  %result.10 = call tailcc i64 @function.0(i64 %duplicate.9, i64 21, i64 0, i64 0, i64 0, i64 0, i64 0)
-  store i64 %result.10, ptr %slot.3
-  %value.11 = load i64, ptr %slot.3
-  %duplicate.12 = call i64 @ml_dup(i64 %value.11)
-  store i64 %duplicate.12, ptr @global.2
-  %local.13 = load i64, ptr %slot.1
+  store i64 %duplicate.5, ptr @global.1
+  %local.6 = load i64, ptr %slot.1
+  %duplicate.7 = call i64 @ml_dup(i64 %local.6)
+  %result.8 = call tailcc i64 @function.0(i64 %duplicate.7, i64 21, i64 0, i64 0, i64 0, i64 0, i64 0)
+  store i64 %result.8, ptr %slot.3
+  %value.9 = load i64, ptr %slot.3
+  %duplicate.10 = call i64 @ml_dup(i64 %value.9)
+  store i64 %duplicate.10, ptr @global.2
+  %local.11 = load i64, ptr %slot.1
+  %duplicate.12 = call i64 @ml_dup(i64 %local.11)
+  store i64 %duplicate.12, ptr %slot.4
+  %local.13 = load i64, ptr %slot.2
   %duplicate.14 = call i64 @ml_dup(i64 %local.13)
-  store i64 %duplicate.14, ptr %slot.4
-  %local.15 = load i64, ptr %slot.2
+  store i64 %duplicate.14, ptr %slot.5
+  %local.15 = load i64, ptr %slot.3
   %duplicate.16 = call i64 @ml_dup(i64 %local.15)
-  store i64 %duplicate.16, ptr %slot.5
-  %local.17 = load i64, ptr %slot.3
+  store i64 %duplicate.16, ptr %slot.6
+  %local.17 = load i64, ptr %slot.4
   %duplicate.18 = call i64 @ml_dup(i64 %local.17)
-  store i64 %duplicate.18, ptr %slot.6
-  %local.19 = load i64, ptr %slot.4
+  %local.19 = load i64, ptr %slot.5
   %duplicate.20 = call i64 @ml_dup(i64 %local.19)
-  %local.21 = load i64, ptr %slot.5
+  %local.21 = load i64, ptr %slot.6
   %duplicate.22 = call i64 @ml_dup(i64 %local.21)
-  %local.23 = load i64, ptr %slot.6
-  %duplicate.24 = call i64 @ml_dup(i64 %local.23)
-  %element.26 = getelementptr inbounds [3 x i64], ptr %array.25, i64 0, i64 0
-  store i64 %duplicate.20, ptr %element.26
-  %element.27 = getelementptr inbounds [3 x i64], ptr %array.25, i64 0, i64 1
-  store i64 %duplicate.22, ptr %element.27
-  %element.28 = getelementptr inbounds [3 x i64], ptr %array.25, i64 0, i64 2
-  store i64 %duplicate.24, ptr %element.28
-  %record.29 = call i64 @ml_record(ptr @shape.0, ptr %array.25)
-  %owned.30 = load i64, ptr %slot.0
+  %element.24 = getelementptr inbounds [3 x i64], ptr %array.23, i64 0, i64 0
+  store i64 %duplicate.18, ptr %element.24
+  %element.25 = getelementptr inbounds [3 x i64], ptr %array.23, i64 0, i64 1
+  store i64 %duplicate.20, ptr %element.25
+  %element.26 = getelementptr inbounds [3 x i64], ptr %array.23, i64 0, i64 2
+  store i64 %duplicate.22, ptr %element.26
+  %record.27 = call i64 @ml_record(ptr @shape.0, ptr %array.23)
+  %owned.28 = load i64, ptr %slot.0
+  call void @ml_drop(i64 %owned.28)
+  %owned.29 = load i64, ptr %slot.1
+  call void @ml_drop(i64 %owned.29)
+  %owned.30 = load i64, ptr %slot.2
   call void @ml_drop(i64 %owned.30)
-  %owned.31 = load i64, ptr %slot.1
+  %owned.31 = load i64, ptr %slot.3
   call void @ml_drop(i64 %owned.31)
-  %owned.32 = load i64, ptr %slot.2
+  %owned.32 = load i64, ptr %slot.4
   call void @ml_drop(i64 %owned.32)
-  %owned.33 = load i64, ptr %slot.3
+  %owned.33 = load i64, ptr %slot.5
   call void @ml_drop(i64 %owned.33)
-  %owned.34 = load i64, ptr %slot.4
+  %owned.34 = load i64, ptr %slot.6
   call void @ml_drop(i64 %owned.34)
-  %owned.35 = load i64, ptr %slot.5
-  call void @ml_drop(i64 %owned.35)
-  %owned.36 = load i64, ptr %slot.6
-  call void @ml_drop(i64 %owned.36)
-  ret i64 %record.29
+  ret i64 %record.27
 }

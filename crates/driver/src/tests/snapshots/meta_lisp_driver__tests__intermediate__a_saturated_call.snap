@@ -79,7 +79,7 @@ join.26:
 
 define internal i64 @module.0() {
 entry:
-  %array.17 = alloca [2 x i64]
+  %array.16 = alloca [2 x i64]
   %slot.0 = alloca i64
   store i64 0, ptr %slot.0
   %slot.1 = alloca i64
@@ -91,43 +91,42 @@ entry:
   %slot.4 = alloca i64
   store i64 0, ptr %slot.4
   store i64 0, ptr %slot.0
-  %duplicate.0 = call i64 @ml_dup(i64 0)
-  %closure.1 = call i64 @ml_closure(ptr @function.0, i64 3, i64 %duplicate.0)
-  store i64 %closure.1, ptr %slot.1
-  %value.2 = load i64, ptr %slot.1
-  %duplicate.3 = call i64 @ml_dup(i64 %value.2)
-  store i64 %duplicate.3, ptr @global.0
-  %local.4 = load i64, ptr %slot.1
-  %duplicate.5 = call i64 @ml_dup(i64 %local.4)
-  %result.6 = call tailcc i64 @function.0(i64 %duplicate.5, i64 3, i64 5, i64 7, i64 0, i64 0, i64 0)
-  store i64 %result.6, ptr %slot.2
-  %value.7 = load i64, ptr %slot.2
-  %duplicate.8 = call i64 @ml_dup(i64 %value.7)
-  store i64 %duplicate.8, ptr @global.1
-  %local.9 = load i64, ptr %slot.1
-  %duplicate.10 = call i64 @ml_dup(i64 %local.9)
-  store i64 %duplicate.10, ptr %slot.3
-  %local.11 = load i64, ptr %slot.2
-  %duplicate.12 = call i64 @ml_dup(i64 %local.11)
-  store i64 %duplicate.12, ptr %slot.4
-  %local.13 = load i64, ptr %slot.3
-  %duplicate.14 = call i64 @ml_dup(i64 %local.13)
-  %local.15 = load i64, ptr %slot.4
-  %duplicate.16 = call i64 @ml_dup(i64 %local.15)
-  %element.18 = getelementptr inbounds [2 x i64], ptr %array.17, i64 0, i64 0
-  store i64 %duplicate.14, ptr %element.18
-  %element.19 = getelementptr inbounds [2 x i64], ptr %array.17, i64 0, i64 1
-  store i64 %duplicate.16, ptr %element.19
-  %record.20 = call i64 @ml_record(ptr @shape.0, ptr %array.17)
-  %owned.21 = load i64, ptr %slot.0
+  %closure.0 = call i64 @ml_closure(ptr @function.0, i64 3, i64 0)
+  store i64 %closure.0, ptr %slot.1
+  %value.1 = load i64, ptr %slot.1
+  %duplicate.2 = call i64 @ml_dup(i64 %value.1)
+  store i64 %duplicate.2, ptr @global.0
+  %local.3 = load i64, ptr %slot.1
+  %duplicate.4 = call i64 @ml_dup(i64 %local.3)
+  %result.5 = call tailcc i64 @function.0(i64 %duplicate.4, i64 3, i64 5, i64 7, i64 0, i64 0, i64 0)
+  store i64 %result.5, ptr %slot.2
+  %value.6 = load i64, ptr %slot.2
+  %duplicate.7 = call i64 @ml_dup(i64 %value.6)
+  store i64 %duplicate.7, ptr @global.1
+  %local.8 = load i64, ptr %slot.1
+  %duplicate.9 = call i64 @ml_dup(i64 %local.8)
+  store i64 %duplicate.9, ptr %slot.3
+  %local.10 = load i64, ptr %slot.2
+  %duplicate.11 = call i64 @ml_dup(i64 %local.10)
+  store i64 %duplicate.11, ptr %slot.4
+  %local.12 = load i64, ptr %slot.3
+  %duplicate.13 = call i64 @ml_dup(i64 %local.12)
+  %local.14 = load i64, ptr %slot.4
+  %duplicate.15 = call i64 @ml_dup(i64 %local.14)
+  %element.17 = getelementptr inbounds [2 x i64], ptr %array.16, i64 0, i64 0
+  store i64 %duplicate.13, ptr %element.17
+  %element.18 = getelementptr inbounds [2 x i64], ptr %array.16, i64 0, i64 1
+  store i64 %duplicate.15, ptr %element.18
+  %record.19 = call i64 @ml_record(ptr @shape.0, ptr %array.16)
+  %owned.20 = load i64, ptr %slot.0
+  call void @ml_drop(i64 %owned.20)
+  %owned.21 = load i64, ptr %slot.1
   call void @ml_drop(i64 %owned.21)
-  %owned.22 = load i64, ptr %slot.1
+  %owned.22 = load i64, ptr %slot.2
   call void @ml_drop(i64 %owned.22)
-  %owned.23 = load i64, ptr %slot.2
+  %owned.23 = load i64, ptr %slot.3
   call void @ml_drop(i64 %owned.23)
-  %owned.24 = load i64, ptr %slot.3
+  %owned.24 = load i64, ptr %slot.4
   call void @ml_drop(i64 %owned.24)
-  %owned.25 = load i64, ptr %slot.4
-  call void @ml_drop(i64 %owned.25)
-  ret i64 %record.20
+  ret i64 %record.19
 }

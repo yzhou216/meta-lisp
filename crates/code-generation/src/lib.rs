@@ -414,9 +414,14 @@ impl Body {
         }
     }
 
-    /// A new reference to a word that is borrowed.
+    /// A new reference to a word that is borrowed.  A constant word is a small integer, a
+    /// constructor without fields or an empty place, never an object, so it needs none.
     fn duplicate(self, word: &str) -> (String, Body) {
-        self.instruction("duplicate", format!("call i64 @ml_dup(i64 {word})"))
+        if word.starts_with('%') {
+            self.instruction("duplicate", format!("call i64 @ml_dup(i64 {word})"))
+        } else {
+            (word.to_owned(), self)
+        }
     }
 
     fn fresh(self, prefix: &str) -> (String, Body) {
