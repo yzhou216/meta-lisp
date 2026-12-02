@@ -79,8 +79,12 @@ mutual
         Context.constructorFields { data, values := [] } name arguments = some (fields, type) →
         ValuesHaveTypes data values fields →
         ValueHasType data (.constructed constructor values) type
+    /-- A record has the labels of its type in order, and the value that field access finds
+    for a label has the type that the record type gives the label -/
     | record {fields types} :
-        FieldValuesHaveTypes data fields types →
+        fields.map (·.1) = types.map (·.1) →
+        (∀ label type value, fieldType types label = some type →
+          (fields.find? (·.1 == label)).map (·.2) = some value → ValueHasType data value type) →
         ValueHasType data (.record fields) (.record (.ofList types))
     | closure {environment parameters result clauses erased type} {context : Context} :
         context.data = data → EnvironmentHasType data environment context.values →

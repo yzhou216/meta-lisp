@@ -92,7 +92,9 @@ theorem text_canonical {data : List DataType} {value : Model.Value}
 theorem record_canonical {data : List DataType} {value : Model.Value} {row : Row}
     (typed : ValueHasType data value (.record row)) :
     ∃ fields types, value = .record fields ∧ row = .ofList types ∧
-      FieldValuesHaveTypes data fields types := by
+      fields.map (·.1) = types.map (·.1) ∧
+      ∀ label type value, fieldType types label = some type →
+        (fields.find? (·.1 == label)).map (·.2) = some value → ValueHasType data value type := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
       ⟨_, _, shape⟩
   · simp [Ty.isArrow] at arrow
@@ -103,7 +105,7 @@ theorem record_canonical {data : List DataType} {value : Model.Value} {row : Row
     cases wrong
   · subst shape
     cases typed with
-    | record fieldsTyped => exact ⟨_, _, rfl, rfl, fieldsTyped⟩
+    | record labels fieldsTyped => exact ⟨_, _, rfl, rfl, labels, fieldsTyped⟩
   · subst shape; cases typed
 
 theorem lazy_canonical {data : List DataType} {value : Model.Value} {type : Ty}
