@@ -88,14 +88,14 @@ mutual
         Clause.monomorphicAll clauses = true →
         erased = Clause.eraseAll data clauses → type = arrows parameters result →
         ValueHasType data (.closure environment erased) type
-    | recursive {values definitions group name scheme} {context : Context} :
+    | recursive {values definitions group name scheme type} {context : Context} :
         context.data = data → EnvironmentHasType data values context.values →
         (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
         DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
         Definition.monomorphicAll definitions = true →
         group = groupOf data definitions →
-        (Group.functions definitions).bindings.lookup name = some scheme →
-        ValueHasType data (.recursive values group name) scheme.body
+        (Group.functions definitions).bindings.lookup name = some scheme → type = scheme.body →
+        ValueHasType data (.recursive values group name) type
     | partialApplication {function earlier parameters later result type} :
         ValueHasType data function (arrows (parameters ++ later) result) →
         function.arity = some (parameters.length + later.length) →

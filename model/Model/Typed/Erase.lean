@@ -20,9 +20,8 @@ namespace Model.Typed
 /-- What the untyped evaluator knows of a constructor: its arity and its position among the
 constructors of its type. -/
 def constructorInfo (data : List DataType) (name : String) : Option Model.Constructor :=
-  data.findSome? fun type =>
-    (type.constructors.zipIdx.find? (·.1.1 == name)).map fun ((_, fields), index) =>
-      { name, arity := fields.length, index }
+  (Context.constructor { data, values := [] } name).map fun (type, fields) =>
+    { name, arity := fields.length, index := (type.constructors.findIdx? (·.1 == name)).getD 0 }
 
 mutual
   def Pattern.erase (data : List DataType) : Pattern → Model.Pattern
