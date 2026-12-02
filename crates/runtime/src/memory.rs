@@ -59,43 +59,53 @@ pub(crate) fn duplicate(word: Word) -> Word {
     word
 }
 
-/// The size of an object as it was allocated, and the objects it refers to.
-fn contents(word: Word) -> (usize, Vec<Word>) {
+/// The size of an object as it was allocated.  The objects it refers to, whose references it
+/// holds, are added to `pending`.
+fn contents(word: Word, pending: &mut Vec<Word>) -> usize {
     match view(word) {
         View::Constructed(_, fields) => {
-            (size_of::<Fields>() + size_of_val(fields), fields.to_vec())
+            pending.extend_from_slice(fields);
+            size_of::<Fields>() + size_of_val(fields)
         }
-        View::Environment(values) => (size_of::<Fields>() + size_of_val(values), values.to_vec()),
-        View::Closure { environment, .. } => (size_of::<Closure>(), vec![environment]),
+        View::Environment(values) => {
+            pending.extend_from_slice(values);
+            size_of::<Fields>() + size_of_val(values)
+        }
+        View::Closure { environment, .. } => {
+            pending.push(environment);
+            size_of::<Closure>()
+        }
         View::Partial {
             target, arguments, ..
-        } => (
-            size_of::<Partial>() + size_of_val(arguments),
-            std::iter::once(target)
-                .chain(arguments.iter().copied())
-                .collect(),
-        ),
+        } => {
+            pending.push(target);
+            pending.extend_from_slice(arguments);
+            size_of::<Partial>() + size_of_val(arguments)
+        }
         View::Thunk {
             state: thunk_state,
             closure,
             value,
-        } => (
-            size_of::<Thunk>(),
-            std::iter::once(closure)
-                .chain((thunk_state == state::DONE).then_some(value))
-                .collect(),
-        ),
-        View::Record(_, values) => (size_of::<Record>() + size_of_val(values), values.to_vec()),
-        View::Text(_) => (size_of::<Text>(), Vec::new()),
-        View::Float(_) => (size_of::<crate::Float>(), Vec::new()),
-        View::Big(_) => (size_of::<Big>(), Vec::new()),
-        View::Integer(_) => (0, Vec::new()),
+        } => {
+            pending.push(closure);
+            pending.extend((thunk_state == state::DONE).then_some(value));
+            size_of::<Thunk>()
+        }
+        View::Record(_, values) => {
+            pending.extend_from_slice(values);
+            size_of::<Record>() + size_of_val(values)
+        }
+        View::Text(_) => size_of::<Text>(),
+        View::Float(_) => size_of::<crate::Float>(),
+        View::Big(_) => size_of::<Big>(),
+        View::Integer(_) => 0,
     }
 }
 
-/// Frees an object whose last reference is gone, and gives back the objects it referred to.
-fn free(word: Word) -> Vec<Word> {
-    let (size, children) = contents(word);
+/// Frees an object whose last reference is gone, and adds the objects it referred to to
+/// `pending`.
+fn free(word: Word, pending: &mut Vec<Word>) {
+    let size = contents(word, pending);
     // SAFETY: the object's last reference is gone, so nothing reads it again; its text or big
     // integer was boxed when it was built, and it was allocated with this size
     unsafe {
@@ -112,25 +122,31 @@ fn free(word: Word) -> Vec<Word> {
         std::alloc::dealloc(word as usize as *mut u8, layout(size));
     }
     LIVE.fetch_sub(1, Ordering::Relaxed);
-    children
+}
+
+/// Whether a value is an object whose last reference this takes away.
+fn last_reference(word: Word) -> bool {
+    is_object(word) && {
+        let header = word as usize as *mut Header;
+        // SAFETY: an object starts with a header, and evaluation runs on one thread
+        unsafe {
+            (*header).references -= 1;
+            (*header).references == 0
+        }
+    }
 }
 
 /// One reference fewer to a value, freeing what nothing refers to any more.
 pub(crate) fn release(word: Word) {
-    // The work list is the clearest way to free a long list without recursion
-    let mut pending = vec![word];
-    while let Some(word) = pending.pop() {
-        if !is_object(word) {
-            continue;
-        }
-        let header = word as usize as *mut Header;
-        // SAFETY: an object starts with a header, and evaluation runs on one thread
-        let remaining = unsafe {
-            (*header).references -= 1;
-            (*header).references
-        };
-        if remaining == 0 {
-            pending.extend(free(word));
+    if last_reference(word) {
+        // The work list is the clearest way to free a long list without recursion, and it is
+        // only made once an object is actually freed
+        let mut pending = Vec::new();
+        free(word, &mut pending);
+        while let Some(child) = pending.pop() {
+            if last_reference(child) {
+                free(child, &mut pending);
+            }
         }
     }
 }
