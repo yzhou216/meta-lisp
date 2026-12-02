@@ -97,4 +97,181 @@ theorem data_constructed {data : List DataType} {value : Model.Value} {name : St
     rw [arrow] at shape
     cases shape
 
+theorem Types.toList_ofList : (types : List Ty) → (Types.ofList types).toList = types
+  | [] => rfl
+  | head :: tail => by simp only [Types.ofList, Types.toList, Types.toList_ofList tail]
+
+/-- The constructor lookup sees only a context's data types. -/
+theorem Context.constructor_data (context : Context) (name : String) :
+    context.constructor name = Context.constructor { data := context.data, values := [] } name :=
+  rfl
+
+theorem Context.constructorFields_data (context : Context) (name : String) (arguments : List Ty) :
+    context.constructorFields name arguments =
+      Context.constructorFields { data := context.data, values := [] } name arguments :=
+  rfl
+
+/-- A constructor that has fields in a data context has runtime information of the same name. -/
+theorem constructorInfo_of_fields {data : List DataType} {name : String} {arguments : List Ty}
+    {fields : List Ty} {type : Ty}
+    (found : Context.constructorFields { data, values := [] } name arguments = some (fields, type)) :
+    ∃ info, constructorInfo data name = some info ∧ info.name = name := by
+  unfold Context.constructorFields at found
+  split at found
+  · rename_i type fields' constructor
+    let info : Model.Constructor :=
+      { name, arity := fields'.length, index := (type.constructors.findIdx? (·.1 == name)).getD 0 }
+    exact ⟨info, by simp [constructorInfo, constructor, info], rfl⟩
+  · contradiction
+
+/-- The runtime information of a constructor carries the constructor's name. -/
+theorem constructorInfo_name {data : List DataType} {name : String} {info : Model.Constructor}
+    (found : constructorInfo data name = some info) : info.name = name := by
+  unfold constructorInfo at found
+  cases constructor : Context.constructor { data, values := [] } name with
+  | none => simp [constructor] at found
+  | some pair =>
+    simp only [constructor, Option.map_some, Option.some.injEq] at found
+    subst found
+    rfl
+
+/-- The type of a constructor's value names the data type and its arguments. -/
+theorem constructorFields_value {context : Context} {name : String} {arguments : List Ty}
+    {fields : List Ty} {type : Ty}
+    (found : context.constructorFields name arguments = some (fields, type)) :
+    ∃ typeName, type = .data typeName (.ofList arguments) := by
+  unfold Context.constructorFields at found
+  split at found
+  · split at found
+    · simp only [Option.some.injEq, Prod.mk.injEq] at found
+      exact ⟨_, found.2.symm⟩
+    · contradiction
+  · contradiction
+
+mutual
+  /-- A well-typed pattern that matches a value of its type binds values of its bindings'
+  types. -/
+  theorem matchPattern_typed {data : List DataType} {context : Context} (same : context.data = data) :
+      (pattern : Pattern) → (type : Ty) → (value : Model.Value) →
+      {bindings : List (String × Scheme)} → {matched : Model.Environment} →
+      patternBindings context pattern type = some bindings →
+      ValueHasType data value type →
+      Model.matchPattern (pattern.erase data) value = some matched →
+      EnvironmentHasType data matched bindings
+    | .wildcard, _, _, _, _, bound, _, found => by
+      simp only [patternBindings, Option.some.injEq] at bound
+      simp only [Pattern.erase, Model.matchPattern, Option.some.injEq] at found
+      subst bound found
+      exact .nil
+    | .variable _, _, _, _, _, bound, typed, found => by
+      simp only [patternBindings, Option.some.injEq] at bound
+      simp only [Pattern.erase, Model.matchPattern, Option.some.injEq] at found
+      subst bound found
+      exact .cons rfl typed .nil
+    | .integer _, type, value, _, _, bound, _, found => by
+      cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
+      subst bound
+      cases value <;> simp only [Pattern.erase, Model.matchPattern, reduceCtorEq] at found
+      split at found
+      · simp only [Option.some.injEq] at found
+        subst found
+        exact .nil
+      · contradiction
+    | .text _, type, value, _, _, bound, _, found => by
+      cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
+      subst bound
+      cases value <;> simp only [Pattern.erase, Model.matchPattern, reduceCtorEq] at found
+      split at found
+      · simp only [Option.some.injEq] at found
+        subst found
+        exact .nil
+      · contradiction
+    | .constructor name arguments, type, value, _, _, bound, typed, found => by
+      cases type with
+      | data typeName typeArguments =>
+        simp only [patternBindings] at bound
+        split at bound
+        · rename_i fields found' _ fieldsFound
+          split at bound
+          · rename_i sameType
+            subst sameType
+            obtain ⟨constructorName, constructor, instantiation, fields', values, shape, info,
+              fieldsFound', valuesTyped⟩ := data_constructed typed
+            subst shape
+            obtain ⟨expected, expectedInfo, expectedName⟩ :=
+              constructorInfo_of_fields (data := data)
+                (by rw [← same, ← Context.constructorFields_data]; exact fieldsFound)
+            simp only [Pattern.erase, expectedInfo, Option.getD_some, Model.matchPattern] at found
+            split at found
+            · rename_i sameName
+              have names : name = constructorName := by
+                rw [← expectedName, ← constructorInfo_name info]
+                simpa using sameName
+              subst names
+              obtain ⟨_, valueShape⟩ := constructorFields_value fieldsFound'
+              simp only [Ty.data.injEq] at valueShape
+              have arguments' : instantiation = typeArguments.toList := by
+                rw [valueShape.2, Types.toList_ofList]
+              subst arguments'
+              rw [Context.constructorFields_data, same, fieldsFound'] at fieldsFound
+              simp only [Option.some.injEq, Prod.mk.injEq] at fieldsFound
+              rw [fieldsFound.1] at valuesTyped
+              exact matchAll_typed same arguments fields values bound valuesTyped found
+            · contradiction
+          · contradiction
+        · contradiction
+      | _ => simp [patternBindings] at bound
+    | .as name pattern, type, value, _, _, bound, typed, found => by
+      simp only [patternBindings] at bound
+      cases inner : patternBindings context pattern type with
+      | none => simp [inner] at bound
+      | some innerBindings =>
+        simp only [inner, Option.map_some, Option.some.injEq] at bound
+        subst bound
+        simp only [Pattern.erase, Model.matchPattern] at found
+        cases innerMatch : Model.matchPattern (pattern.erase data) value with
+        | none => simp [innerMatch] at found
+        | some innerMatched =>
+          simp only [innerMatch, Option.map_some, Option.some.injEq] at found
+          subst found
+          exact .cons rfl typed (matchPattern_typed same pattern type value inner typed innerMatch)
+
+  /-- Well-typed patterns that match values of their types bind values of their bindings'
+  types. -/
+  theorem matchAll_typed {data : List DataType} {context : Context} (same : context.data = data) :
+      (patterns : List Pattern) → (types : List Ty) → (values : List Model.Value) →
+      {bindings : List (String × Scheme)} → {matched : Model.Environment} →
+      patternsBindings context patterns types = some bindings →
+      ValuesHaveTypes data values types →
+      Model.matchAll (Pattern.eraseAll data patterns) values = some matched →
+      EnvironmentHasType data matched bindings
+    | [], [], [], _, _, bound, _, found => by
+      simp only [patternsBindings, Option.some.injEq] at bound
+      simp only [Pattern.eraseAll, Model.matchAll, Option.some.injEq] at found
+      subst bound found
+      exact .nil
+    | pattern :: patterns, type :: types, value :: values, _, _, bound, typed, found => by
+      cases typed with
+      | cons valueTyped valuesTyped =>
+        simp only [patternsBindings] at bound
+        split at bound
+        · rename_i firstBindings otherBindings first others
+          simp only [Option.some.injEq] at bound
+          subst bound
+          simp only [Pattern.eraseAll, Model.matchAll] at found
+          split at found
+          · rename_i firstMatched otherMatched firstMatch otherMatch
+            simp only [Option.some.injEq] at found
+            subst found
+            exact EnvironmentHasType.append
+              (matchAll_typed same patterns types values others valuesTyped otherMatch)
+              (matchPattern_typed same pattern type value first valueTyped firstMatch)
+          · contradiction
+        · contradiction
+    | [], _ :: _, _, _, _, bound, _, _ => by simp [patternsBindings] at bound
+    | _ :: _, [], _, _, _, bound, _, _ => by simp [patternsBindings] at bound
+    | [], [], _ :: _, _, _, _, typed, _ => by cases typed
+    | _ :: _, _ :: _, [], _, _, _, typed, _ => by cases typed
+end
+
 end Model.Typed

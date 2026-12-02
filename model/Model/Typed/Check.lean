@@ -40,13 +40,15 @@ def Context.constructor (context : Context) (name : String) :
 /-- The types of a constructor's fields and of its value, when its data type's parameters
 stand for `arguments`. -/
 def Context.constructorFields (context : Context) (name : String) (arguments : List Ty) :
-    Option (List Ty × Ty) := do
-  let (type, fields) ← context.constructor name
-  if type.parameters.length = arguments.length then
-    let substitution := type.parameters.zip arguments
-    some (fields.map (·.substitute substitution), .data type.name (.ofList arguments))
-  else
-    none
+    Option (List Ty × Ty) :=
+  match context.constructor name with
+  | some (type, fields) =>
+    if type.parameters.length = arguments.length then
+      some (fields.map (·.substitute (type.parameters.zip arguments)),
+        .data type.name (.ofList arguments))
+    else
+      none
+  | none => none
 
 /-- The schemes of the primitives that the typed core covers. -/
 def primitiveScheme (name : String) : Option Scheme :=
@@ -119,10 +121,10 @@ mutual
   def patternsBindings (context : Context) :
       List Pattern → List Ty → Option (List (String × Scheme))
     | [], [] => some []
-    | pattern :: patterns, type :: types => do
-      let first ← patternBindings context pattern type
-      let others ← patternsBindings context patterns types
-      some (first ++ others)
+    | pattern :: patterns, type :: types =>
+      match patternBindings context pattern type, patternsBindings context patterns types with
+      | some first, some others => some (first ++ others)
+      | _, _ => none
     | _, _ => none
 end
 

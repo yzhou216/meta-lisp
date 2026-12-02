@@ -236,10 +236,10 @@ mutual
 
   def matchAll : List Pattern → List Value → Option Environment
     | [], [] => some []
-    | pattern :: patterns, value :: values => do
-      let first ← matchPattern pattern value
-      let others ← matchAll patterns values
-      some (first ++ others)
+    | pattern :: patterns, value :: values =>
+      match matchPattern pattern value, matchAll patterns values with
+      | some first, some others => some (first ++ others)
+      | _, _ => none
     | _, _ => none
 
   def matchFirst : List Pattern → Value → Option Environment
