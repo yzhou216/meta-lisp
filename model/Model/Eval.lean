@@ -42,6 +42,18 @@ inductive Value where
 
 abbrev Environment := List (String × Value)
 
+/-- A field among fields sorted by label, before the first with a greater label. -/
+def insertByLabel {α : Type} (field : String × α) : List (String × α) → List (String × α)
+  | [] => [field]
+  | first :: rest =>
+    if field.1 ≤ first.1 then field :: first :: rest else first :: insertByLabel field rest
+
+/-- Fields sorted by label, as records keep them.  The type checker sorts the types of a
+record's fields the same way. -/
+def sortByLabel {α : Type} : List (String × α) → List (String × α)
+  | [] => []
+  | field :: fields => insertByLabel field (sortByLabel fields)
+
 /-- Why evaluation stopped without a value. -/
 inductive Failure where
   /-- The program aborted, as `%abort` and division by zero do -/
@@ -262,7 +274,7 @@ mutual
         eval fuel (withGroup values group) body
       | .record fields => do
         let values ← evalFields fuel environment fields
-        pure (.record (values.mergeSort fun left right => decide (left.1 ≤ right.1)))
+        pure (.record (sortByLabel values))
       | .field record label => do
         match ← eval fuel environment record with
         | .record fields => lookup fields label

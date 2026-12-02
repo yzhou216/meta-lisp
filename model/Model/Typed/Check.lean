@@ -4,6 +4,7 @@ SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
+import Model.Eval
 import Model.Typed.Syntax
 
 /-!
@@ -63,6 +64,22 @@ def primitiveScheme (name : String) : Option Scheme :=
   | "%abort" => some { variables := ["a"], body := .arrow .string (.variable "a") }
   | _ => none
 
+/-- Whether `%equal` and `%compare` accept values of a type.  The core admits integers and
+strings; the equality admission of data types and records is still to come. -/
+def admitsEquality : Ty → Bool
+  | .integer | .string => true
+  | _ => false
+
+/-- Whether a primitive may be used at an instantiation: a comparison only at a type with
+equality. -/
+def admitted (name : String) (instantiation : List Ty) : Bool :=
+  if name = "%equal" ∨ name = "%compare" then instantiation.all admitsEquality else true
+
+/-- Whether a term is a lambda, as each definition of a group of functions must be. -/
+def Term.isLambda : Term → Bool
+  | .lambda .. => true
+  | _ => false
+
 /-- The type of applying a function of type `function` to arguments of types `arguments`. -/
 def applied : Ty → List Ty → Option Ty
   | function, [] => some function
@@ -72,7 +89,7 @@ def applied : Ty → List Ty → Option Ty
 
 /-- Fields sorted by label, as a record type keeps them. -/
 def sortFields (fields : List (String × Ty)) : List (String × Ty) :=
-  fields.mergeSort fun left right => decide (left.1 ≤ right.1)
+  Model.sortByLabel fields
 
 /-- Whether no two fields share a label. -/
 def distinctLabels (fields : List (String × Ty)) : Bool :=
@@ -119,7 +136,10 @@ mutual
     | .constructor name instantiation =>
       (context.constructorFields name instantiation).map fun (fields, value) => arrows fields value
     | .primitive name instantiation =>
-      (primitiveScheme name).bind (·.instantiate instantiation)
+      if admitted name instantiation then
+        (primitiveScheme name).bind (·.instantiate instantiation)
+      else
+        none
     | .lambda parameters result clauses =>
       if !parameters.isEmpty && !clauses.isEmpty &&
           checkClauses context parameters result clauses then
@@ -210,7 +230,11 @@ mutual
     | [] => some context
     | .functions definitions :: groups =>
       let inner := context.extend (Group.functions definitions).bindings
-      if checkDefinitions inner definitions then checkGroups inner groups else none
+      if (definitions.all fun (.mk _ _ value) => value.isLambda) &&
+          checkDefinitions inner definitions then
+        checkGroups inner groups
+      else
+        none
     | .value (.mk name scheme value) :: groups =>
       if infer context value = some scheme.body then
         checkGroups (context.extend [(name, scheme)]) groups

@@ -30,6 +30,7 @@ mutual
         context.constructorFields name instantiation = some (fields, value) →
         HasType context (.constructor name instantiation) (arrows fields value)
     | primitive {context name instantiation scheme type} :
+        admitted name instantiation = true →
         primitiveScheme name = some scheme → scheme.instantiate instantiation = some type →
         HasType context (.primitive name instantiation) type
     | lambda {context parameters result clauses} :
@@ -94,6 +95,7 @@ mutual
   inductive GroupsHaveTypes : Context → List Group → Context → Prop
     | nil {context} : GroupsHaveTypes context [] context
     | functions {context definitions groups inner} :
+        (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
         DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
         GroupsHaveTypes (context.extend (Group.functions definitions).bindings) groups inner →
         GroupsHaveTypes context (.functions definitions :: groups) inner
@@ -131,11 +133,14 @@ mutual
         exact .constructor fields
     | context, .primitive name instantiation, type, found => by
       simp only [infer] at found
-      cases scheme : primitiveScheme name with
-      | none => simp [scheme] at found
-      | some scheme' =>
-        simp only [scheme, Option.bind_some] at found
-        exact .primitive scheme found
+      split at found
+      · rename_i allowed
+        cases scheme : primitiveScheme name with
+        | none => simp [scheme] at found
+        | some scheme' =>
+          simp only [scheme, Option.bind_some] at found
+          exact .primitive allowed scheme found
+      · contradiction
     | context, .lambda parameters result clauses, type, found => by
       simp only [infer] at found
       split at found
@@ -287,7 +292,8 @@ mutual
       simp only [checkGroups] at checked
       split at checked
       · rename_i accepted
-        exact .functions (checkDefinitions_sound _ definitions accepted)
+        simp only [Bool.and_eq_true] at accepted
+        exact .functions accepted.1 (checkDefinitions_sound _ definitions accepted.2)
           (checkGroups_sound _ groups inner checked)
       · contradiction
     | context, .value (.mk name scheme value) :: groups, inner, checked => by
