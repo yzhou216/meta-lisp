@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Integers of any size and floats.  An integer that fits in 63 bits is a small integer word,
-//! and any other is a big integer object, so every integer has one representation.
+//! and any other is a big integer object, so every integer has one representation.  The
+//! operations consume their arguments, and the equality tests that patterns use borrow them.
 
 use std::ffi::c_char;
 
@@ -11,7 +12,10 @@ use num_bigint::BigInt;
 use num_integer::Integer as _;
 use num_traits::{FromPrimitive, ToPrimitive, Zero};
 
-use crate::{Big, Float, Header, View, Word, c_text, fail, kind, object, text::text_word, view};
+use crate::{
+    Big, Float, Header, View, Word, c_text, fail, kind, memory::release, object, text::text_word,
+    view,
+};
 
 const SMALL_MINIMUM: i64 = -(1 << 62);
 const SMALL_MAXIMUM: i64 = (1 << 62) - 1;
@@ -29,10 +33,7 @@ pub(crate) fn integer_word(value: BigInt) -> Word {
         }
         _ => object(
             Big {
-                header: Header {
-                    kind: kind::BIG,
-                    extra: 0,
-                },
+                header: Header::new(kind::BIG, 0),
                 value: Box::into_raw(Box::new(value)),
             },
             &[],
@@ -61,10 +62,7 @@ fn float(word: Word) -> f64 {
 pub extern "C" fn ml_float(value: f64) -> Word {
     object(
         Float {
-            header: Header {
-                kind: kind::FLOAT,
-                extra: 0,
-            },
+            header: Header::new(kind::FLOAT, 0),
             value,
         },
         &[],
@@ -89,13 +87,31 @@ fn arithmetic(
     small_operation: fn(i64, i64) -> Option<i64>,
     big_operation: fn(&BigInt, &BigInt) -> BigInt,
 ) -> Word {
-    match (view(left), view(right)) {
+    let result = match (view(left), view(right)) {
         (View::Integer(a), View::Integer(b)) => match small_operation(a, b) {
             Some(result) if (SMALL_MINIMUM..=SMALL_MAXIMUM).contains(&result) => small(result),
             _ => integer_word(big_operation(&BigInt::from(a), &BigInt::from(b))),
         },
         _ => integer_word(big_operation(&integer(left), &integer(right))),
-    }
+    };
+    release(left);
+    release(right);
+    result
+}
+
+/// A float operation's result, consuming its operands.
+fn floating(left: Word, right: Word, operation: fn(f64, f64) -> f64) -> Word {
+    let result = ml_float(operation(float(left), float(right)));
+    release(left);
+    release(right);
+    result
+}
+
+/// A unary operation's result, consuming its operand.
+fn consuming(value: Word, operation: impl FnOnce(Word) -> Word) -> Word {
+    let result = operation(value);
+    release(value);
+    result
 }
 
 fn nonzero(divisor: Word) {
@@ -138,7 +154,7 @@ pub extern "C" fn ml_integer_remainder(left: Word, right: Word) -> Word {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_integer_to_string(value: Word) -> Word {
-    text_word(integer(value).to_string())
+    consuming(value, |value| text_word(integer(value).to_string()))
 }
 
 /// Whether two integers are equal, as 1 or 0, for literal patterns.
@@ -149,38 +165,41 @@ pub extern "C" fn ml_integer_equal(left: Word, right: Word) -> u64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_add(left: Word, right: Word) -> Word {
-    ml_float(float(left) + float(right))
+    floating(left, right, |a, b| a + b)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_subtract(left: Word, right: Word) -> Word {
-    ml_float(float(left) - float(right))
+    floating(left, right, |a, b| a - b)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_multiply(left: Word, right: Word) -> Word {
-    ml_float(float(left) * float(right))
+    floating(left, right, |a, b| a * b)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_divide(left: Word, right: Word) -> Word {
-    ml_float(float(left) / float(right))
+    floating(left, right, |a, b| a / b)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_square_root(value: Word) -> Word {
-    ml_float(float(value).sqrt())
+    consuming(value, |value| ml_float(float(value).sqrt()))
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_from_integer(value: Word) -> Word {
-    ml_float(integer(value).to_f64().unwrap_or(f64::NAN))
+    consuming(value, |value| {
+        ml_float(integer(value).to_f64().unwrap_or(f64::NAN))
+    })
 }
 
 /// The integer part of a float, which an infinity or a NaN does not have.
 #[unsafe(no_mangle)]
-pub extern "C" fn ml_float_truncate(value: Word) -> Word {
-    let value = float(value);
+pub extern "C" fn ml_float_truncate(word: Word) -> Word {
+    let value = float(word);
+    release(word);
     match BigInt::from_f64(value.trunc()) {
         Some(truncated) if value.is_finite() => integer_word(truncated),
         _ => fail(&format!(
@@ -192,7 +211,9 @@ pub extern "C" fn ml_float_truncate(value: Word) -> Word {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_float_to_string(value: Word) -> Word {
-    text_word(crate::text::float_literal(float(value)))
+    consuming(value, |value| {
+        text_word(crate::text::float_literal(float(value)))
+    })
 }
 
 /// Whether two floats are equal, as 1 or 0, for literal patterns.

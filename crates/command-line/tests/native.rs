@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Native code against the interpreter: each program built with `mlisp build` prints the same
-//! output and exits with the same status as under `mlisp run`.
+//! output and exits with the same status as under `mlisp run`, and a program that finishes
+//! leaves no object alive once its globals are released.
 //!
 //! The tests need `clang`, or the compiler `MLISP_CLANG` names, and the runtime library next to
 //! the `mlisp` that cargo built for them, which a build of the whole workspace makes.
@@ -45,7 +46,18 @@ fn shown(output: &Output) -> String {
     )
 }
 
-/// Builds a program and runs it, returning its output.
+/// Asserts that a program that finished left no object alive, as its leak check reports.
+fn freed_everything(name: &str, output: &Output) {
+    if output.status.success() {
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("mlisp: 0 objects are alive at exit"),
+            "{name} leaked:\n{}",
+            shown(output)
+        );
+    }
+}
+
+/// Builds a program and runs it with the leak check, returning its output.
 fn native(directory: &Path, name: &str, program: &str) -> Output {
     runtime_is_built();
     let source = directory.join(format!("{name}.mlisp"));
@@ -63,9 +75,12 @@ fn native(directory: &Path, name: &str, program: &str) -> Output {
         "building {name} failed:\n{}",
         shown(&build)
     );
-    Command::new(&executable)
+    let output = Command::new(&executable)
+        .env("MLISP_LEAK_CHECK", "1")
         .output()
-        .expect("the program runs")
+        .expect("the program runs");
+    freed_everything(name, &output);
+    output
 }
 
 /// Runs a program in the interpreter and natively, and compares what they print and how they

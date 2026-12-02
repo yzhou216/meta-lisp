@@ -3,11 +3,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Records.  A record points to its shape, the sorted list of its labels, which generated code
-//! emits as constant data, and holds one value for each label in that order.
+//! emits as constant data, and holds one value for each label in that order.  The operations
+//! consume the record and the values they are given.
 
 use std::ffi::c_char;
 
-use crate::{Header, Record, Shape, View, Word, arguments, c_text, fail, kind, object, view};
+use crate::{
+    Header, Record, Shape, View, Word, arguments, c_text, fail, kind,
+    memory::{duplicate, release},
+    object, view,
+};
 
 /// A record of a shape and its values, in the shape's order.
 #[unsafe(no_mangle)]
@@ -15,10 +20,7 @@ pub unsafe extern "C" fn ml_record(shape: *const Shape, values: *const Word) -> 
     // SAFETY: generated shapes are constant data with `count` labels
     let count = unsafe { (*shape).count };
     let header = Record {
-        header: Header {
-            kind: kind::RECORD,
-            extra: 0,
-        },
+        header: Header::new(kind::RECORD, 0),
         shape,
     };
     // SAFETY: generated code passes one value for each label of the shape
@@ -38,12 +40,14 @@ fn position(labels: &[*const c_char], label: &str) -> Option<usize> {
 pub unsafe extern "C" fn ml_record_get(record: Word, label: *const c_char) -> Word {
     // SAFETY: generated labels are NUL-terminated UTF-8 constants
     let label = unsafe { c_text(label) };
-    match view(record) {
+    let field = match view(record) {
         View::Record(labels, values) => position(labels, label)
-            .map(|index| values[index])
+            .map(|index| duplicate(values[index]))
             .unwrap_or_else(|| fail(&format!("a record without the field `{label}`"))),
         _ => fail("a value that is not a record where a field was read"),
-    }
+    };
+    release(record);
+    field
 }
 
 /// A record with some fields replaced, keeping its shape.
@@ -69,12 +73,14 @@ pub unsafe extern "C" fn ml_record_update(
                 .map(|(label, value)| {
                     // SAFETY: shapes hold NUL-terminated UTF-8 labels from generated data
                     let name = unsafe { c_text(*label) };
-                    position(changed_labels, name).map_or(*value, |index| changed_values[index])
+                    position(changed_labels, name)
+                        .map_or_else(|| duplicate(*value), |index| changed_values[index])
                 })
                 .collect::<Vec<_>>();
             // SAFETY: the record's header is followed by a pointer to its shape, as
             // `ml_record` wrote it
             let shape = unsafe { (*(record as usize as *const Record)).shape };
+            release(record);
             // SAFETY: `updated` holds one value for each label of the shape
             unsafe { ml_record(shape, updated.as_ptr()) }
         }

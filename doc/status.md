@@ -212,12 +212,20 @@ library they link against, the one crate that uses `unsafe`. Every function uses
 convention `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`, and every call goes through generated
 `ml_apply.N` functions that tail call the callee, so tail calls take no stack whether the callee
 is known or not. The tests in `crates/command-line/tests/native.rs` build programs and compare
-them with the interpreter, and run ten million mutually recursive tail calls and a
-million-element list natively.
+them with the interpreter, check that no object is alive at exit, and run ten million mutually
+recursive tail calls in constant memory and a million-element list natively.
 
-- **No reclamation yet.** Objects are allocated and never freed, so reference counting, the leak
-  check of M6 and the work-list `drop` are still to come. Ten million calls through the
-  prelude's lazy `if` take about 3 GB.
+- **Reference counting, not Perceus.** Objects count their references and are freed through a
+  work list, so a long list frees without recursion. The counts are not the precise ones of
+  Perceus: every read of a variable takes a reference, and a function drops its owned slots
+  and its closure when it returns or makes a tail call, so a value lives until the end of the
+  function that holds it. Pattern variables borrow from the value matched. With
+  `MLISP_LEAK_CHECK` set, a program releases its globals at exit and reports the objects still
+  alive, which is 0 for the test programs; a recursive group whose value holds the group's own
+  functions is the one cycle, and is leaked.
+- **Unshared lazy values in tail position.** Forcing a pending thunk that nothing else refers
+  to, in tail position, tail calls its closure instead of recording the value, which nobody
+  could see. This is what keeps a chain of the prelude's lazy `if` in constant stack.
 - **Everything goes through the runtime.** Arithmetic, field access, matching and application
   are calls into the runtime library, with no inline fast paths and no direct calls of known
   functions. Small integers are tagged words, as designed, and big ones use `num-bigint`.
@@ -241,5 +249,5 @@ million-element list natively.
 
 ## Not started
 
-Reference counting, decision trees and separate compilation for native code (the rest of M6),
-the Lean kernel model, the language server, and effects.
+Decision trees, inline fast paths, direct calls of known functions and separate compilation for
+native code (the rest of M6), the Lean kernel model, the language server, and effects.

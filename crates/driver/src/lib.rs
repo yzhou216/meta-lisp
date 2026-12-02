@@ -67,6 +67,9 @@ const BUNDLED: &[(&str, &str)] = &[
     ),
 ];
 
+/// The stack of the thread that lowers a program and generates its code.
+const NATIVE_STACK: usize = 1 << 30;
+
 /// The starting scope of a project with `prelude = "lisp"`: the standard prelude's values with
 /// the Lisp layer's notation.  It is not a module of its own.
 const LISP_PRELUDE: &str = "lisp/prelude";
@@ -216,8 +219,24 @@ impl<'sources> Session<'sources> {
             .map(|compiled| &compiled.resolved)
             .chain([&main.resolved])
             .collect::<Vec<_>>();
-        let program = meta_lisp_lowering::lower(&modules, modules.len() - 1)?;
-        meta_lisp_code_generation::generate(&program)
+        // A module's code nests one level for each of its top-level definitions, and lowering
+        // and code generation walk it recursively, so they run with room for deep nesting
+        std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .stack_size(NATIVE_STACK)
+                .spawn_scoped(scope, || {
+                    let program = meta_lisp_lowering::lower(&modules, modules.len() - 1)?;
+                    meta_lisp_code_generation::generate(&program)
+                })
+                .map_err(|error| {
+                    Box::new(Diagnostic::error(
+                        "internal",
+                        format!("the native compiler's thread could not start: {error}"),
+                    ))
+                })?
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
     }
 
     /// The modules to initialize before a program's main module: `order` with a module and the

@@ -11,6 +11,7 @@ use std::{cmp::Ordering, ops::ControlFlow};
 
 use crate::{
     View, Word, c_text, descriptor, fail,
+    memory::release,
     numbers::{integer, small},
     view,
 };
@@ -95,16 +96,24 @@ fn compare(first: Word, second: Word) -> Ordering {
     }
 }
 
+/// The order of two values, consuming them.
+fn ordered(left: Word, right: Word) -> Ordering {
+    let ordering = compare(left, right);
+    release(left);
+    release(right);
+    ordering
+}
+
 /// Whether two values are equal, as the integer 1 or 0.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_equal(left: Word, right: Word) -> Word {
-    small(i64::from(compare(left, right) == Ordering::Equal))
+    small(i64::from(ordered(left, right) == Ordering::Equal))
 }
 
 /// The order of two values, as the integer -1, 0 or 1.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_compare(left: Word, right: Word) -> Word {
-    small(match compare(left, right) {
+    small(match ordered(left, right) {
         Ordering::Less => -1,
         Ordering::Equal => 0,
         Ordering::Greater => 1,

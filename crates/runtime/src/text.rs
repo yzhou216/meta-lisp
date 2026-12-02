@@ -2,10 +2,12 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Strings, which are UTF-8 and counted in Unicode scalar values, as in the interpreter.
+//! Strings, which are UTF-8 and counted in Unicode scalar values, as in the interpreter.  The
+//! operations consume their arguments, and the equality test that patterns use borrows them.
 
 use crate::{
     Header, Text, View, Word, fail, kind,
+    memory::release,
     numbers::{integer, small},
     object, view,
 };
@@ -14,10 +16,7 @@ use crate::{
 pub(crate) fn text_word(text: String) -> Word {
     object(
         Text {
-            header: Header {
-                kind: kind::TEXT,
-                extra: 0,
-            },
+            header: Header::new(kind::TEXT, 0),
             text: Box::into_raw(text.into_boxed_str()),
         },
         &[],
@@ -45,12 +44,17 @@ pub unsafe extern "C" fn ml_text(bytes: *const u8, length: u64) -> Word {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_string_append(left: Word, right: Word) -> Word {
-    text_word(format!("{}{}", text(left), text(right)))
+    let result = text_word(format!("{}{}", text(left), text(right)));
+    release(left);
+    release(right);
+    result
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_string_length(value: Word) -> Word {
-    small(text(value).chars().count() as i64)
+    let length = small(text(value).chars().count() as i64);
+    release(value);
+    length
 }
 
 /// The byte offset of a character position, which may be the end of the string.
@@ -89,7 +93,11 @@ pub extern "C" fn ml_string_slice(value: Word, start: Word, end: Word) -> Word {
             integer(end)
         ));
     }
-    text_word(whole[from..to].to_owned())
+    let result = text_word(whole[from..to].to_owned());
+    release(value);
+    release(start);
+    release(end);
+    result
 }
 
 /// Whether two strings are equal, as 1 or 0, for literal patterns.

@@ -12,6 +12,13 @@
 //! and over-saturated application and use `tailcc` throughout, so a call in tail position is a
 //! jump however many applications it passes through.  Local slots are `alloca`s, which LLVM
 //! turns into registers.
+//!
+//! Values are reference counted, and the code follows the runtime's convention: a function
+//! owns its arguments and its closure, and runtime operations consume what they are given.
+//! Every read of a variable takes a new reference, and a function drops its owned slots and
+//! its closure before it returns or makes a tail call.  Slots start at 0, which dropping
+//! ignores, so a slot the path never bound costs nothing.  Variables that patterns bind borrow
+//! from the value matched, which stays owned until the function ends.
 
 use imbl::{HashMap, Vector};
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
@@ -21,7 +28,9 @@ use meta_lisp_lowering::{Clause, Code, MOST_PARAMETERS, Pattern, Program};
 /// The runtime functions generated code calls, with their LLVM signatures.
 const DECLARATIONS: &str = "\
 declare void @ml_init(ptr, i64)
-declare i32 @ml_run(ptr)
+declare i32 @ml_run(ptr, ptr)
+declare i64 @ml_dup(i64)
+declare void @ml_drop(i64)
 declare i64 @ml_abort(i64)
 declare i64 @ml_abort_literal(ptr)
 declare i64 @ml_construct(i64, i64, ptr)
@@ -36,13 +45,13 @@ declare i64 @ml_function_kind(i64)
 declare i64 @ml_arity(i64)
 declare ptr @ml_code(i64)
 declare i64 @ml_partial(i64, i64, ptr)
-declare i64 @ml_partial_target(i64)
+declare i64 @ml_partial_unpack(i64, ptr)
 declare i64 @ml_partial_count(i64)
-declare void @ml_partial_fill(i64, ptr)
 declare i64 @ml_thunk(i64)
 declare i64 @ml_force_begin(i64)
 declare i64 @ml_force_end(i64, i64)
 declare i64 @ml_forced(i64)
+declare i64 @ml_force_unshared(i64)
 declare i64 @ml_float(double)
 declare i64 @ml_integer_parse(ptr)
 declare i64 @ml_integer_equal(i64, i64)
@@ -222,6 +231,10 @@ struct Body {
     /// `alloca`s for the entry block, found while emitting
     allocas: Vector<String>,
     constants: Constants,
+    /// The slots the function owns, which it drops before it returns
+    owned: Vector<String>,
+    /// Whether the function has a closure of its own to drop
+    has_self: bool,
 }
 
 impl Body {
@@ -231,7 +244,52 @@ impl Body {
             next: 0,
             allocas: Vector::new(),
             constants,
+            owned: Vector::new(),
+            has_self: false,
         }
+    }
+
+    /// A body for a function that owns these slots, and its closure when `has_self` holds.
+    fn owning(
+        constants: Constants,
+        owned: impl IntoIterator<Item = String>,
+        has_self: bool,
+    ) -> Self {
+        Self {
+            owned: owned.into_iter().collect(),
+            has_self,
+            ..Self::new(constants)
+        }
+    }
+
+    /// An owned slot of the emitting code's own, for a value it computes and matches.
+    fn temporary(self) -> (String, Body) {
+        let (name, body) = self.alloca("temporary", "i64");
+        let body = Body {
+            allocas: body.allocas + Vector::unit(format!("  store i64 0, ptr {name}")),
+            owned: body.owned + Vector::unit(name.clone()),
+            ..body
+        };
+        (name, body)
+    }
+
+    /// Drops what the function owns, before it returns or makes a tail call.
+    fn release(self) -> Body {
+        let owned = self.owned.clone();
+        let body = owned.iter().fold(self, |body, slot| {
+            let (value, body) = body.instruction("owned", format!("load i64, ptr {slot}"));
+            body.line(format!("call void @ml_drop(i64 {value})"))
+        });
+        if body.has_self {
+            body.line("call void @ml_drop(i64 %self)".to_owned())
+        } else {
+            body
+        }
+    }
+
+    /// A new reference to a word that is borrowed.
+    fn duplicate(self, word: &str) -> (String, Body) {
+        self.instruction("duplicate", format!("call i64 @ml_dup(i64 {word})"))
     }
 
     fn fresh(self, prefix: &str) -> (String, Body) {
@@ -462,11 +520,12 @@ fn apply_function(count: usize, constants: Constants) -> (String, Constants) {
     let body = saturate(body, "partial", &remaining, &|body: Body| {
         // The partial application's arguments, then these, fill the target's parameters
         let (buffer, body) = body.alloca("buffer", &format!("[{} x i64]", 2 * MOST_PARAMETERS));
-        let (target, body) =
-            body.instruction("target", "call i64 @ml_partial_target(i64 %f)".to_owned());
         let (held, body) =
             body.instruction("held", "call i64 @ml_partial_count(i64 %f)".to_owned());
-        let body = body.line(format!("call void @ml_partial_fill(i64 %f, ptr {buffer})"));
+        let (target, body) = body.instruction(
+            "target",
+            format!("call i64 @ml_partial_unpack(i64 %f, ptr {buffer})"),
+        );
         let body = arguments
             .iter()
             .enumerate()
@@ -520,10 +579,11 @@ fn force_function(constants: Constants) -> (String, Constants) {
         .line("%pending = icmp ne i64 %closure, 0".to_owned())
         .line("br i1 %pending, label %run, label %ready".to_owned())
         .label("run")
-        .line("%code = call ptr @ml_code(i64 %closure)".to_owned())
+        .line("%self = call i64 @ml_dup(i64 %closure)".to_owned())
+        .line("%code = call ptr @ml_code(i64 %self)".to_owned())
         .line(format!(
             "%result = call tailcc i64 %code({})",
-            uniform_arguments("%closure", &[])
+            uniform_arguments("%self", &[])
         ))
         .line("%stored = call i64 @ml_force_end(i64 %v, i64 %result)".to_owned())
         .line("ret i64 %stored".to_owned())
@@ -553,9 +613,18 @@ impl Generator<'_> {
                 )
             })
             .collect::<String>();
+        let releases = (0..self.program.modules.len())
+            .map(|index| format!("@module.{index}.value"))
+            .chain((0..self.program.globals).map(|index| format!("@global.{index}")))
+            .enumerate()
+            .map(|(index, global)| {
+                format!("  %held.{index} = load i64, ptr {global}\n  call void @ml_drop(i64 %held.{index})\n")
+            })
+            .collect::<String>();
         format!(
-            "define i64 @ml_program() {{\nentry:\n{initializers}  ret i64 %value.{}\n}}\n\n\
-             define i32 @main(i32 %count, ptr %arguments) {{\nentry:\n  call void @ml_init(ptr @ml.descriptors, i64 {})\n  %status = call i32 @ml_run(ptr @ml_program)\n  ret i32 %status\n}}\n",
+            "define i64 @ml_program() {{\nentry:\n{initializers}  %main = call i64 @ml_dup(i64 %value.{})\n  ret i64 %main\n}}\n\n\
+             define void @ml_release() {{\nentry:\n{releases}  ret void\n}}\n\n\
+             define i32 @main(i32 %count, ptr %arguments) {{\nentry:\n  call void @ml_init(ptr @ml.descriptors, i64 {})\n  %status = call i32 @ml_run(ptr @ml_program, ptr @ml_release)\n  ret i32 %status\n}}\n",
             self.program.main,
             self.program.constructors.len()
         )
@@ -631,7 +700,8 @@ impl Generator<'_> {
                     let fields = (0..constructor.arity)
                         .map(|field| format!("%p.{field}"))
                         .collect::<Vec<_>>();
-                    let body = Body::new(constants);
+                    let body =
+                        Body::new(constants).line("call void @ml_drop(i64 %self)".to_owned());
                     let (array, body) = body.array(&fields);
                     let (value, body) = body.instruction(
                         "value",
@@ -662,7 +732,7 @@ impl Generator<'_> {
                     None => format!("call i64 @ml_abort_literal(ptr {unsupported})"),
                 };
                 format!(
-                    "define internal tailcc i64 @primitive.{index}({}) {{\nentry:\n  %value = {call}\n  ret i64 %value\n}}\n\n",
+                    "define internal tailcc i64 @primitive.{index}({}) {{\nentry:\n  call void @ml_drop(i64 %self)\n  %value = {call}\n  ret i64 %value\n}}\n\n",
                     parameters(),
                 )
             })
@@ -676,12 +746,16 @@ impl Generator<'_> {
         module: &meta_lisp_lowering::Module,
         constants: Constants,
     ) -> Outcome<(String, Constants)> {
-        let body = Body::new(constants);
+        let borrowed = borrowed_slots(&module.body);
+        let owned = (0..module.slots)
+            .filter(|slot| !borrowed.contains(slot))
+            .map(|slot| format!("%slot.{slot}"));
+        let body = Body::owning(constants, owned, false);
         let (value, body) = self.value(&module.body, body)?;
-        let body = body.line(format!("ret i64 {value}"));
+        let body = body.release().line(format!("ret i64 {value}"));
         Ok(body.finish(
             &format!("define internal i64 @module.{index}()"),
-            slots(module.slots),
+            slots(module.slots, 0),
         ))
     }
 
@@ -691,8 +765,12 @@ impl Generator<'_> {
         function: &meta_lisp_lowering::Function,
         constants: Constants,
     ) -> Outcome<(String, Constants)> {
-        let body = self.tail(&function.body, Body::new(constants))?;
-        let entry = slots(function.slots)
+        let borrowed = borrowed_slots(&function.body);
+        let owned = (0..function.slots)
+            .filter(|slot| !borrowed.contains(slot))
+            .map(|slot| format!("%slot.{slot}"));
+        let body = self.tail(&function.body, Body::owning(constants, owned, true))?;
+        let entry = slots(function.slots, function.arity)
             .into_iter()
             .chain((0..function.arity).map(|slot| format!("store i64 %p.{slot}, ptr %slot.{slot}")))
             .collect();
@@ -752,7 +830,7 @@ impl Generator<'_> {
             } if !arguments.is_empty() => {
                 let (function, body) = self.value(function, body)?;
                 let (arguments, body) = self.values(arguments, body)?;
-                let (result, body) = body.instruction(
+                let (result, body) = body.release().instruction(
                     "result",
                     format!(
                         "tail call tailcc i64 @ml_apply.{}(i64 {function}, {})",
@@ -767,6 +845,38 @@ impl Generator<'_> {
                 clauses,
                 tail: true,
             } => self.matching(scrutinees, clauses, None, body),
+            // A lazy value that nothing else refers to is computed by a tail call of its
+            // closure, and any other is forced as usual
+            Code::Force(inner) => {
+                let (value, body) = self.value(inner, body)?;
+                let body = body.release();
+                let (closure, body) = body.instruction(
+                    "closure",
+                    format!("call i64 @ml_force_unshared(i64 {value})"),
+                );
+                let (unshared, body) =
+                    body.instruction("unshared", format!("icmp ne i64 {closure}, 0"));
+                let (direct, body) = body.fresh("direct");
+                let (shared, body) = body.fresh("shared");
+                let body = body
+                    .line(format!("br i1 {unshared}, label {direct}, label {shared}"))
+                    .label(&direct);
+                let (code, body) =
+                    body.instruction("code", format!("call ptr @ml_code(i64 {closure})"));
+                let (result, body) = body.instruction(
+                    "result",
+                    format!(
+                        "tail call tailcc i64 {code}({})",
+                        uniform_arguments(&closure, &[])
+                    ),
+                );
+                let body = body.line(format!("ret i64 {result}")).label(&shared);
+                let (forced, body) = body.instruction(
+                    "forced",
+                    format!("tail call tailcc i64 @ml_force(i64 {value})"),
+                );
+                Ok(body.line(format!("ret i64 {forced}")))
+            }
             Code::Let {
                 slot,
                 value,
@@ -797,13 +907,14 @@ impl Generator<'_> {
             } => self.tail(rest, self.set_global(*global, *slot, body)),
             other => {
                 let (value, body) = self.value(other, body)?;
-                Ok(body.line(format!("ret i64 {value}")))
+                Ok(body.release().line(format!("ret i64 {value}")))
             }
         }
     }
 
     fn set_global(&self, global: usize, slot: usize, body: Body) -> Body {
         let (value, body) = body.instruction("value", format!("load i64, ptr %slot.{slot}"));
+        let (value, body) = body.duplicate(&value);
         body.line(format!("store i64 {value}, ptr @global.{global}"))
     }
 
@@ -811,6 +922,7 @@ impl Generator<'_> {
         let (environment, body) =
             body.instruction("environment", format!("load i64, ptr %slot.{environment}"));
         let (value, body) = body.instruction("value", format!("load i64, ptr %slot.{slot}"));
+        let (value, body) = body.duplicate(&value);
         body.line(format!(
             "call void @ml_environment_set(i64 {environment}, i64 {index}, i64 {value})"
         ))
@@ -838,6 +950,7 @@ impl Generator<'_> {
         };
         let body = body.line(format!("store i64 {environment}, ptr %slot.{slot}"));
         Ok(members.iter().fold(body, |body, (slot, function)| {
+            let (environment, body) = body.duplicate(&environment);
             let (closure, body) = body.instruction(
                 "closure",
                 format!(
@@ -849,8 +962,9 @@ impl Generator<'_> {
         }))
     }
 
-    /// Code whose value the body goes on with, leaving its block open.
-    fn value(&self, code: &Code, body: Body) -> Outcome<(String, Body)> {
+    /// A word the code goes on borrowing: a slot or a captured value as it is, or anything else
+    /// computed into a temporary slot that the function drops when it ends.
+    fn borrowed(&self, code: &Code, body: Body) -> Outcome<(String, Body)> {
         match code {
             Code::Local(slot) => {
                 Ok(body.instruction("local", format!("load i64, ptr %slot.{slot}")))
@@ -859,11 +973,28 @@ impl Generator<'_> {
                 "captured",
                 format!("call i64 @ml_captured(i64 %self, i64 {index})"),
             )),
+            other => {
+                let (value, body) = self.value(other, body)?;
+                let (temporary, body) = body.temporary();
+                let body = body.line(format!("store i64 {value}, ptr {temporary}"));
+                Ok((value, body))
+            }
+        }
+    }
+
+    /// Code whose value, owned, the body goes on with, leaving its block open.
+    fn value(&self, code: &Code, body: Body) -> Outcome<(String, Body)> {
+        match code {
+            Code::Local(_) | Code::Captured(_) => {
+                let (word, body) = self.borrowed(code, body)?;
+                Ok(body.duplicate(&word))
+            }
             Code::Member(function) => {
                 let (environment, body) = body.instruction(
                     "environment",
                     "call i64 @ml_closure_environment(i64 %self)".to_owned(),
                 );
+                let (environment, body) = body.duplicate(&environment);
                 Ok(body.instruction(
                     "closure",
                     format!(
@@ -873,10 +1004,14 @@ impl Generator<'_> {
                 ))
             }
             Code::ModuleValue(index) => {
-                Ok(body.instruction("module", format!("load i64, ptr @module.{index}.value")))
+                let (word, body) =
+                    body.instruction("module", format!("load i64, ptr @module.{index}.value"));
+                Ok(body.duplicate(&word))
             }
             Code::Global(index) => {
-                Ok(body.instruction("global", format!("load i64, ptr @global.{index}")))
+                let (word, body) =
+                    body.instruction("global", format!("load i64, ptr @global.{index}"));
+                Ok(body.duplicate(&word))
             }
             Code::SetGlobal {
                 global,
@@ -1068,7 +1203,16 @@ impl Generator<'_> {
         result: Option<&str>,
         body: Body,
     ) -> Outcome<Body> {
-        let (subjects, body) = self.values(scrutinees, body)?;
+        let (subjects, body) =
+            scrutinees
+                .iter()
+                .try_fold((Vec::new(), body), |(subjects, body), scrutinee| {
+                    let (subject, body) = self.borrowed(scrutinee, body)?;
+                    Ok::<_, Box<Diagnostic>>((
+                        subjects.into_iter().chain([subject]).collect::<Vec<_>>(),
+                        body,
+                    ))
+                })?;
         let (label, body) = body.fresh("match");
         let label = label.trim_start_matches('%').to_owned();
         let clause_label = |index: usize| {
@@ -1095,7 +1239,7 @@ impl Generator<'_> {
                 let body = match &clause.guard {
                     None => body,
                     Some((expression, pattern)) => {
-                        let (value, body) = self.value(expression, body)?;
+                        let (value, body) = self.borrowed(expression, body)?;
                         self.test(pattern, &value, &next, body)?
                     }
                 };
@@ -1218,9 +1362,100 @@ impl Generator<'_> {
     }
 }
 
-/// The `alloca`s of a function's slots.
-fn slots(count: usize) -> Vec<String> {
+/// The `alloca`s of a function's slots, each 0 until it is bound, except its parameters.
+fn slots(count: usize, parameters: usize) -> Vec<String> {
     (0..count)
-        .map(|slot| format!("%slot.{slot} = alloca i64"))
+        .flat_map(|slot| {
+            std::iter::once(format!("%slot.{slot} = alloca i64"))
+                .chain((slot >= parameters).then(|| format!("store i64 0, ptr %slot.{slot}")))
+        })
         .collect()
+}
+
+/// The slots that patterns bind in a function's code, which borrow from the values matched.
+fn borrowed_slots(code: &Code) -> std::collections::BTreeSet<usize> {
+    fn pattern(pattern: &Pattern) -> Vec<usize> {
+        match pattern {
+            Pattern::Bind(slot) => vec![*slot],
+            Pattern::As(slot, inner) => {
+                std::iter::once(*slot).chain(pattern_slots(inner)).collect()
+            }
+            Pattern::Constructor { arguments, .. } => {
+                arguments.iter().flat_map(pattern_slots).collect()
+            }
+            Pattern::Or(alternatives) => alternatives.iter().flat_map(pattern_slots).collect(),
+            Pattern::Wildcard | Pattern::Integer(_) | Pattern::Float(_) | Pattern::Text(_) => {
+                Vec::new()
+            }
+        }
+    }
+    fn pattern_slots(inner: &Pattern) -> Vec<usize> {
+        pattern(inner)
+    }
+    let nested = |codes: Vec<&Code>| {
+        codes
+            .into_iter()
+            .flat_map(borrowed_slots)
+            .collect::<Vec<_>>()
+    };
+    match code {
+        Code::Match {
+            scrutinees,
+            clauses,
+            ..
+        } => nested(scrutinees.iter().collect())
+            .into_iter()
+            .chain(clauses.iter().flat_map(|clause| {
+                clause
+                    .patterns
+                    .iter()
+                    .flat_map(pattern)
+                    .chain(clause.guard.iter().flat_map(|(expression, guard)| {
+                        borrowed_slots(expression).into_iter().chain(pattern(guard))
+                    }))
+                    .chain(borrowed_slots(&clause.body))
+                    .collect::<Vec<_>>()
+            }))
+            .collect(),
+        Code::Construct(_, codes) | Code::Primitive(_, codes) => {
+            nested(codes.iter().collect()).into_iter().collect()
+        }
+        Code::Closure { captures, .. } | Code::Thunk { captures, .. } => {
+            nested(captures.iter().collect()).into_iter().collect()
+        }
+        Code::Group { captures, body, .. } => nested(captures.iter().chain([&**body]).collect())
+            .into_iter()
+            .collect(),
+        Code::Let { value, body, .. } => nested(vec![value, body]).into_iter().collect(),
+        Code::Fill { body, .. } | Code::SetGlobal { body, .. } => borrowed_slots(body),
+        Code::Apply {
+            function,
+            arguments,
+            ..
+        } => nested(std::iter::once(&**function).chain(arguments).collect())
+            .into_iter()
+            .collect(),
+        Code::Record { values, .. } => nested(values.iter().collect()).into_iter().collect(),
+        Code::Field { record, .. } | Code::Force(record) => borrowed_slots(record),
+        Code::Update { record, fields } => nested(
+            std::iter::once(&**record)
+                .chain(fields.iter().map(|(_, value)| value))
+                .collect(),
+        )
+        .into_iter()
+        .collect(),
+        Code::Local(_)
+        | Code::Captured(_)
+        | Code::Member(_)
+        | Code::ModuleValue(_)
+        | Code::Global(_)
+        | Code::Integer(_)
+        | Code::Float(_)
+        | Code::Text(_)
+        | Code::Nullary(_)
+        | Code::ConstructorValue(_)
+        | Code::PrimitiveValue(_)
+        | Code::Unfilled
+        | Code::Unsupported(_) => std::collections::BTreeSet::new(),
+    }
 }

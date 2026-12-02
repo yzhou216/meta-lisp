@@ -13,9 +13,10 @@
 //! - any other word points to an 8-byte-aligned object, which starts with a header that names
 //!   its kind.
 //!
-//! Objects are never freed yet, so a view of an object can live as long as the program;
-//! reference counting is later work.  Values are immutable once built, except that a thunk
-//! records its value when it is first forced.
+//! Objects are reference counted (see `memory`).  A view of an object is valid while the
+//! caller holds a reference to it, which every function here does for the words it is given.
+//! Values are immutable once built, except that a thunk records its value when it is first
+//! forced, and a recursive group's environment is filled with the group's values once.
 //!
 //! # Safety
 //!
@@ -27,20 +28,22 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+mod memory;
 mod numbers;
 mod order;
 mod records;
 mod show;
 mod text;
 
+use memory::{allocate, duplicate, release};
 use std::{
-    alloc::Layout,
     ffi::{CStr, c_char, c_void},
     sync::atomic::{AtomicPtr, AtomicU64, Ordering},
 };
 
 use num_bigint::BigInt;
 
+pub use memory::{ml_drop, ml_dup};
 pub use numbers::*;
 pub use order::*;
 pub use records::*;
@@ -80,6 +83,8 @@ pub(crate) struct Header {
     /// The descriptor of a constructed value, the arity of a closure, the arity a partial
     /// application still needs, or the state of a thunk
     pub(crate) extra: u32,
+    /// How many references to the object there are
+    pub(crate) references: u64,
 }
 
 /// An object with a count of words after it: a constructed value or an environment.
@@ -153,8 +158,8 @@ pub struct Descriptor {
 static DESCRIPTORS: AtomicPtr<Descriptor> = AtomicPtr::new(std::ptr::null_mut());
 static DESCRIPTOR_COUNT: AtomicU64 = AtomicU64::new(0);
 
-/// A value seen through its encoding.  Objects are never freed, so the views borrow them for
-/// the rest of the program.
+/// A value seen through its encoding.  The view borrows the object for as long as the caller
+/// holds a reference to it; the `'static` lifetimes say no more than that.
 pub(crate) enum View {
     Integer(i64),
     Big(&'static BigInt),
@@ -192,8 +197,8 @@ fn header_of(word: Word) -> *const Header {
 /// `word` must point to an object that starts with a `T` and holds `count` words after it.
 unsafe fn words_after<T>(word: Word, count: u64) -> &'static [Word] {
     let start = (word as usize + size_of::<T>()) as *const Word;
-    // SAFETY: the caller promises that `count` words follow the `T` at `word`, and objects are
-    // never freed
+    // SAFETY: the caller promises that `count` words follow the `T` at `word`, and holds a
+    // reference to the object while it reads them
     unsafe { std::slice::from_raw_parts(start, count as usize) }
 }
 
@@ -261,18 +266,6 @@ pub(crate) fn view(word: Word) -> View {
             other => fail(&format!("an object of unknown kind {other}")),
         }
     }
-}
-
-/// Memory for an object of `size` bytes, aligned to 8.  It is never freed.
-fn allocate(size: usize) -> *mut u8 {
-    let layout = Layout::from_size_align(size.max(8), 8)
-        .unwrap_or_else(|_| fail("an object too large to allocate"));
-    // SAFETY: the layout has a nonzero size
-    let memory = unsafe { std::alloc::alloc(layout) };
-    if memory.is_null() {
-        fail("out of memory");
-    }
-    memory
 }
 
 /// A new object: a header of type `T` followed by words.
@@ -349,9 +342,13 @@ pub unsafe extern "C" fn ml_init(descriptors: *const Descriptor, count: u64) {
 
 /// Runs a program on a thread with a large stack, so that deep recursion works as it does in
 /// the interpreter, and prints its `main`: the `main` field of the module's record, or the
-/// whole value when it has none.
+/// whole value when it has none.  With `MLISP_LEAK_CHECK` set, it then drops every global the
+/// program made, through `release`, and reports how many objects are still alive.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_run(program: extern "C" fn() -> Word) -> i32 {
+pub unsafe extern "C" fn ml_run(
+    program: extern "C" fn() -> Word,
+    release_globals: extern "C" fn(),
+) -> i32 {
     let thread = std::thread::Builder::new()
         .stack_size(1 << 30)
         .spawn(move || {
@@ -366,6 +363,11 @@ pub unsafe extern "C" fn ml_run(program: extern "C" fn() -> Word) -> i32 {
                 _ => value,
             };
             println!("{}", show::show(shown));
+            release(value);
+            if std::env::var_os("MLISP_LEAK_CHECK").is_some() {
+                release_globals();
+                eprintln!("mlisp: {} objects are alive at exit", memory::live());
+            }
         });
     match thread.map(std::thread::JoinHandle::join) {
         Ok(Ok(())) => 0,
@@ -394,10 +396,10 @@ pub unsafe extern "C" fn ml_abort_literal(message: *const c_char) -> Word {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ml_construct(descriptor: u64, count: u64, fields: *const Word) -> Word {
     let header = Fields {
-        header: Header {
-            kind: kind::CONSTRUCTED,
-            extra: u32::try_from(descriptor).unwrap_or_else(|_| fail("too many constructors")),
-        },
+        header: Header::new(
+            kind::CONSTRUCTED,
+            u32::try_from(descriptor).unwrap_or_else(|_| fail("too many constructors")),
+        ),
         count,
     };
     // SAFETY: generated code passes `count` fields
@@ -428,10 +430,7 @@ pub extern "C" fn ml_field(word: Word, index: u64) -> Word {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ml_environment(count: u64, values: *const Word) -> Word {
     let header = Fields {
-        header: Header {
-            kind: kind::ENVIRONMENT,
-            extra: 0,
-        },
+        header: Header::new(kind::ENVIRONMENT, 0),
         count,
     };
     // SAFETY: generated code passes `count` values
@@ -442,11 +441,10 @@ pub unsafe extern "C" fn ml_environment(count: u64, values: *const Word) -> Word
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ml_closure(code: *const c_void, arity: u64, environment: Word) -> Word {
     let header = Closure {
-        header: Header {
-            kind: kind::CLOSURE,
-            extra: u32::try_from(arity)
-                .unwrap_or_else(|_| fail("a function of too many parameters")),
-        },
+        header: Header::new(
+            kind::CLOSURE,
+            u32::try_from(arity).unwrap_or_else(|_| fail("a function of too many parameters")),
+        ),
         code,
         environment,
     };
@@ -462,8 +460,8 @@ pub extern "C" fn ml_closure_environment(closure: Word) -> Word {
     }
 }
 
-/// A captured value: an entry of a closure's environment.  An entry is 0 until a recursive
-/// group's value fills it, and 0 is never a value, since it would point to nothing.
+/// A captured value: an entry of a closure's environment, borrowed.  An entry is 0 until a
+/// recursive group's value fills it, and 0 is never a value, since it would point to nothing.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_captured(closure: Word, index: u64) -> Word {
     match view(ml_closure_environment(closure)) {
@@ -524,38 +522,62 @@ pub extern "C" fn ml_code(closure: Word) -> *const c_void {
     }
 }
 
-/// A partial application of a function to some of its arguments.  A partial application of a
-/// partial application keeps one target and all the arguments.
+/// A partial application of a function to some of its arguments, consuming both.  A partial
+/// application of a partial application keeps one target and all the arguments.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ml_partial(function: Word, count: u64, values: *const Word) -> Word {
     // SAFETY: generated code passes `count` arguments
     let given = unsafe { arguments(values, count) };
     let (target, earlier, remaining) = match view(function) {
-        View::Closure { arity, .. } => (function, &[][..], arity),
+        View::Closure { arity, .. } => (function, Vec::new(), arity),
         View::Partial {
             remaining,
             target,
             arguments,
-        } => (target, arguments, remaining),
+        } => {
+            let earlier = arguments
+                .iter()
+                .map(|argument| duplicate(*argument))
+                .collect();
+            let target = duplicate(target);
+            release(function);
+            (target, earlier, remaining)
+        }
         _ => fail("a value that is not a function was applied"),
     };
-    let all = earlier.iter().chain(given).copied().collect::<Vec<_>>();
+    let all = earlier
+        .into_iter()
+        .chain(given.iter().copied())
+        .collect::<Vec<_>>();
     let header = Partial {
-        header: Header {
-            kind: kind::PARTIAL,
-            extra: remaining - u32::try_from(count).unwrap_or(u32::MAX),
-        },
+        header: Header::new(
+            kind::PARTIAL,
+            remaining - u32::try_from(count).unwrap_or(u32::MAX),
+        ),
         target,
         count: all.len() as u64,
     };
     object(header, &all)
 }
 
-/// The closure a partial application applies.
+/// Takes a partial application apart to call its target: writes the arguments it holds to
+/// `out` and returns the target, all owned, consuming the partial application.
 #[unsafe(no_mangle)]
-pub extern "C" fn ml_partial_target(partial: Word) -> Word {
+pub unsafe extern "C" fn ml_partial_unpack(partial: Word, out: *mut Word) -> Word {
     match view(partial) {
-        View::Partial { target, .. } => target,
+        View::Partial {
+            target, arguments, ..
+        } => {
+            let held = arguments
+                .iter()
+                .map(|argument| duplicate(*argument))
+                .collect::<Vec<_>>();
+            // SAFETY: generated code passes room for every argument of the target's arity
+            unsafe { std::ptr::copy_nonoverlapping(held.as_ptr(), out, held.len()) };
+            let target = duplicate(target);
+            release(partial);
+            target
+        }
         _ => fail("a value that is not a partial application"),
     }
 }
@@ -569,34 +591,20 @@ pub extern "C" fn ml_partial_count(partial: Word) -> u64 {
     }
 }
 
-/// Copies the arguments a partial application holds to `out`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_partial_fill(partial: Word, out: *mut Word) {
-    match view(partial) {
-        View::Partial { arguments, .. } => {
-            // SAFETY: generated code passes room for every argument of the target's arity
-            unsafe { std::ptr::copy_nonoverlapping(arguments.as_ptr(), out, arguments.len()) }
-        }
-        _ => fail("a value that is not a partial application"),
-    }
-}
-
 /// A pending thunk, whose closure of no parameters computes its value.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_thunk(closure: Word) -> Word {
     let header = Thunk {
-        header: Header {
-            kind: kind::THUNK,
-            extra: state::PENDING,
-        },
+        header: Header::new(kind::THUNK, state::PENDING),
         closure,
         value: 0,
     };
     object(header, &[])
 }
 
-/// The closure of a pending thunk, marking it running, or 0 when the value needs no work:
-/// it is not a thunk, or the thunk is done.  A thunk forced while it runs needs its own value.
+/// The closure of a pending thunk, borrowed, marking the thunk running, or 0 when the value
+/// needs no work: it is not a thunk, or the thunk is done.  A thunk forced while it runs needs
+/// its own value.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_force_begin(value: Word) -> Word {
     match view(value) {
@@ -618,27 +626,63 @@ pub extern "C" fn ml_force_begin(value: Word) -> Word {
     }
 }
 
-/// Records a thunk's value once its closure has computed it.
+/// The closure of a pending thunk that nothing else refers to, owned, consuming the thunk, or 0
+/// for any other value.  Forcing such a thunk in tail position need not record its value,
+/// since nothing could see it, so the force can be a tail call of the closure, which keeps a
+/// chain of lazy branches, such as the prelude's `if`, in constant stack.
 #[unsafe(no_mangle)]
-pub extern "C" fn ml_force_end(thunk: Word, result: Word) -> Word {
-    // SAFETY: `ml_force_begin` saw a thunk at this word; evaluation runs on one thread
-    unsafe {
-        let object = thunk as usize as *mut Thunk;
-        (*object).value = result;
-        (*object).header.extra = state::DONE;
+pub extern "C" fn ml_force_unshared(value: Word) -> Word {
+    match view(value) {
+        View::Thunk {
+            state: state::PENDING,
+            closure,
+            ..
+        } if {
+            // SAFETY: the view saw an object at `value`, which starts with a header
+            unsafe { (*(value as usize as *const Header)).references == 1 }
+        } =>
+        {
+            let closure = duplicate(closure);
+            release(value);
+            closure
+        }
+        _ => 0,
     }
-    result
 }
 
-/// The value of a forced value: a done thunk's value, or the value itself.
+/// Records a thunk's value once its closure has computed it, and returns the value, consuming
+/// the thunk.  The closure is dropped, since the thunk needs it no more.
+#[unsafe(no_mangle)]
+pub extern "C" fn ml_force_end(thunk: Word, result: Word) -> Word {
+    // SAFETY: `ml_force_begin` saw a thunk at this word, the generated force holds a reference
+    // to it, and evaluation runs on one thread
+    let closure = unsafe {
+        let object = thunk as usize as *mut Thunk;
+        let closure = (*object).closure;
+        (*object).closure = 0;
+        (*object).value = result;
+        (*object).header.extra = state::DONE;
+        closure
+    };
+    release(closure);
+    let value = duplicate(result);
+    release(thunk);
+    value
+}
+
+/// The value of a forced value, consuming it: a done thunk's value, or the value itself.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_forced(value: Word) -> Word {
     match view(value) {
         View::Thunk {
             state: state::DONE,
-            value,
+            value: inner,
             ..
-        } => value,
+        } => {
+            let inner = duplicate(inner);
+            release(value);
+            inner
+        }
         _ => value,
     }
 }

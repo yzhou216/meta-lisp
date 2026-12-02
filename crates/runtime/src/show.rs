@@ -151,8 +151,10 @@ pub(crate) fn show(value: Word) -> String {
     }
 }
 
-/// `%show`: a value in literal notation, as a string.
+/// `%show`: a value in literal notation, as a string, consuming the value.
 #[unsafe(no_mangle)]
 pub extern "C" fn ml_show(value: Word) -> Word {
-    text_word(show(value))
+    let shown = text_word(show(value));
+    crate::memory::release(value);
+    shown
 }
