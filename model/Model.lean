@@ -13,3 +13,4 @@ import Model.Typed.Typing
 import Model.Typed.Erase
 import Model.Typed.Examples
 import Model.Typed.Safety
+import Model.Typed.Lemmas
