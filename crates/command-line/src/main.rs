@@ -56,6 +56,17 @@ enum Command {
         /// The file to convert
         file: PathBuf,
     },
+    /// Compile a program to a native executable through LLVM
+    Build {
+        /// The program's file
+        file: PathBuf,
+        /// The executable to write; the file's name without its extension when left out
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        /// Write the LLVM IR instead of an executable
+        #[arg(long)]
+        emit_llvm: bool,
+    },
     /// Print files formatted in the surface their project's prelude reads
     Format {
         /// Rewrite each file that is not formatted, instead of printing it
@@ -255,6 +266,35 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 .find(|status| *status != ExitCode::SUCCESS)
                 .unwrap_or(ExitCode::SUCCESS))
         }
+        Command::Build {
+            file,
+            output,
+            emit_llvm,
+        } => {
+            let file = absolute(&file)?;
+            let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
+            let (root, manifest) = find_manifest(&start)?;
+            let session = Session::new(root, manifest, &FileSystem);
+            let program = match session.native(&file) {
+                Ok(program) => program,
+                Err(diagnostic) => return Ok(report(&diagnostic)),
+            };
+            let output = output.unwrap_or_else(|| {
+                let executable = file.with_extension("");
+                if emit_llvm {
+                    executable.with_extension("ll")
+                } else {
+                    executable
+                }
+            });
+            if emit_llvm {
+                std::fs::write(&output, program)
+                    .map_err(|error| format!("cannot write {}: {error}", output.display()))?;
+            } else {
+                link(&program, &output)?;
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Expand { file } => {
             let file = absolute(&file)?;
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
@@ -268,6 +308,67 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 Err(diagnostic) => report(&diagnostic),
             })
         }
+    }
+}
+
+/// The runtime library native programs link against: `MLISP_RUNTIME`, or the archive next to
+/// this executable, or in the `lib` directory beside the one that holds it.
+fn runtime_library() -> Result<PathBuf, String> {
+    let name = "libmeta_lisp_runtime.a";
+    if let Some(path) = std::env::var_os("MLISP_RUNTIME") {
+        return Ok(PathBuf::from(path));
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let directory = executable
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    [
+        directory.join(name),
+        directory.join("..").join("lib").join(name),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+    .ok_or_else(|| {
+        format!(
+            "cannot find {name} next to {}; build the workspace, or set MLISP_RUNTIME",
+            executable.display()
+        )
+    })
+}
+
+/// Compiles LLVM IR with the runtime library into an executable, with `clang`, or the compiler
+/// `MLISP_CLANG` names.
+fn link(program: &str, output: &Path) -> Result<(), String> {
+    let runtime = runtime_library()?;
+    let directory = std::env::temp_dir().join(format!("mlisp-build-{}", std::process::id()));
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    let source = directory.join("program.ll");
+    std::fs::write(&source, program)
+        .map_err(|error| format!("cannot write {}: {error}", source.display()))?;
+    let clang = std::env::var_os("MLISP_CLANG").unwrap_or_else(|| "clang".into());
+    let result = std::process::Command::new(&clang)
+        .arg("-O2")
+        .arg("-Wno-override-module")
+        .arg("-o")
+        .arg(output)
+        .arg(&source)
+        .arg(&runtime)
+        .args(["-lm", "-lpthread", "-ldl"])
+        .output()
+        .map_err(|error| format!("cannot run {}: {error}", clang.to_string_lossy()));
+    // The directory only holds the IR, so it goes whatever happened
+    let _ = std::fs::remove_dir_all(&directory);
+    let result = result?;
+    if result.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} failed:\n{}",
+            clang.to_string_lossy(),
+            String::from_utf8_lossy(&result.stderr)
+        ))
     }
 }
 

@@ -18,16 +18,21 @@ clap = { version = "4.6", features = ["derive"] }
 imbl = "7.0"
 insta = "1.49"
 malachite = "0.15"
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
 proptest = "1.12"
 rayon = "1.12"
 serde = { version = "1.0", features = ["derive"] }
 toml = "1.2"
 
+meta-lisp-code-generation = { path = "crates/code-generation" }
 meta-lisp-diagnostics = { path = "crates/diagnostics" }
 meta-lisp-driver = { path = "crates/driver" }
 meta-lisp-evaluator = { path = "crates/evaluator" }
 meta-lisp-expander = { path = "crates/expander" }
 meta-lisp-kernel = { path = "crates/kernel" }
+meta-lisp-lowering = { path = "crates/lowering" }
 meta-lisp-notation = { path = "crates/notation" }
 meta-lisp-patterns = { path = "crates/patterns" }
 meta-lisp-printer = { path = "crates/printer" }

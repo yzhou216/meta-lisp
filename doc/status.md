@@ -8,7 +8,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
 [implementation](implementation.md#milestones), the Lisp surface, mixing, surface conversion
-and the formatter from M4, and the procedural macros of M5 with the limits listed below. This page lists what works and every place where
+and the formatter from M4, the procedural macros of M5 with the limits listed below, and a
+first form of the native code of M6. This page lists what works and every place where
 the code departs from the design documents. Where it departs, the documents describe the
 target, and the entries below say what the code does today.
 
@@ -28,7 +29,8 @@ target, and the entries below say what the code does today.
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
-| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert` and `format` |
+| Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
+| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
@@ -202,6 +204,42 @@ local open, `Cons`, and a variadic `->`.
   operator. The converter writes a left-nested chain of one of these operators as one call.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair` means `_,_`.
 
+### Native code
+
+`crates/lowering` turns resolved modules into first-order functions with flat closures,
+`crates/code-generation` prints them as one LLVM IR module, and `crates/runtime` is the static
+library they link against, the one crate that uses `unsafe`. Every function uses the calling
+convention `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`, and every call goes through generated
+`ml_apply.N` functions that tail call the callee, so tail calls take no stack whether the callee
+is known or not. The tests in `crates/command-line/tests/native.rs` build programs and compare
+them with the interpreter, and run ten million mutually recursive tail calls and a
+million-element list natively.
+
+- **No reclamation yet.** Objects are allocated and never freed, so reference counting, the leak
+  check of M6 and the work-list `drop` are still to come. Ten million calls through the
+  prelude's lazy `if` take about 3 GB.
+- **Everything goes through the runtime.** Arithmetic, field access, matching and application
+  are calls into the runtime library, with no inline fast paths and no direct calls of known
+  functions. Small integers are tagged words, as designed, and big ones use `num-bigint`.
+- **Clauses in order.** Matching tries clauses in order, as the interpreter does; decision trees
+  are still to come.
+- **One module, one file.** The whole program, the library included, is one LLVM module built
+  every time; there is no separate compilation or symbol scheme per module.
+- **A large stack.** The runtime runs the program on a thread with a 1 GiB stack, so recursion
+  that is not in tail position, such as `range` over a million elements, works as it does in
+  the interpreter.
+- **Groups.** A recursive group's functions share one environment, which also has a place for
+  each of the group's other values that the functions use; the place is filled once the value
+  is computed, as the interpreter's group cells are. Top-level definitions are LLVM globals,
+  which the modules after them read, as the interpreter's table of globals lets them.
+- **No syntax trees at run time.** Quotations and the primitives on trees abort with a message
+  if a native program runs them; macros still run in the interpreter while compiling.
+- **Unix only.** `mlisp build` links with `clang -lm -lpthread -ldl`, which works on GNU/Linux
+  and macOS. It finds the runtime library next to `mlisp`, in the `lib` directory beside it, or
+  where `MLISP_RUNTIME` says, and uses `clang` from the path unless `MLISP_CLANG` names another;
+  the Nix package sets both.
+
 ## Not started
 
-A native backend through LLVM (M6), the Lean kernel model, the language server, and effects.
+Reference counting, decision trees and separate compilation for native code (the rest of M6),
+the Lean kernel model, the language server, and effects.

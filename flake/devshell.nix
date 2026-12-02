@@ -22,6 +22,7 @@
         ++ (with pkgs; [
           actionlint
           cargo-insta
+          clang
           reuse
           rust-analyzer
         ]);

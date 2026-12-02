@@ -1,0 +1,233 @@
+// SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+//
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Native code against the interpreter: each program built with `mlisp build` prints the same
+//! output and exits with the same status as under `mlisp run`.
+//!
+//! The tests need `clang`, or the compiler `MLISP_CLANG` names, and the runtime library next to
+//! the `mlisp` that cargo built for them, which a build of the whole workspace makes.
+
+#![cfg(unix)]
+
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+fn mlisp() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_mlisp"))
+}
+
+/// A directory of its own for one test.
+fn directory(name: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("mlisp-native-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("the temporary directory can be made");
+    directory
+}
+
+fn runtime_is_built() {
+    let runtime = Path::new(env!("CARGO_BIN_EXE_mlisp")).with_file_name("libmeta_lisp_runtime.a");
+    assert!(
+        std::env::var_os("MLISP_RUNTIME").is_some() || runtime.is_file(),
+        "{} is missing; build the whole workspace with `cargo build` before these tests",
+        runtime.display()
+    );
+}
+
+fn shown(output: &Output) -> String {
+    format!(
+        "status {:?}\nstdout {}\nstderr {}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+/// Builds a program and runs it, returning its output.
+fn native(directory: &Path, name: &str, program: &str) -> Output {
+    runtime_is_built();
+    let source = directory.join(format!("{name}.mlisp"));
+    let executable = directory.join(name);
+    std::fs::write(&source, program).expect("the program can be written");
+    let build = mlisp()
+        .arg("build")
+        .arg(&source)
+        .arg("--output")
+        .arg(&executable)
+        .output()
+        .expect("mlisp runs");
+    assert!(
+        build.status.success(),
+        "building {name} failed:\n{}",
+        shown(&build)
+    );
+    Command::new(&executable)
+        .output()
+        .expect("the program runs")
+}
+
+/// Runs a program in the interpreter and natively, and compares what they print and how they
+/// exit.
+fn agrees(name: &str, program: &str) {
+    let directory = directory(name);
+    let source = directory.join(format!("{name}.mlisp"));
+    std::fs::write(&source, program).expect("the program can be written");
+    let interpreted = mlisp()
+        .arg("run")
+        .arg(&source)
+        .output()
+        .expect("mlisp runs");
+    let compiled = native(&directory, name, program);
+    assert_eq!(
+        (
+            interpreted.status.code(),
+            String::from_utf8_lossy(&interpreted.stdout)
+        ),
+        (
+            compiled.status.code(),
+            String::from_utf8_lossy(&compiled.stdout)
+        ),
+        "{name}:\ninterpreted: {}\nnative: {}",
+        shown(&interpreted),
+        shown(&compiled)
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn integers_lists_and_data_agree() {
+    agrees(
+        "factorial",
+        "factorial n = if n == 0 then 1 else n * factorial (n - 1)\nmain = (factorial 20, factorial 30, - 7 / 2, remainder (- 7) 2)\n",
+    );
+    agrees(
+        "tree",
+        "type Tree a =
+  | Leaf
+  | Node (Tree a) a (Tree a)
+
+insert x Leaf = Node Leaf x Leaf
+insert x (Node left value right) =
+  if x < value then Node (insert x left) value right
+  else if x > value then Node left value (insert x right)
+  else Node left value right
+
+toList Leaf = Nil
+toList (Node left value right) = append (toList left) (value :: toList right)
+
+main = [5, 2, 8, 1, 5] |> foldLeft (tree x => insert x tree) Leaf |> toList
+",
+    );
+    agrees(
+        "shapes",
+        "type Shape =
+  | Circle Integer
+  | Rectangle Integer Integer
+
+area shape = match shape
+  | Circle radius => 3 * radius * radius
+  | Rectangle width height => width * height
+
+describe =
+  | 0 => \"none\"
+  | n when n < 0 => \"negative\"
+  | _ => \"many\"
+
+main = (map area [Circle 1, Rectangle 2 3], map describe [0, - 5, 7], show [Some 1, None])
+",
+    );
+}
+
+#[test]
+fn records_strings_floats_and_laziness_agree() {
+    agrees(
+        "records",
+        "ada = { name = \"Ada\", age = 36 }\nolder = { ada with age = 37 }\nmain = (older, ada.age, {}, older.name ++ \"!\")\n",
+    );
+    agrees(
+        "floats",
+        "area r = Float.(pi * r * r)\nmain = (area 2.0, Float.truncate 7.9, Float.toString 0.1, Float.(1.0 / 0.0))\n",
+    );
+    agrees(
+        "lazy",
+        "infix right 1 _?_:_
+_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+True ? whenTrue : _ = whenTrue
+False ? _ : whenFalse = whenFalse
+safeDivide x y = y == 0 ? 0 : x / y
+main = (safeDivide 10 2, safeDivide 1 0, False && abort \"never\")
+",
+    );
+}
+
+#[test]
+fn functions_and_patterns_agree() {
+    agrees(
+        "partial",
+        "add3 a b c = a + b + c\napply f x = f x\nmain = (map (add3 1 2) [10, 20], apply (add3 1) 2 3, foldLeft _+_ 0 [1, 2, 3], map (_::_ 0) [[1], []])\n",
+    );
+    agrees(
+        "patterns",
+        "swap (x, y) = (y, x)\nfirst3 = | [a, b, c] => a + b + c | _ => 0\nmain = (swap (1, \"a\"), first3 [1, 2, 3], first3 [1], compare 2 3, (1, 2) < (1, 3))\n",
+    );
+    agrees(
+        "seven",
+        "seven a b c d e f g = a + b + c + d + e + f + g\ncount n a b c d e f = if n == 0 then a + b + c + d + e + f else count (n - 1) b c d e f a\nmain = (seven 1 2 3 4 5 6 7, (seven 1 2 3 4 5 6) 0, count 5 1 2 3 4 5 6, map (seven 1 2 3 4 5 6) [0, 1])\n",
+    );
+}
+
+#[test]
+fn aborts_exit_with_status_2() {
+    agrees("division", "main = 1 / 0\n");
+    agrees("explicit", "main = (1, abort \"stop here\")\n");
+}
+
+#[test]
+fn tail_calls_and_deep_recursion_need_no_stack() {
+    let directory = directory("deep");
+    // Ten million mutually recursive tail calls, and a million-element list built by a
+    // function that is not tail recursive
+    let even_odd = native(
+        &directory,
+        "evenodd",
+        "isEven n = if n == 0 then True else isOdd (n - 1)\nisOdd n = if n == 0 then False else isEven (n - 1)\nmain = isEven 10000000\n",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&even_odd.stdout),
+        "True\n",
+        "{}",
+        shown(&even_odd)
+    );
+    let long = native(&directory, "long", "main = length (range 1 1000000)\n");
+    assert_eq!(
+        String::from_utf8_lossy(&long.stdout),
+        "1000000\n",
+        "{}",
+        shown(&long)
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn the_lisp_surface_builds_too() {
+    let directory = directory("lisp");
+    std::fs::write(
+        directory.join("mlisp.toml"),
+        "[package]\nprelude = \"lisp\"\n",
+    )
+    .expect("the manifest can be written");
+    let output = native(
+        &directory,
+        "sum",
+        "(define (square x) (* x x))\n(define main (+ (square 3) (square 4) 1))\n",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "26\n",
+        "{}",
+        shown(&output)
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}

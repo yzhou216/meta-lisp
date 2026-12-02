@@ -67,6 +67,29 @@ const BUNDLED: &[(&str, &str)] = &[
     ),
 ];
 
+/// The starting scope of a project with `prelude = "lisp"`: the standard prelude's values with
+/// the Lisp layer's notation.  It is not a module of its own.
+const LISP_PRELUDE: &str = "lisp/prelude";
+
+/// The starting scope of the Lisp layer itself: the kernel and the standard prelude's values.
+const LISP_STARTING: &str = "lisp/starting";
+
+/// The modules a combined starting scope is made of, or `None` for a module.
+fn combined_parts(id: &str) -> Option<&'static [&'static str]> {
+    match id {
+        LISP_PRELUDE => Some(&["standard/prelude", "lisp/notation"]),
+        LISP_STARTING => Some(&["standard/prelude"]),
+        _ => None,
+    }
+}
+
+/// A module that has been read, resolved and checked, but not evaluated.
+struct Checked {
+    expanded: ExpandedModule,
+    resolved: ResolvedModule,
+    types: ModuleTypes,
+}
+
 fn bundled(name: &str) -> Option<&'static str> {
     BUNDLED
         .iter()
@@ -171,6 +194,64 @@ impl<'sources> Session<'sources> {
         let (id, origin) = self.file_origin(path);
         let source = self.read(&origin, None)?;
         self.expand_source(&id, &origin, source)
+    }
+
+    /// The program whose main module is in a file, as LLVM IR for `mlisp build`.  The file is
+    /// checked but not run; the modules it imports are compiled as usual, since reading it
+    /// needs their notation and macros.
+    pub fn native(&self, path: &Path) -> Outcome<String> {
+        let (id, origin) = self.file_origin(path);
+        let source = self.read(&origin, None)?;
+        let starting = self.starting_for(&id, &origin)?;
+        let main = self.checked(id, source, &starting)?;
+        let imports = main
+            .expanded
+            .imports
+            .iter()
+            .try_fold(Vec::new(), |order, import| {
+                self.initialization_order(import, order)
+            })?;
+        let modules = imports
+            .iter()
+            .map(|compiled| &compiled.resolved)
+            .chain([&main.resolved])
+            .collect::<Vec<_>>();
+        let program = meta_lisp_lowering::lower(&modules, modules.len() - 1)?;
+        meta_lisp_code_generation::generate(&program)
+    }
+
+    /// The modules to initialize before a program's main module: `order` with a module and the
+    /// modules it imports, every import before its importer.
+    fn initialization_order(
+        &self,
+        id: &ModuleId,
+        order: Vec<Arc<CompiledModule>>,
+    ) -> Outcome<Vec<Arc<CompiledModule>>> {
+        if order.iter().any(|compiled| compiled.expanded.id == *id) {
+            return Ok(order);
+        }
+        if let Some(parts) = combined_parts(id) {
+            return parts.iter().try_fold(order, |order, part| {
+                self.initialization_order(&Symbol::from(*part), order)
+            });
+        }
+        let compiled = match lock(&self.modules).done(id).cloned() {
+            Some(compiled) => compiled?,
+            None => {
+                return Err(Box::new(Diagnostic::error(
+                    "internal",
+                    format!("the module `{id}` was imported but never compiled"),
+                )));
+            }
+        };
+        let order = compiled
+            .expanded
+            .imports
+            .iter()
+            .try_fold(order, |order, import| {
+                self.initialization_order(import, order)
+            })?;
+        Ok(order.into_iter().chain([compiled]).collect())
     }
 
     /// A file printed in a surface, for a project whose prelude reads that surface.
@@ -316,7 +397,7 @@ impl<'sources> Session<'sources> {
                 // the Lisp layer: the layer hides its tokens and rules, and its fixities stay
                 // with their spellings for surface conversion
                 Ok(Starting::Prelude(Arc::new(combined(
-                    "lisp/prelude",
+                    LISP_PRELUDE,
                     &[&standard.exports, &lisp.exports],
                     standard
                         .exports
@@ -344,7 +425,7 @@ impl<'sources> Session<'sources> {
             Origin::Bundled("lisp/notation") => {
                 let standard = self.bundled_module("standard/prelude")?;
                 Ok(Starting::Prelude(Arc::new(combined(
-                    "lisp/starting",
+                    LISP_STARTING,
                     &[&kernel_exports(), &standard.exports],
                     Vec::new(),
                 ))))
@@ -439,6 +520,38 @@ impl<'sources> Session<'sources> {
     }
 
     fn compile(&self, id: ModuleId, source: Arc<SourceFile>, starting: &Starting) -> Compiled {
+        let Checked {
+            expanded,
+            resolved,
+            types,
+        } = self.checked(id.clone(), source, starting)?;
+        let context = lock(&self.runtime).clone();
+        let environment =
+            run_groups(&resolved.groups, Environment::new(), &context).map_err(abort_diagnostic)?;
+        let value = run(&resolved.body, environment.clone(), &context).map_err(abort_diagnostic)?;
+        {
+            let mut runtime = lock(&self.runtime);
+            let modules = runtime.modules.update(id.clone(), value.clone());
+            let globals = runtime.globals.clone().union(environment);
+            *runtime = Context { modules, globals };
+        }
+        let exports = Arc::new(expanded.exports.clone());
+        Ok(Arc::new(CompiledModule {
+            expanded,
+            resolved,
+            types,
+            exports,
+            value,
+        }))
+    }
+
+    /// A module read, resolved, type checked and checked for missing and unreachable clauses.
+    fn checked(
+        &self,
+        id: ModuleId,
+        source: Arc<SourceFile>,
+        starting: &Starting,
+    ) -> Outcome<Checked> {
         let expanded = expand_module(id.clone(), source, starting, self)?;
         let known_lazy = lock(&self.lazy).clone();
         let resolved = resolve_module(
@@ -467,24 +580,11 @@ impl<'sources> Session<'sources> {
             return Err(Box::new(problem));
         }
         *lock(&self.universe) = universe;
-        let context = lock(&self.runtime).clone();
-        let environment =
-            run_groups(&resolved.groups, Environment::new(), &context).map_err(abort_diagnostic)?;
-        let value = run(&resolved.body, environment.clone(), &context).map_err(abort_diagnostic)?;
-        {
-            let mut runtime = lock(&self.runtime);
-            let modules = runtime.modules.update(id.clone(), value.clone());
-            let globals = runtime.globals.clone().union(environment);
-            *runtime = Context { modules, globals };
-        }
-        let exports = Arc::new(expanded.exports.clone());
-        Ok(Arc::new(CompiledModule {
+        Ok(Checked {
             expanded,
             resolved,
             types,
-            exports,
-            value,
-        }))
+        })
     }
 
     /// Where an import path leads from a module.

@@ -20,4 +20,5 @@ nix develop
 cargo run --bin mlisp -- run program.mlisp
 cargo run --bin mlisp -- convert --to lisp program.mlisp
 cargo run --bin mlisp -- format --check program.mlisp
+cargo run --bin mlisp -- build program.mlisp && ./program
 ```

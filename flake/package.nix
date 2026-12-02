@@ -6,6 +6,7 @@
   perSystem =
     {
       lib,
+      pkgs,
       rustPlatform,
       workspace,
       ...
@@ -28,12 +29,27 @@
         inherit (workspace) version;
         inherit src;
         cargoLock.lockFile = ../Cargo.lock;
+        # The tool, and the runtime library that native programs link against
         cargoBuildFlags = [
           "--package"
           "meta-lisp-command-line"
+          "--package"
+          "meta-lisp-runtime"
         ];
-        # Tests of every crate in the workspace, run in parallel by cargo
+        # Tests of every crate in the workspace, run in parallel by cargo; the
+        # native tests compile programs with clang
         cargoTestFlags = [ "--workspace" ];
+        nativeBuildInputs = [ pkgs.makeWrapper ];
+        nativeCheckInputs = [ pkgs.clang ];
+        # mlisp build finds the runtime library in the lib directory beside
+        # bin, and compiles with this clang unless MLISP_CLANG names another
+        postInstall = ''
+          mkdir -p "$out/lib"
+          find target -name libmeta_lisp_runtime.a -path '*/release/*' \
+            -not -path '*/deps/*' -exec cp {} "$out/lib/" \; -quit
+          test -f "$out/lib/libmeta_lisp_runtime.a"
+          wrapProgram "$out/bin/mlisp" --set-default MLISP_CLANG ${pkgs.clang}/bin/clang
+        '';
         meta = {
           description = "Compiler and interpreter for Meta Lisp";
           license = lib.licenses.gpl3Plus;
