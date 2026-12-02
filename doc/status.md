@@ -311,14 +311,17 @@ check builds the model with Lake and runs it.
   use, and the primitives on integers and strings. It has the typing relation, an executable
   checker with a proof that the checker is sound with respect to the relation, and an erasure
   to the untyped terms that the evaluator runs, with examples that run when the model is built.
-  Rows with variables, floats, equality admission, syntax trees and modules are not in the
-  core yet. The type safety proof, `mlisp expand --typed` and certificate checking are still to
-  come.
+  `type_safety` proves that a well-typed monomorphic term, run as its erasure in the untyped
+  evaluator, gives a value of its type, aborts or runs out of fuel, and never gets stuck. The
+  build fails if a proof uses anything beyond Lean's standard axioms. Polymorphic definitions
+  need a substitution lemma that is still to come. Rows with variables, floats, the equality
+  admission of data types, syntax trees and modules are not in the core yet, and
+  `mlisp expand --typed` and certificate checking are still to come.
 - **Blocks.** A block's functions see each other and the block's values computed before the
   call, through a value that rebuilds the group's functions on each call instead of a cyclic
   environment.
 
 ## Not started
 
-Separate compilation for native code (the rest of M6), the type safety proof and certificate
-checking of the Lean model (the rest of L2), the language server, and effects.
+Separate compilation for native code (the rest of M6), type safety for polymorphic programs and
+certificate checking in the Lean model (the rest of L2), the language server, and effects.
