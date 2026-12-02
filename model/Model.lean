@@ -20,3 +20,4 @@ import Model.Typed.Primitives
 import Model.Typed.Records
 import Model.Typed.Functions
 import Model.Typed.Groups
+import Model.Typed.Arity
