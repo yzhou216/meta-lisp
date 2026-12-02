@@ -1,0 +1,99 @@
+---
+source: crates/driver/src/tests/intermediate.rs
+expression: "intermediate(\"(%define add3 (%lambda (%clause (a b c) (%integer.add a (%integer.add b c)))))\n(%define main (add3 1 2 3))\")"
+---
+; add3
+define internal tailcc i64 @function.0(i64 %self, i64 %p.0, i64 %p.1, i64 %p.2, i64 %p.3, i64 %p.4, i64 %p.5) {
+entry:
+  %slot.0 = alloca i64
+  %slot.1 = alloca i64
+  %slot.2 = alloca i64
+  %slot.3 = alloca i64
+  store i64 0, ptr %slot.3
+  %slot.4 = alloca i64
+  store i64 0, ptr %slot.4
+  %slot.5 = alloca i64
+  store i64 0, ptr %slot.5
+  store i64 %p.0, ptr %slot.0
+  store i64 %p.1, ptr %slot.1
+  store i64 %p.2, ptr %slot.2
+  %local.0 = load i64, ptr %slot.0
+  %local.1 = load i64, ptr %slot.1
+  %local.2 = load i64, ptr %slot.2
+  store i64 %local.0, ptr %slot.3
+  store i64 %local.1, ptr %slot.4
+  store i64 %local.2, ptr %slot.5
+  br label %match.3.body.0
+match.3.body.0:
+  %local.4 = load i64, ptr %slot.3
+  %duplicate.5 = call i64 @ml_dup(i64 %local.4)
+  %local.6 = load i64, ptr %slot.4
+  %duplicate.7 = call i64 @ml_dup(i64 %local.6)
+  %local.8 = load i64, ptr %slot.5
+  %duplicate.9 = call i64 @ml_dup(i64 %local.8)
+  %primitive.10 = call i64 @ml_integer_add(i64 %duplicate.7, i64 %duplicate.9)
+  %primitive.11 = call i64 @ml_integer_add(i64 %duplicate.5, i64 %primitive.10)
+  %owned.12 = load i64, ptr %slot.0
+  call void @ml_drop(i64 %owned.12)
+  %owned.13 = load i64, ptr %slot.1
+  call void @ml_drop(i64 %owned.13)
+  %owned.14 = load i64, ptr %slot.2
+  call void @ml_drop(i64 %owned.14)
+  call void @ml_drop(i64 %self)
+  ret i64 %primitive.11
+}
+
+define internal i64 @module.0() {
+entry:
+  %array.17 = alloca [2 x i64]
+  %slot.0 = alloca i64
+  store i64 0, ptr %slot.0
+  %slot.1 = alloca i64
+  store i64 0, ptr %slot.1
+  %slot.2 = alloca i64
+  store i64 0, ptr %slot.2
+  %slot.3 = alloca i64
+  store i64 0, ptr %slot.3
+  %slot.4 = alloca i64
+  store i64 0, ptr %slot.4
+  store i64 0, ptr %slot.0
+  %duplicate.0 = call i64 @ml_dup(i64 0)
+  %closure.1 = call i64 @ml_closure(ptr @function.0, i64 3, i64 %duplicate.0)
+  store i64 %closure.1, ptr %slot.1
+  %value.2 = load i64, ptr %slot.1
+  %duplicate.3 = call i64 @ml_dup(i64 %value.2)
+  store i64 %duplicate.3, ptr @global.0
+  %local.4 = load i64, ptr %slot.1
+  %duplicate.5 = call i64 @ml_dup(i64 %local.4)
+  %result.6 = call tailcc i64 @ml_apply.3(i64 %duplicate.5, i64 3, i64 5, i64 7)
+  store i64 %result.6, ptr %slot.2
+  %value.7 = load i64, ptr %slot.2
+  %duplicate.8 = call i64 @ml_dup(i64 %value.7)
+  store i64 %duplicate.8, ptr @global.1
+  %local.9 = load i64, ptr %slot.1
+  %duplicate.10 = call i64 @ml_dup(i64 %local.9)
+  store i64 %duplicate.10, ptr %slot.3
+  %local.11 = load i64, ptr %slot.2
+  %duplicate.12 = call i64 @ml_dup(i64 %local.11)
+  store i64 %duplicate.12, ptr %slot.4
+  %local.13 = load i64, ptr %slot.3
+  %duplicate.14 = call i64 @ml_dup(i64 %local.13)
+  %local.15 = load i64, ptr %slot.4
+  %duplicate.16 = call i64 @ml_dup(i64 %local.15)
+  %element.18 = getelementptr inbounds [2 x i64], ptr %array.17, i64 0, i64 0
+  store i64 %duplicate.14, ptr %element.18
+  %element.19 = getelementptr inbounds [2 x i64], ptr %array.17, i64 0, i64 1
+  store i64 %duplicate.16, ptr %element.19
+  %record.20 = call i64 @ml_record(ptr @shape.0, ptr %array.17)
+  %owned.21 = load i64, ptr %slot.0
+  call void @ml_drop(i64 %owned.21)
+  %owned.22 = load i64, ptr %slot.1
+  call void @ml_drop(i64 %owned.22)
+  %owned.23 = load i64, ptr %slot.2
+  call void @ml_drop(i64 %owned.23)
+  %owned.24 = load i64, ptr %slot.3
+  call void @ml_drop(i64 %owned.24)
+  %owned.25 = load i64, ptr %slot.4
+  call void @ml_drop(i64 %owned.25)
+  ret i64 %record.20
+}

@@ -10,6 +10,7 @@ use meta_lisp_printer::{Surface, convert};
 
 use super::*;
 
+mod intermediate;
 mod properties;
 
 /// Source files held in memory.
