@@ -35,6 +35,9 @@ inductive Value where
   | partialApplication (function : Value) (arguments : List Value)
   | primitive (name : String)
   | constructorFunction (constructor : Constructor)
+  /-- A term not yet evaluated, with the environment it is evaluated in.  The language is
+  pure, so forcing it again gives the same value, and the model does not record it -/
+  | thunk (environment : List (String × Value)) (term : Term)
   deriving Inhabited
 
 abbrev Environment := List (String × Value)
@@ -274,6 +277,11 @@ mutual
               (label, ((updates.find? (·.1 == label)).map (·.2)).getD value)))
           else stuck "an update names a field the record does not have"
         | _ => stuck "a value that is not a record is updated"
+      | .delay inner => pure (.thunk environment inner)
+      | .force inner => do
+        match ← eval fuel environment inner with
+        | .thunk saved term => eval fuel saved term
+        | value => pure value
 
   def evalAll : Nat → Environment → List Term → Result (List Value)
     | 0, _, _ => throw .outOfFuel

@@ -50,6 +50,9 @@ mutual
     | record (fields : List (String × Term))
     | field (record : Term) (label : String)
     | update (record : Term) (fields : List (String × Term))
+    /-- A lazy value of a term, which the resolver makes for a `%lazy` parameter -/
+    | delay (inner : Term)
+    | force (inner : Term)
     deriving Repr, Inhabited
 
   /-- A clause: its patterns, an optional guard that must match a pattern, and its body. -/

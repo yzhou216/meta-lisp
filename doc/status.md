@@ -299,17 +299,26 @@ check builds the model with Lake and runs it.
 - **Untyped terms.** The model reads the expanded terms before resolution and typing, as
   [implementation](implementation.md#kernel-model-in-lean) plans for L1. There is no
   `mlisp expand --typed` yet, so no certificate checking.
-- **No floats or laziness.** A float literal is an error, and a `%lazy` parameter is evaluated
-  eagerly, since the resolver's `Lazy` elaboration happens after expansion. The programs
-  under `tests/kernel/` use neither.
-- **Partial helpers.** The evaluator is total by its fuel, but the reader, the conversion to
-  terms, matching, comparison and printing are `partial` definitions, which proofs cannot
-  unfold. They terminate on the finite terms and values they are given.
+- **No floats.** A float literal is an error. The untyped terms that `mlisp expand` prints come
+  before the resolver's `Lazy` elaboration, so a `%lazy` parameter is evaluated eagerly there;
+  the evaluator has `delay` and `force` for the typed terms that erase to it.
+- **Partial helpers.** The evaluator is total by its fuel, and matching and comparison are
+  total by structural recursion. The reader, the conversion to terms and printing are `partial`
+  definitions, which proofs cannot unfold; they terminate on the finite input they are given.
+- **The typed kernel (L2, in progress).** `Model/Typed/` has the explicitly typed core:
+  integers, strings, functions by clauses, data types, closed records, laziness, blocks as
+  groups of recursive functions or single values, type schemes with an instantiation at every
+  use, and the primitives on integers and strings. It has the typing relation, an executable
+  checker with a proof that the checker is sound with respect to the relation, and an erasure
+  to the untyped terms that the evaluator runs, with examples that run when the model is built.
+  Rows with variables, floats, equality admission, syntax trees and modules are not in the
+  core yet. The type safety proof, `mlisp expand --typed` and certificate checking are still to
+  come.
 - **Blocks.** A block's functions see each other and the block's values computed before the
   call, through a value that rebuilds the group's functions on each call instead of a cyclic
   environment.
 
 ## Not started
 
-Separate compilation for native code (the rest of M6), the typing relation, checker and proofs
-of the Lean model (L2), the language server, and effects.
+Separate compilation for native code (the rest of M6), the type safety proof and certificate
+checking of the Lean model (the rest of L2), the language server, and effects.
