@@ -1375,3 +1375,23 @@ fn formatting_writes_unicode_symbols_unless_told_not_to() {
         .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
     assert_eq!(kept, program);
 }
+
+/// An operator that a Lisp file writes by its first part stays that operator when formatted,
+/// rather than becoming the variadic macro of the same meaning, which expands to another term.
+#[test]
+fn lisp_operators_written_by_their_first_part_format_as_written() {
+    assert_eq!(
+        assert_formats(
+            Surface::Lisp,
+            "(define main (pair (|| False True) (&& True False)))\n"
+        ),
+        "(define main (pair (∨ False True) (∧ True False)))\n"
+    );
+    assert_eq!(
+        assert_formats(
+            Surface::Lisp,
+            "(define main (pair (or False True) (and True False)))\n"
+        ),
+        "(define main (pair (or False True) (and True False)))\n"
+    );
+}

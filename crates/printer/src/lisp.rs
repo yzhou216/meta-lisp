@@ -244,6 +244,9 @@ impl Printer<'_> {
 
     /// The variadic macro and its operands for an operator the layer writes as one, applied to
     /// two operands: `(+ a b c)` for `(a + b) + c`, folding the operator's left operands in.
+    /// Only an operator written by its whole mixfix name, as the standard surface and the
+    /// macros write it, becomes the macro; one written by its first part, as `(∨ a b)` is in
+    /// the Lisp surface, stays as written, since the macro would expand to another term.
     fn variadic<'term>(
         &self,
         function: &Expression,
@@ -253,6 +256,9 @@ impl Printer<'_> {
             return None;
         };
         let spelling = canonical(self.bindings, name);
+        if name.name != spelling {
+            return None;
+        }
         let (_, macro_name) = VARIADIC.iter().find(|(full, _)| **full == *spelling)?;
         let [first, second] = arguments else {
             return None;
