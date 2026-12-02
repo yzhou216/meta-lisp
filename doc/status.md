@@ -224,6 +224,8 @@ recursive tail calls in constant memory and a million-element list natively.
   `MLISP_LEAK_CHECK` set, a program releases its globals at exit and reports the objects still
   alive, which is 0 for the test programs; a recursive group whose value holds the group's own
   functions is the one cycle, and is leaked.
+- **Lazy constants.** A lazy literal, constructor or lambda is passed as its value, without a
+  thunk, since forcing a value that is not a thunk gives the value itself.
 - **Unshared lazy values in tail position.** Forcing a pending thunk that nothing else refers
   to, in tail position, tail calls its closure instead of recording the value, which nobody
   could see. This is what keeps a chain of the prelude's lazy `if` in constant stack.

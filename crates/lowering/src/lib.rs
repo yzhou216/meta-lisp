@@ -340,6 +340,16 @@ fn lambda_free_variables(lambda: &Lambda) -> BTreeSet<VariableId> {
         .collect()
 }
 
+/// Whether a term is a literal, a constructor or a lambda, whose value is computed without
+/// effects and is never a lazy value.
+fn is_constant(term: &Term) -> bool {
+    match term {
+        Term::Literal(..) | Term::Constructor(..) | Term::Lambda(_) => true,
+        Term::Annotate { term, .. } => is_constant(term),
+        _ => false,
+    }
+}
+
 /// The lambda a definition of a recursive group's function holds.
 fn member_lambda(term: &Term) -> Option<&Lambda> {
     match term {
@@ -618,6 +628,9 @@ impl Lowering<'_> {
                 scope,
                 output,
             )),
+            // A lazy constant needs no thunk, since forcing a value that is not a thunk gives
+            // the value itself
+            Term::Delay(inner) if is_constant(inner) => self.term(inner, scope, false, output),
             Term::Delay(inner) => {
                 let free = free_variables(inner)
                     .into_iter()
