@@ -11,7 +11,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"                         # Rust that malachite 0.15 asks for
 license = "GPL-3.0-or-later"
-repository = "https://github.com/yzhou216/tml"
+repository = "https://github.com/yzhou216/meta-lisp"
 
 [workspace.dependencies]
 clap = { version = "4.6", features = ["derive"] }
