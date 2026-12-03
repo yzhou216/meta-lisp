@@ -5,6 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
 import Model.Typed.Safety
+import Model.Typed.Substitution
 
 /-!
 # Lemmas for type safety
@@ -13,28 +14,6 @@ Facts about substitution, schemes and environments that the type safety proof us
 -/
 
 namespace Model.Typed
-
-mutual
-  theorem Ty.substitute_nil : (type : Ty) → type.substitute [] = type
-    | .integer => rfl
-    | .string => rfl
-    | .variable _ => rfl
-    | .arrow parameter result => by
-      simp only [Ty.substitute, Ty.substitute_nil parameter, Ty.substitute_nil result]
-    | .data _ arguments => by simp only [Ty.substitute, Types.substitute_nil arguments]
-    | .record fields => by simp only [Ty.substitute, Row.substitute_nil fields]
-    | .lazy inner => by simp only [Ty.substitute, Ty.substitute_nil inner]
-
-  theorem Types.substitute_nil : (types : Types) → types.substitute [] = types
-    | .nil => rfl
-    | .cons head tail => by
-      simp only [Types.substitute, Ty.substitute_nil head, Types.substitute_nil tail]
-
-  theorem Row.substitute_nil : (row : Row) → row.substitute [] = row
-    | .nil => rfl
-    | .cons _ type rest => by
-      simp only [Row.substitute, Ty.substitute_nil type, Row.substitute_nil rest]
-end
 
 /-- A scheme that generalizes nothing gives its body, at the empty instantiation only. -/
 theorem Scheme.instantiate_mono {scheme : Scheme} {instantiation : List Ty} {type : Ty}

@@ -21,4 +21,5 @@ import Model.Typed.Records
 import Model.Typed.Functions
 import Model.Typed.Groups
 import Model.Typed.Arity
+import Model.Typed.Substitution
 import Model.Typed.SafetyProof

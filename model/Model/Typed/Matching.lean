@@ -15,9 +15,6 @@ against a value of its type, binds values of the types its bindings say.
 
 namespace Model.Typed
 
-theorem arrows_cons (parameter : Ty) (parameters : List Ty) (result : Ty) :
-    arrows (parameter :: parameters) result = .arrow parameter (arrows parameters result) := rfl
-
 /-- A function type of some parameters is an arrow. -/
 theorem arrows_arrow {parameters : List Ty} {result : Ty} (nonempty : parameters ≠ []) :
     ∃ parameter result', arrows parameters result = .arrow parameter result' := by
