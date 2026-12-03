@@ -62,16 +62,6 @@ impl SourceFile {
             column: column + 1,
         }
     }
-
-    /// Text of a line counted from 1, without its line ending.
-    pub fn line_text(&self, line: usize) -> &str {
-        let start = self.line_starts[line - 1];
-        let end = self
-            .line_starts
-            .get(line)
-            .map_or(self.text.len(), |&next| next);
-        self.text[start..end].trim_end_matches(['\n', '\r'])
-    }
 }
 
 impl fmt::Debug for SourceFile {
@@ -229,30 +219,17 @@ impl Diagnostic {
         self.severity == Severity::Error
     }
 
-    /// Renders the diagnostic in the spelled-out text format: the message, the location in
-    /// words, the source line, every note, and the hint.
+    /// Renders the diagnostic as plain narrated text, with every location in words and no
+    /// drawing or color, for tests and logs.  No line ends with a space.  The command-line tool
+    /// chooses its own handler for what it prints.
     pub fn render(&self) -> String {
-        let header = format!("{}: {}", self.severity, self.message);
-        let location = self.span.iter().flat_map(|span| {
-            let place = span.location();
-            [
-                format!(
-                    "  at {}, line {}, column {}",
-                    span.source().path(),
-                    place.line,
-                    place.column
-                ),
-                format!("  {}", span.source().line_text(place.line).trim()),
-            ]
-        });
-        let notes = self.notes.iter().map(|note| format!("  {note}"));
-        let hint = self.hint.iter().map(|hint| format!("  Hint: {hint}"));
-        std::iter::once(header)
-            .chain(location)
-            .chain(notes)
-            .chain(hint)
-            .collect::<Vec<_>>()
-            .join("\n")
+        let mut text = String::new();
+        let text = miette::NarratableReportHandler::new()
+            .render_report(&mut text, self)
+            .map_or_else(|_| self.to_string(), |()| text);
+        text.lines()
+            .map(|line| format!("{}\n", line.trim_end()))
+            .collect()
     }
 }
 
@@ -269,19 +246,28 @@ mod tests {
         assert_eq!(source.location(0), Location { line: 1, column: 1 });
         assert_eq!(source.location(6), Location { line: 2, column: 1 });
         assert_eq!(source.location(9), Location { line: 2, column: 3 });
-        assert_eq!(source.line_text(2), "sécond line");
     }
 
     #[test]
-    fn rendering_spells_out_the_location() {
+    fn rendering_narrates_the_location() {
         let source = SourceFile::new("main.mlisp", "x = 1\ny = oops\n");
         let rendered = Diagnostic::error("unbound-name", "`oops` is not bound")
             .at(Span::new(source, 10, 14))
+            .with_note("no definition of `oops` is in scope")
             .with_hint("define `oops` first")
             .render();
         assert_eq!(
             rendered,
-            "error: `oops` is not bound\n  at main.mlisp, line 2, column 5\n  y = oops\n  Hint: define `oops` first"
+            "`oops` is not bound
+    Diagnostic severity: error
+Begin snippet for main.mlisp starting at line 1, column 1
+
+snippet line 1: x = 1
+snippet line 2: y = oops
+    label at line 2, columns 5 to 8: no definition of `oops` is in scope
+diagnostic help: define `oops` first
+diagnostic code: unbound-name
+"
         );
     }
 }
