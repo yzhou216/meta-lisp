@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use imbl::{HashMap, Vector};
 use meta_lisp_diagnostics::{SourceFile, Span};
+use serde::{Deserialize, Serialize};
 
 use crate::{Scope, ScopeSet, Symbol, Syntax};
 
 /// One token rule, as `%token` declares it.  `%token delimiter "," "."` declares two.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TokenRule {
     Comment(Symbol),
     BlockComment(Symbol, Symbol),
@@ -24,12 +25,13 @@ pub enum TokenRule {
 }
 
 /// The token rules in scope.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenRules {
     pub line_comments: Vector<Symbol>,
     pub block_comments: Vector<(Symbol, Symbol)>,
     pub delimiters: Vector<Symbol>,
     pub brackets: Vector<(Symbol, Symbol)>,
+    #[serde(with = "crate::serialization::sorted_map")]
     pub aliases: HashMap<Symbol, Symbol>,
 }
 
@@ -118,7 +120,7 @@ impl TokenRules {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Associativity {
     Left,
     Right,
@@ -128,7 +130,7 @@ pub enum Associativity {
 }
 
 /// One element of a mixfix name: a hole written `_`, or a part between holes.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MixfixElement {
     Hole,
     Part(Symbol),
@@ -157,7 +159,7 @@ pub fn mixfix_elements(spelling: &str) -> Option<Arc<[MixfixElement]>> {
 }
 
 /// A fixity declaration for one mixfix spelling.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fixity {
     pub spelling: Symbol,
     pub associativity: Associativity,
@@ -188,7 +190,7 @@ impl Fixity {
 }
 
 /// Precedence of a syntax rule.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Level {
     Number(u32),
     /// Above application, for postfix rules such as projection
@@ -196,7 +198,7 @@ pub enum Level {
 }
 
 /// How often a piece may match.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Repeat {
     One,
     Optional,
@@ -205,7 +207,7 @@ pub enum Repeat {
 }
 
 /// One piece of a syntax rule.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Piece {
     Literal(Symbol),
     Hole {
@@ -227,7 +229,7 @@ pub enum Piece {
 
 /// A `syntax` rule.  Its template was parsed where the rule was declared, and names in it that
 /// carry exactly `definition_scopes` and spell a hole name stand for what the hole matched.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SyntaxRule {
     pub category: Symbol,
     pub level: Level,
@@ -287,7 +289,7 @@ impl SyntaxRule {
 }
 
 /// A piece of notation that a module exports and `open` brings into a scope.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum NotationBinding {
     Token(TokenRule),
     HideToken(TokenRule),
@@ -306,9 +308,10 @@ pub enum NotationBinding {
 }
 
 /// Everything that decides how text is read at one point of a program.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NotationScope {
     pub tokens: TokenRules,
+    #[serde(with = "crate::serialization::sorted_map")]
     pub fixities: HashMap<Symbol, Fixity>,
     pub rules: Vector<Arc<SyntaxRule>>,
     pub mixfix: bool,
@@ -474,8 +477,9 @@ pub fn rule_continuation_index(rule: &SyntaxRule) -> Option<&str> {
 
 /// An indented block that has not been read yet.  The expander reads it with the notation
 /// that was in scope where the block starts, which is where its owner line starts.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct BlockReference {
+    #[serde(with = "meta_lisp_diagnostics::source_reference")]
     pub source: Arc<SourceFile>,
     pub start: usize,
     pub end: usize,

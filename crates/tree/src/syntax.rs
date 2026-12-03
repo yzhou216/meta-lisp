@@ -11,23 +11,24 @@ use std::{fmt, sync::Arc};
 
 use malachite::Integer;
 use meta_lisp_diagnostics::Span;
+use serde::{Deserialize, Serialize};
 
 use crate::{BlockReference, Scope, ScopeSet};
 
 /// A name or other spelling, shared rather than copied.
 pub type Symbol = Arc<str>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Syntax {
     pub kind: SyntaxKind,
     pub span: Option<Span>,
     pub scopes: ScopeSet,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum SyntaxKind {
     Name(Symbol),
-    Integer(Arc<Integer>),
+    Integer(#[serde(with = "crate::serialization::integer")] Arc<Integer>),
     Float(f64),
     Text(Arc<str>),
     Group(Arc<[Syntax]>),

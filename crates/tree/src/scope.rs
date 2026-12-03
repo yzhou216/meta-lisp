@@ -13,8 +13,10 @@ use std::{
     sync::Arc,
 };
 
+use serde::{Deserialize, Deserializer, Serialize};
+
 /// One hygiene scope.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Scope(u64);
 
 impl Scope {
@@ -33,8 +35,19 @@ impl fmt::Debug for Scope {
 }
 
 /// A set of scopes, kept sorted so that equal sets compare equal.
-#[derive(Clone, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Default, PartialEq, Eq, Hash, Serialize)]
 pub struct ScopeSet(Arc<[Scope]>);
+
+/// A set is read back through `with`, so that it is sorted whatever order its encoding has.
+impl<'de> Deserialize<'de> for ScopeSet {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Vec::<Scope>::deserialize(deserializer).map(|scopes| {
+            scopes
+                .into_iter()
+                .fold(ScopeSet::empty(), |set, scope| set.with(scope))
+        })
+    }
+}
 
 impl ScopeSet {
     pub fn empty() -> Self {

@@ -9,6 +9,7 @@
 mod notation;
 mod render;
 mod scope;
+pub mod serialization;
 mod syntax;
 
 pub use notation::{

@@ -15,6 +15,7 @@ repository.workspace = true
 imbl.workspace = true
 malachite.workspace = true
 meta-lisp-diagnostics.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true
