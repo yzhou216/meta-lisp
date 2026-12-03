@@ -23,3 +23,4 @@ import Model.Typed.Groups
 import Model.Typed.Arity
 import Model.Typed.Substitution
 import Model.Typed.SafetyProof
+import Model.Typed.Certificate
