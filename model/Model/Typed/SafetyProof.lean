@@ -477,6 +477,14 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
     rw [Row.toList_ofList] at agreeing
     simp only [updates_present labels valuesTyped agreeing, ite_true]
     exact Holds.pure (update_typed labels lookups valuesTyped agreeing)
+  | fieldOpen recordTyped _ =>
+    simp only [Term.erase, Model.eval]
+    refine Holds.bind (current.eval recordTyped wellFormed environmentTyped) fun _ computedTyped => ?_
+    exact (openRecord_uninhabited computedTyped).elim
+  | updateOpen recordTyped _ _ =>
+    simp only [Term.erase, Model.eval]
+    refine Holds.bind (current.eval recordTyped wellFormed environmentTyped) fun _ computedTyped => ?_
+    exact (openRecord_uninhabited computedTyped).elim
   | delay innerTyped =>
     simp only [Term.erase, Model.eval]
     exact Holds.pure (.thunk rfl environmentTyped innerTyped rfl)

@@ -9,7 +9,8 @@ import Model.Typed.Matching
 /-!
 # Canonical forms
 
-What a value of each type looks like, and how many arguments a function value takes.
+What a value of each type looks like, and how many arguments a function value takes.  No value
+has a record type with a row variable.
 -/
 
 namespace Model.Typed
@@ -106,6 +107,21 @@ theorem record_canonical {data : List DataType} {value : Model.Value} {row : Row
   · subst shape
     cases typed with
     | record labels fieldsTyped => exact ⟨_, _, rfl, rfl, labels, fieldsTyped⟩
+  · subst shape; cases typed
+
+/-- No value has a record type with a row variable, as no value has a type variable as its
+type: a record value has the record type of its own fields. -/
+theorem openRecord_uninhabited {data : List DataType} {value : Model.Value} {fields : Row}
+    {rest : String} (typed : ValueHasType data value (.openRecord fields rest)) : False := by
+  rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
+      ⟨_, _, shape⟩
+  · simp [Ty.isArrow] at arrow
+  · subst shape; cases typed
+  · subst shape; cases typed
+  · subst shape
+    obtain ⟨_, _, wrong⟩ := constructed_data typed
+    cases wrong
+  · subst shape; cases typed
   · subst shape; cases typed
 
 theorem lazy_canonical {data : List DataType} {value : Model.Value} {type : Ty}

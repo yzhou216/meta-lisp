@@ -15,10 +15,6 @@ types that the record's type gives their labels.
 
 namespace Model.Typed
 
-theorem Row.toList_ofList : (fields : List (String × Ty)) → (Row.ofList fields).toList = fields
-  | [] => rfl
-  | (_, _) :: rest => by simp only [Row.ofList, Row.toList, Row.toList_ofList rest]
-
 /-- Inserting a field and its type into fields that match their types keeps them matched. -/
 theorem FieldValuesHaveTypes.insert {data : List DataType} {label : String}
     {value : Model.Value} {type : Ty} (typed : ValueHasType data value type) :

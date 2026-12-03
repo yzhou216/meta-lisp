@@ -10,7 +10,9 @@ import Model.Typed.Check
 # The typing relation
 
 `HasType context term type` says that `term` has `type` in `context`.  The relation is syntax
-directed, as the typed kernel's annotations allow: each form of term has one rule.  A pattern's
+directed, as the typed kernel's annotations allow: each form of term has one rule, except that
+field access and update have one for closed records and one for records with a row variable,
+which see only the fields that the type names.  A pattern's
 bindings are those that `patternBindings` gives, which follow the type of the value matched.  A
 definition generalizes only type variables that are not free in its context, as in Hindley and
 Milner's system, and is checked where the variables its scheme marks admit equality, which a use
@@ -57,6 +59,14 @@ mutual
         HasType context record (.record fields) → FieldsHaveTypes context updates types →
         (types.all fun (label, type) => fieldType fields.toList label = some type) = true →
         HasType context (.update record updates) (.record fields)
+    /-- A record with a row variable has the fields its type names, whatever the row adds -/
+    | fieldOpen {context record fields rest label type} :
+        HasType context record (.openRecord fields rest) →
+        fieldType fields.toList label = some type → HasType context (.field record label) type
+    | updateOpen {context record fields rest updates types} :
+        HasType context record (.openRecord fields rest) → FieldsHaveTypes context updates types →
+        (types.all fun (label, type) => fieldType fields.toList label = some type) = true →
+        HasType context (.update record updates) (.openRecord fields rest)
     | delay {context inner type} :
         HasType context inner type → HasType context (.delay inner) (.lazy type)
     | force {context inner type} :
@@ -191,6 +201,8 @@ mutual
       split at found
       · rename_i fields inferred
         exact .field (infer_sound context record _ inferred) found
+      · rename_i fields rest inferred
+        exact .fieldOpen (infer_sound context record _ inferred) found
       · contradiction
     | context, .update record updates, type, found => by
       simp only [infer] at found
@@ -201,6 +213,14 @@ mutual
           simp only [Option.some.injEq] at found
           subst found
           exact .update (infer_sound context record _ inferred)
+            (inferFields_sound context updates types inferredFields) agreeing
+        · contradiction
+      · rename_i fields rest types inferred inferredFields
+        split at found
+        · rename_i agreeing
+          simp only [Option.some.injEq] at found
+          subst found
+          exact .updateOpen (infer_sound context record _ inferred)
             (inferFields_sound context updates types inferredFields) agreeing
         · contradiction
       · contradiction

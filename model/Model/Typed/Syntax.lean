@@ -12,10 +12,14 @@ definition has its type scheme, and every use of a polymorphic name says what it
 variables stand for.  Checking such a term needs no inference, which is what makes the checker
 of `Model.Typed.Check` small enough to prove correct.
 
-This is the core of the typed kernel.  Records are closed rows, and data types, functions,
-blocks, laziness and the primitives on integers and strings are covered.  Comparisons follow
-Standard ML's equality types: a scheme marks the variables whose instances must admit
-equality, and a data type admits equality when the fields of its constructors do.
+This is the core of the typed kernel.  Records, closed or with a row variable, data types,
+functions, blocks, laziness and the primitives on integers and strings are covered.
+Comparisons follow Standard ML's equality types: a scheme marks the variables whose instances
+must admit equality, and a data type admits equality when the fields of its constructors do.
+
+A row variable is a type variable that stands for the fields a record has beyond those its type
+names.  An instantiation gives it a record type, closed or with a row variable of its own, whose
+fields substitution merges into the record's.
 -/
 
 namespace Model.Typed
@@ -30,6 +34,9 @@ mutual
     | data (name : String) (arguments : Types)
     /-- A record, with its fields sorted by label -/
     | record (fields : Row)
+    /-- A record with at least the fields `fields`, sorted by label, whose other fields are those
+    of the row that the row variable `rest` stands for -/
+    | openRecord (fields : Row) (rest : String)
     | lazy (inner : Ty)
     deriving Repr, Inhabited, DecidableEq
 
@@ -160,16 +167,53 @@ def Group.bindings : Group → List (String × Scheme)
 def arrows (parameters : List Ty) (result : Ty) : Ty :=
   parameters.foldr Ty.arrow result
 
+/-- What a substitution or a renaming gives a name, the first entry for it winning. -/
+def assigned {β : Type} (pairs : List (String × β)) (name : String) : Option β :=
+  (pairs.find? (·.1 == name)).map (·.2)
+
+/-- A field inserted among fields sorted by label, before the first with a greater label, in
+place of a field with its own label. -/
+def insertField {α : Type} (field : String × α) : List (String × α) → List (String × α)
+  | [] => [field]
+  | first :: rest =>
+    if field.1 < first.1 then field :: first :: rest
+    else if field.1 = first.1 then field :: rest
+    else first :: insertField field rest
+
+/-- Fields sorted by label with each label once, the first field with a label winning. -/
+def canonicalFields {α : Type} (fields : List (String × α)) : List (String × α) :=
+  fields.foldr insertField []
+
+/-- The fields of a record together with those of a row that extends it, sorted by label, the
+record's own field winning where both have a label. -/
+def mergeFields {α : Type} (fields more : List (String × α)) : List (String × α) :=
+  canonicalFields (fields ++ more)
+
+/-- The record type with the fields `fields` whose row variable `rest` stands for `replacement`.
+A record type adds its fields and ends the record where it ends, a variable renames the rest,
+and nothing leaves the rest as it is.  Any other type stands for no row, and the record ends
+with its own fields. -/
+def Ty.withRest (fields : Row) (rest : String) : Option Ty → Ty
+  | none => .openRecord fields rest
+  | some (.variable name) => .openRecord fields name
+  | some (.record more) => .record (.ofList (mergeFields fields.toList more.toList))
+  | some (.openRecord more name) =>
+    .openRecord (.ofList (mergeFields fields.toList more.toList)) name
+  | some .integer | some .string | some (.arrow ..) | some (.data ..) | some (.lazy _) =>
+    .record fields
+
 mutual
   /-- A type with its variables replaced as `substitution` says. -/
   def Ty.substitute (substitution : List (String × Ty)) : Ty → Ty
     | .integer => .integer
     | .string => .string
-    | .variable name => ((substitution.find? (·.1 == name)).map (·.2)).getD (.variable name)
+    | .variable name => (assigned substitution name).getD (.variable name)
     | .arrow parameter result =>
       .arrow (parameter.substitute substitution) (result.substitute substitution)
     | .data name arguments => .data name (arguments.substitute substitution)
     | .record fields => .record (fields.substitute substitution)
+    | .openRecord fields rest =>
+      Ty.withRest (fields.substitute substitution) rest (assigned substitution rest)
     | .lazy inner => .lazy (inner.substitute substitution)
 
   def Types.substitute (substitution : List (String × Ty)) : Types → Types
@@ -191,6 +235,7 @@ mutual
     | .arrow parameter result => parameter.freeVariables ++ result.freeVariables
     | .data _ arguments => arguments.freeVariables
     | .record fields => fields.freeVariables
+    | .openRecord fields rest => fields.freeVariables ++ [rest]
     | .lazy inner => inner.freeVariables
 
   def Types.freeVariables : Types → List String
@@ -201,10 +246,6 @@ mutual
     | .nil => []
     | .cons _ type rest => type.freeVariables ++ rest.freeVariables
 end
-
-/-- What a substitution or a renaming gives a name, the first entry for it winning. -/
-def assigned {β : Type} (pairs : List (String × β)) (name : String) : Option β :=
-  (pairs.find? (·.1 == name)).map (·.2)
 
 /-- The variables of a scheme that must admit equality, each by the flag of its first
 occurrence, as instantiation also takes the first. -/

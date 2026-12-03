@@ -97,13 +97,13 @@ theorem primitive_shape {data : List DataType} {name : String} {type : Ty}
       exact ⟨[.string, .integer, .integer], .string, rfl, by simp, rfl⟩
     case h_10 | h_11 =>
       obtain ⟨argument, rfl, rfl⟩ := single_instantiate instantiated
-      exact ⟨[argument, argument], .integer, by simp [Ty.substitute, arrows], by simp, rfl⟩
+      exact ⟨[argument, argument], .integer, by simp [Ty.substitute, arrows, assigned], by simp, rfl⟩
     case h_12 =>
       obtain ⟨argument, rfl, rfl⟩ := single_instantiate instantiated
-      exact ⟨[argument], .string, by simp [Ty.substitute, arrows], by simp, rfl⟩
+      exact ⟨[argument], .string, by simp [Ty.substitute, arrows, assigned], by simp, rfl⟩
     case h_13 =>
       obtain ⟨argument, rfl, rfl⟩ := single_instantiate instantiated
-      exact ⟨[.string], argument, by simp [Ty.substitute, arrows], by simp, rfl⟩
+      exact ⟨[.string], argument, by simp [Ty.substitute, arrows, assigned], by simp, rfl⟩
 
 /-- A constructor's runtime arity is the number of its fields. -/
 theorem constructorInfo_arity {data : List DataType} {name : String} {info : Model.Constructor}

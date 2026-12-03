@@ -176,7 +176,7 @@ theorem primitive_safe {data : List DataType} {name : String} {type result : Ty}
         or_true] at admittedHere
       subst arityFound
       have found : applied (arrows [argument, argument] .integer) types = some result := by
-        simpa [Ty.substitute, arrows] using found
+        simpa [Ty.substitute, arrows, assigned] using found
       obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
       rw [← same] at argumentsTyped
       obtain ⟨left, right, rfl, leftTyped, rightTyped⟩ := two_arguments argumentsTyped
@@ -188,7 +188,7 @@ theorem primitive_safe {data : List DataType} {name : String} {type result : Ty}
       obtain ⟨argument, rfl, rfl⟩ := single_instantiate instantiated
       subst arityFound
       have found : applied (arrows [argument] .string) types = some result := by
-        simpa [Ty.substitute, arrows] using found
+        simpa [Ty.substitute, arrows, assigned] using found
       obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
       rw [← same] at argumentsTyped
       obtain ⟨value, rfl, _⟩ := one_argument argumentsTyped
@@ -197,7 +197,7 @@ theorem primitive_safe {data : List DataType} {name : String} {type result : Ty}
       obtain ⟨argument, rfl, rfl⟩ := single_instantiate instantiated
       subst arityFound
       have found : applied (arrows [.string] argument) types = some result := by
-        simpa [Ty.substitute, arrows] using found
+        simpa [Ty.substitute, arrows, assigned] using found
       obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
       rw [← same] at argumentsTyped
       obtain ⟨value, rfl, valueTyped⟩ := one_argument argumentsTyped

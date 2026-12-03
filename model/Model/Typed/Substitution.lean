@@ -5,6 +5,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
 import Model.Typed.Erase
+import Model.Typed.Rows
 import Model.Typed.Typing
 
 /-!
@@ -29,27 +30,6 @@ substitution would not commute with it.
 namespace Model.Typed
 
 /-! ## Lookup in substitutions -/
-
-theorem assigned_nil {β : Type} (name : String) : assigned ([] : List (String × β)) name = none :=
-  rfl
-
-theorem assigned_cons {β : Type} (key : String) (value : β) (pairs : List (String × β))
-    (name : String) :
-    assigned ((key, value) :: pairs) name = if key = name then some value else assigned pairs name := by
-  unfold assigned
-  by_cases same : key = name
-  · subst same
-    simp
-  · have different : (key == name) = false := by simpa using same
-    simp [different, same]
-
-theorem assigned_append {β : Type} (name : String) :
-    (first second : List (String × β)) →
-    assigned (first ++ second) name = (assigned first name).or (assigned second name)
-  | [], second => by simp [assigned_nil]
-  | (key, value) :: first, second => by
-    rw [List.cons_append, assigned_cons, assigned_cons, assigned_append name first second]
-    split <;> simp
 
 theorem assigned_map {β γ : Type} (function : β → γ) (name : String) :
     (pairs : List (String × β)) →
@@ -166,6 +146,9 @@ mutual
       simp only [Ty.substitute, Ty.substitute_nil parameter, Ty.substitute_nil result]
     | .data _ arguments => by simp only [Ty.substitute, Types.substitute_nil arguments]
     | .record fields => by simp only [Ty.substitute, Row.substitute_nil fields]
+    | .openRecord fields rest => by
+      simp only [Ty.substitute, Row.substitute_nil fields, assigned_nil]
+      rfl
     | .lazy inner => by simp only [Ty.substitute, Ty.substitute_nil inner]
 
   theorem Types.substitute_nil : (types : Types) → types.substitute [] = types
@@ -183,7 +166,53 @@ theorem Ty.substitute_variable (substitution : List (String × Ty)) (name : Stri
     (Ty.variable name).substitute substitution =
       (assigned substitution name).getD (.variable name) := by
   simp only [Ty.substitute]
-  rfl
+
+theorem Row.toList_substitute (substitution : List (String × Ty)) :
+    (row : Row) →
+    (row.substitute substitution).toList = row.toList.map (Prod.map id (Ty.substitute substitution))
+  | .nil => rfl
+  | .cons label type rest => by
+    simp only [Row.substitute, Row.toList, List.map_cons, Prod.map, id,
+      Row.toList_substitute substitution rest]
+
+theorem Row.ofList_substitute (substitution : List (String × Ty)) :
+    (fields : List (String × Ty)) →
+    (Row.ofList fields).substitute substitution =
+      Row.ofList (fields.map (Prod.map id (Ty.substitute substitution)))
+  | [] => rfl
+  | (label, type) :: rest => by
+    simp only [Row.ofList, Row.substitute, List.map_cons, Prod.map, id,
+      Row.ofList_substitute substitution rest]
+
+/-- Substituting in a record with a row variable whose replacement is given substitutes in the
+fields and in the replacement, and replaces the rest as the substitution says when there is no
+replacement. -/
+theorem Ty.withRest_substitute (substitution : List (String × Ty)) (fields : Row) (rest : String) :
+    (replacement : Option Ty) →
+    (Ty.withRest fields rest replacement).substitute substitution =
+      Ty.withRest (fields.substitute substitution) rest
+        ((replacement.map (Ty.substitute substitution)).or (assigned substitution rest))
+  | none => rfl
+  | some (.variable name) => by
+    show Ty.withRest (fields.substitute substitution) name (assigned substitution name) =
+      Ty.withRest (fields.substitute substitution) rest
+        (some ((assigned substitution name).getD (.variable name)))
+    cases assigned substitution name with
+    | none => rfl
+    | some replacement => exact (Ty.withRest_rename _ _ _ _).symm
+  | some (.record more) => by
+    show Ty.record ((Row.ofList (mergeFields fields.toList more.toList)).substitute substitution) =
+      .record (.ofList (mergeFields (fields.substitute substitution).toList
+        (more.substitute substitution).toList))
+    rw [Row.ofList_substitute, Row.toList_substitute, Row.toList_substitute, mergeFields_map]
+  | some (.openRecord more name) => by
+    show Ty.withRest ((Row.ofList (mergeFields fields.toList more.toList)).substitute substitution)
+        name (assigned substitution name) =
+      Ty.withRest (fields.substitute substitution) rest
+        (some (Ty.withRest (more.substitute substitution) name (assigned substitution name)))
+    rw [Ty.withRest_withRest, Row.ofList_substitute, Row.toList_substitute, Row.toList_substitute,
+      mergeFields_map]
+  | some .integer | some .string | some (.arrow ..) | some (.data ..) | some (.lazy _) => rfl
 
 mutual
   /-- Substituting twice is substituting once, by the first substitution with the second
@@ -205,6 +234,10 @@ mutual
       simp only [Ty.substitute, Types.substitute_substitute first second arguments]
     | .record fields => by
       simp only [Ty.substitute, Row.substitute_substitute first second fields]
+    | .openRecord fields rest => by
+      simp only [Ty.substitute]
+      rw [Ty.withRest_substitute, Row.substitute_substitute first second fields, assigned_append,
+        assigned_map]
     | .lazy inner => by simp only [Ty.substitute, Ty.substitute_substitute first second inner]
 
   theorem Types.substitute_substitute (first second : List (String × Ty)) :
@@ -245,6 +278,11 @@ mutual
     | .record fields, agree => by
       simp only [Ty.freeVariables] at agree
       simp only [Ty.substitute, Row.substitute_congr fields agree]
+    | .openRecord fields rest, agree => by
+      simp only [Ty.freeVariables, List.mem_append, List.mem_singleton] at agree
+      simp only [Ty.substitute,
+        Row.substitute_congr fields fun name member => agree name (.inl member),
+        agree rest (.inr rfl)]
     | .lazy inner, agree => by
       simp only [Ty.freeVariables] at agree
       simp only [Ty.substitute, Ty.substitute_congr inner agree]
@@ -309,6 +347,15 @@ mutual
     | .record fields, member => by
       simp only [Ty.substitute, Ty.freeVariables] at member ⊢
       exact Row.freeVariables_substitute substitution name fields member
+    | .openRecord fields rest, member => by
+      simp only [Ty.substitute] at member
+      rcases Ty.freeVariables_withRest member with inFields | ⟨absent, same⟩ |
+          ⟨replacement, found, inside⟩
+      · obtain ⟨source, sourceInside, origin⟩ :=
+          Row.freeVariables_substitute substitution name fields inFields
+        exact ⟨source, by simp [Ty.freeVariables, sourceInside], origin⟩
+      · exact ⟨rest, by simp [Ty.freeVariables], .inr ⟨absent, same⟩⟩
+      · exact ⟨rest, by simp [Ty.freeVariables], .inl ⟨replacement, found, inside⟩⟩
     | .lazy inner, member => by
       simp only [Ty.substitute, Ty.freeVariables] at member ⊢
       exact Ty.freeVariables_substitute substitution name inner member
@@ -377,23 +424,6 @@ theorem Types.ofList_substitute (substitution : List (String × Ty)) :
   | head :: tail => by
     simp only [Types.ofList, Types.substitute, List.map_cons,
       Types.ofList_substitute substitution tail]
-
-theorem Row.toList_substitute (substitution : List (String × Ty)) :
-    (row : Row) →
-    (row.substitute substitution).toList = row.toList.map (Prod.map id (Ty.substitute substitution))
-  | .nil => rfl
-  | .cons label type rest => by
-    simp only [Row.substitute, Row.toList, List.map_cons, Prod.map, id,
-      Row.toList_substitute substitution rest]
-
-theorem Row.ofList_substitute (substitution : List (String × Ty)) :
-    (fields : List (String × Ty)) →
-    (Row.ofList fields).substitute substitution =
-      Row.ofList (fields.map (Prod.map id (Ty.substitute substitution)))
-  | [] => rfl
-  | (label, type) :: rest => by
-    simp only [Row.ofList, Row.substitute, List.map_cons, Prod.map, id,
-      Row.ofList_substitute substitution rest]
 
 /-- Substituting the variables of a type that mentions only them, and then substituting again,
 substitutes the variables by the substituted types. -/
@@ -718,6 +748,7 @@ mutual
     | .variable name, admits => variables name (by simpa [Ty.admitsEquality] using admits)
     | .arrow .., admits => by simp [Ty.admitsEquality] at admits
     | .lazy _, admits => by simp [Ty.admitsEquality] at admits
+    | .openRecord .., admits => by simp [Ty.admitsEquality] at admits
     | .data name arguments, admits => by
       simp only [Ty.admitsEquality, Bool.and_eq_true] at admits
       simp only [Ty.substitute, Ty.admitsEquality, Bool.and_eq_true]
@@ -1213,6 +1244,33 @@ theorem freeVariables_renamedGroup {substitution : List (String × Ty)} {names :
   · exact .inl (List.mem_append_right _ (List.mem_flatMap.mpr ⟨binding, inside, free⟩))
 
 
+/-- The types of updates that agree with a record's fields agree with them after
+substitution. -/
+theorem agreeing_substitute (substitution : List (String × Ty)) {fields : Row}
+    {types : List (String × Ty)}
+    (agreeing : (types.all fun (label, type) => fieldType fields.toList label = some type) = true) :
+    ((types.map (Prod.map id (Ty.substitute substitution))).all fun (label, type) =>
+      fieldType (fields.substitute substitution).toList label = some type) = true := by
+  simp only [List.all_eq_true] at agreeing ⊢
+  intro entry member
+  obtain ⟨⟨label, type⟩, originalMember, rfl⟩ := List.mem_map.mp member
+  have agrees := agreeing (label, type) originalMember
+  simp only [decide_eq_true_eq] at agrees
+  simp only [Prod.map, id, decide_eq_true_eq]
+  rw [Row.toList_substitute, fieldType_map, agrees]
+  rfl
+
+/-- The types of updates that agree with a record's fields agree with the fields of a record
+that has those fields at the same types. -/
+theorem agreeing_extend {fields more : Row} {types : List (String × Ty)}
+    (extended : ∀ label type, fieldType fields.toList label = some type →
+      fieldType more.toList label = some type)
+    (agreeing : (types.all fun (label, type) => fieldType fields.toList label = some type) = true) :
+    (types.all fun (label, type) => fieldType more.toList label = some type) = true := by
+  simp only [List.all_eq_true, decide_eq_true_eq] at agreeing ⊢
+  intro entry member
+  exact extended _ _ (agreeing entry member)
+
 /-! ## The substitution lemma -/
 
 mutual
@@ -1304,7 +1362,7 @@ mutual
           simp only [Ty.substitute, Row.ofList_substitute, sortFields, sortByLabel_map]
         rw [sorted]
         exact .record fieldsTyped' (by rw [distinctLabels_map]; exact distinct)
-    | context, .field record label, _, typed, substitution, image, wellFormed, related => by
+    | context, .field record label, type, typed, substitution, image, wellFormed, related => by
       cases typed with
       | field recordTyped fieldFound =>
         obtain ⟨record', recordErased, recordTyped'⟩ := HasType.substitute context record _
@@ -1314,6 +1372,23 @@ mutual
           .field recordTyped' ?_⟩
         rw [Row.toList_substitute, fieldType_map, fieldFound]
         rfl
+      | @fieldOpen _ _ fields rest _ _ recordTyped fieldFound =>
+        obtain ⟨record', recordErased, recordTyped'⟩ := HasType.substitute context record _
+          recordTyped substitution image wellFormed related
+        simp only [Ty.substitute] at recordTyped'
+        have found : fieldType (fields.substitute substitution).toList label =
+            some (type.substitute substitution) := by
+          rw [Row.toList_substitute, fieldType_map, fieldFound]
+          rfl
+        rcases Ty.withRest_extends (fields.substitute substitution) rest
+            (assigned substitution rest) with ⟨more, shape, extended⟩ |
+            ⟨more, name, shape, extended⟩
+        · rw [shape] at recordTyped'
+          exact ⟨.field record' label, by simp only [Term.erase, recordErased],
+            .field recordTyped' (extended _ _ found)⟩
+        · rw [shape] at recordTyped'
+          exact ⟨.field record' label, by simp only [Term.erase, recordErased],
+            .fieldOpen recordTyped' (extended _ _ found)⟩
     | context, .update record updates, _, typed, substitution, image, wellFormed, related => by
       cases typed with
       | @update _ _ fields _ types recordTyped updatesTyped agreeing =>
@@ -1322,17 +1397,27 @@ mutual
         obtain ⟨updates', updatesErased, updatesTyped'⟩ := FieldsHaveTypes.substitute context
           updates types updatesTyped substitution image wellFormed related
         simp only [Ty.substitute] at recordTyped' ⊢
-        refine ⟨.update record' updates',
+        exact ⟨.update record' updates',
           by simp only [Term.erase, recordErased, updatesErased],
-          .update recordTyped' updatesTyped' ?_⟩
-        simp only [List.all_eq_true] at agreeing ⊢
-        intro entry member
-        obtain ⟨⟨label, type⟩, originalMember, rfl⟩ := List.mem_map.mp member
-        have agrees := agreeing (label, type) originalMember
-        simp only [decide_eq_true_eq] at agrees
-        simp only [Prod.map, id, decide_eq_true_eq]
-        rw [Row.toList_substitute, fieldType_map, agrees]
-        rfl
+          .update recordTyped' updatesTyped' (agreeing_substitute substitution agreeing)⟩
+      | @updateOpen _ _ fields rest _ types recordTyped updatesTyped agreeing =>
+        obtain ⟨record', recordErased, recordTyped'⟩ := HasType.substitute context record _
+          recordTyped substitution image wellFormed related
+        obtain ⟨updates', updatesErased, updatesTyped'⟩ := FieldsHaveTypes.substitute context
+          updates types updatesTyped substitution image wellFormed related
+        simp only [Ty.substitute] at recordTyped' ⊢
+        have agreeing' := agreeing_substitute substitution agreeing
+        rcases Ty.withRest_extends (fields.substitute substitution) rest
+            (assigned substitution rest) with ⟨more, shape, extended⟩ |
+            ⟨more, name, shape, extended⟩
+        · rw [shape] at recordTyped' ⊢
+          exact ⟨.update record' updates',
+            by simp only [Term.erase, recordErased, updatesErased],
+            .update recordTyped' updatesTyped' (agreeing_extend extended agreeing')⟩
+        · rw [shape] at recordTyped' ⊢
+          exact ⟨.update record' updates',
+            by simp only [Term.erase, recordErased, updatesErased],
+            .updateOpen recordTyped' updatesTyped' (agreeing_extend extended agreeing')⟩
     | context, .delay inner, _, typed, substitution, image, wellFormed, related => by
       cases typed with
       | delay innerTyped =>
