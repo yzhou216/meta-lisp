@@ -5,8 +5,10 @@
 //! The kernel's forms, primitives and types, and the names they are bound to in the prelude's
 //! starting scope.
 
+use serde::{Deserialize, Serialize};
+
 /// A kernel form: a group whose head resolves to one of these is read by the expander.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum KernelForm {
     Lambda,
     Clause,
@@ -126,7 +128,7 @@ impl KernelForm {
 }
 
 /// A kernel type, bound in the type namespace.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum KernelType {
     Integer,
     Float,
@@ -165,7 +167,7 @@ impl KernelType {
 }
 
 /// A primitive function.  Primitives are ordinary values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Primitive {
     IntegerAdd,
     IntegerSubtract,
@@ -290,7 +292,7 @@ impl Primitive {
 }
 
 /// Constructors that the kernel owns, for lists and syntax trees.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum KernelConstructor {
     Nil,
     Cons,

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use imbl::{HashMap, Vector};
 use meta_lisp_diagnostics::Span;
 use meta_lisp_tree::{ScopeSet, Symbol};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     forms::{KernelConstructor, KernelForm, KernelType, Primitive},
@@ -23,23 +24,23 @@ use crate::{
 pub type ModuleId = Symbol;
 
 /// A variable, named by a hash of the place that binds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct VariableId(pub u64);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum TypeId {
     Kernel(KernelType),
     Declared(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ConstructorId {
     Kernel(KernelConstructor),
     Declared(u64),
 }
 
 /// What a constructor needs wherever it is used: its arity and its place in its type.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ConstructorInfo {
     pub id: ConstructorId,
     pub name: Symbol,
@@ -62,7 +63,7 @@ impl ConstructorInfo {
 }
 
 /// What a name in the value namespace refers to.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Target {
     Form(KernelForm),
     Primitive(Primitive),
@@ -87,7 +88,7 @@ pub enum Target {
 /// The parameters of a macro, as its definition's annotations give them: an optional
 /// `Context` first, a number of `Syntax` parameters, and an optional `List Syntax` last that
 /// receives the remaining arguments.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroShape {
     pub context: bool,
     pub fixed: usize,
@@ -95,14 +96,14 @@ pub struct MacroShape {
 }
 
 /// A type alias with its parameters.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AliasDefinition {
     pub parameters: Arc<[Identifier]>,
     pub aliased: TypeSyntax,
 }
 
 /// What a name in the type namespace refers to.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TypeTarget {
     Kernel(KernelType),
     Data(TypeId),
@@ -112,7 +113,7 @@ pub enum TypeTarget {
     Hidden,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Binding<T> {
     pub scopes: ScopeSet,
     pub target: T,
@@ -127,9 +128,11 @@ pub enum Resolution<'table, T> {
     Ambiguous(Vec<&'table Binding<T>>),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BindingTable {
+    #[serde(with = "meta_lisp_tree::serialization::sorted_map")]
     values: HashMap<Symbol, Vector<Binding<Target>>>,
+    #[serde(with = "meta_lisp_tree::serialization::sorted_map")]
     types: HashMap<Symbol, Vector<Binding<TypeTarget>>>,
 }
 

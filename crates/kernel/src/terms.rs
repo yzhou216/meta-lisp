@@ -9,11 +9,12 @@ use std::{fmt, sync::Arc};
 
 use meta_lisp_diagnostics::Span;
 use meta_lisp_tree::{Integer, NotationScope, ScopeSet, Symbol, Syntax};
+use serde::{Deserialize, Serialize};
 
 use crate::bindings::{ConstructorInfo, ModuleId, TypeId};
 
 /// A name with the hygiene scopes it carries.
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Identifier {
     pub name: Symbol,
     pub scopes: ScopeSet,
@@ -36,9 +37,9 @@ impl fmt::Debug for Identifier {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Literal {
-    Integer(Arc<Integer>),
+    Integer(#[serde(with = "meta_lisp_tree::serialization::integer")] Arc<Integer>),
     Float(f64),
     Text(Arc<str>),
 }
@@ -161,7 +162,7 @@ impl Pattern {
 }
 
 /// A type as written.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum TypeSyntax {
     Name(Identifier),
     Apply(Arc<TypeSyntax>, Arc<[TypeSyntax]>, Option<Span>),
@@ -229,7 +230,7 @@ impl Fragment {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DataDeclaration {
     pub id: TypeId,
     pub name: Identifier,
@@ -238,7 +239,7 @@ pub struct DataDeclaration {
     pub span: Option<Span>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ConstructorDeclaration {
     pub info: Arc<ConstructorInfo>,
     pub name: Identifier,
