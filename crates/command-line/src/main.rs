@@ -10,6 +10,8 @@ mod arguments;
 mod build;
 mod failure;
 mod reporting;
+#[cfg(test)]
+mod share;
 
 use std::{
     io::Write,

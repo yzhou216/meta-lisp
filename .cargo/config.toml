@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[env] # Where every build, the Nix build included, puts what it renders
+MLISP_SHARE_DIR = { value = "target/share", relative = true } # Laid out as the share directory of a prefix

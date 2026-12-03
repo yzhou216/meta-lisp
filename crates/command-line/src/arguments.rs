@@ -2,7 +2,9 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The command line of `mlisp`, which the program parses.
+//! The command line of `mlisp`.  The program parses it, and the build script reads its
+//! definition to render the manual page and the shell completions, so this module depends on
+//! clap and the standard library alone.
 
 #[cfg(test)]
 mod tests;
