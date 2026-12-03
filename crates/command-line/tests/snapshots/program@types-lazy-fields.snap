@@ -5,7 +5,7 @@ input_file: tests/types/lazy-fields.mlisp
 ---
 status: Some(0)
 stdout:
-([1, 2, 3], (3, True))
+([1, 2, 3], (3, (True, Later "shown")))
 types:
 End : Stream a
 Later : Lazy a → Later a
@@ -13,6 +13,6 @@ More : a → Lazy (Stream a) → Stream a
 countFrom : Integer → Stream Integer
 force : Later a → a
 isLater : Later a → Boolean
-main : (List Integer, (Integer, Boolean))
+main : (List Integer, (Integer, (Boolean, Later String)))
 pending : Later a
 take : Integer → Stream a → List a

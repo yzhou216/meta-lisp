@@ -4,7 +4,8 @@
 
 -- A constructor field of type `Lazy t` delays its argument, which gives lazy data structures in
 -- a strict language.  `countFrom` builds a stream without end, of which `take` computes only
--- what it asks for, and a field that would abort aborts only when it is forced.
+-- what it asks for, and a field that would abort aborts only when it is forced.  A constant
+-- needs no thunk, so `Later "shown"` shows its field.
 type Stream a =
   | End
   | More a (Lazy (Stream a))
@@ -23,4 +24,4 @@ isLater (Later _) = True
 
 pending = Later (abort "never forced")
 
-main = (take 3 (countFrom 1), force (Later 3), isLater pending)
+main = (take 3 (countFrom 1), force (Later 3), isLater pending, Later "shown")
