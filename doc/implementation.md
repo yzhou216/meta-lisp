@@ -1487,15 +1487,36 @@ show what the compiler does not do yet, each marked `fails` or `unformatted`
 with the reason.  A listed example that passes fails the test, so the list only
 shrinks.
 
-The reader and parser are fuzzed with `cargo-fuzz`.  Targets in `fuzz/` read
-arbitrary UTF-8 with kernel token rules, with the standard prelude's token
-rules, and through the full notation parser with the standard scope loaded from
-its embedded interface.  Each checks that nothing panics, that the concrete tree
-reproduces the input, and that every diagnostic span lies inside the input.  A
-fourth target checks format idempotence on inputs that read without errors.
-Continuous integration fuzzes each target every night for a fixed time, starting
-from a corpus of the test programs and doc examples. `criterion` benchmarks read
-a generated 10,000-line file in each surface and check a 100-module project.
+The reader and parser are fuzzed with `cargo-fuzz`.  `fuzz/` is a workspace of
+its own, which the compiler's workspace excludes, with four targets.
+`read-kernel` and `read-standard` read arbitrary UTF-8 with kernel token rules
+and with the token rules a module of the standard surface starts with.  Since
+the reader keeps no concrete tree beyond its tokens, they check that the tokens,
+the comments and the whitespace between them give the input back, that layout
+finds the tokens the lexer finds, and that each token's text is what its span
+holds or the main spelling of an alias it holds. `parse-standard` expands the
+input through the full notation parser with the standard prelude, which the
+target compiles once when it starts. `format-idempotent` formats the input in
+the standard and in the Lisp surface and checks that formatting the result again
+changes nothing; an input that does not read, or that the formatter refuses, is
+left alone.  Every target checks that nothing panics and that every span of a
+diagnostic or a kernel term lies inside its file on character boundaries, and
+draws each diagnostic as `mlisp` does. `fuzz/seed-corpus.sh` seeds the corpora
+from the programs under `tests/` and `library/` and the `haskell` and `scheme`
+blocks of the documents, and `fuzz/meta-lisp.dict` gives libFuzzer the kernel
+forms and the words and symbols of both layers.  `nix run .#fuzz -- <target>`
+fuzzes one target with the nightly Rust that the flake pins, without a
+sanitizer, since the crates forbid unsafe code, and with debug assertions.  The
+repository has no continuous integration of its own, so nothing fuzzes every
+night; long runs go to the runner sandbox.  `nix flake check` builds the targets
+with stable Rust and runs each over the seed corpus.  An input that a fuzzer
+finds becomes a test of the crate it fails in, so `cargo test` keeps it.
+
+`criterion` benchmarks in `crates/driver/benches/front-end.rs` expand a
+generated 10,000-line file in each surface, with the prelude compiled before the
+measurement, and check a generated 100-module project as `mlisp check` does,
+against an empty cache and against a warm one. `cargo bench` runs them, and
+`cargo test` leaves them out.
 
 ## Kernel model in Lean
 
@@ -1750,7 +1771,7 @@ JIT, debug information, parallel compilation, and the language server.
 
 | Risk | Mitigation |
 |---|---|
-| Parsing with scoped notation is slow, since every binding line can change the rule tables | Persistent `imbl` maps make a new scope cost a few allocations; rule tries are built once per scope change; tokens are never lexed twice; `criterion` benchmarks run in continuous integration |
+| Parsing with scoped notation is slow, since every binding line can change the rule tables | Persistent `imbl` maps make a new scope cost a few allocations; rule tries are built once per scope change; tokens are never lexed twice; `criterion` benchmarks of reading and checking |
 | Mixfix parse errors are hard to explain, as Agda's experience shows | Errors name the rule, its fixity and where it entered scope; expected-token sets come from the rule trie; recovery stays inside one line or group; golden tests cover the messages |
 | Hygiene is subtle, especially for recursive blocks and imported templates | Implement Flatt's model as published before optimizing; port applicable cases from Racket's hygiene tests; `mlisp expand --scopes` shows scope sets for debugging |
 | Rows, levels and equality flags interact inside one unifier | Keep row rewriting in one module with its own property tests; compare inferred schemes with annotated variants to check principality; equality flags touch rows only by propagation |

@@ -56,6 +56,22 @@ edited module's new text has it.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
 formatting, and that groff draws the manual pages without a warning.
 
+The four fuzz targets of [implementation](implementation.md#testing) are under
+`fuzz/`, and `nix flake check` runs each over its seed corpus.  Nothing fuzzes
+them on a schedule, since the repository has no continuous integration, so the
+milestone's hour per reader target has not been reached: on 2026-12-03 each
+target ran for 20 minutes, about 1.46 million inputs for `read-kernel`, 1.33
+million for `read-standard`, 298,000 for `parse-standard` and 73,000 for
+`format-idempotent`, without a failure.  Fuzzing found a lexer panic on a
+fraction followed by a character of several bytes, and probing nested input
+found that each level of parentheses or brackets doubled the parser's time; both
+are fixed and tested.  Two problems remain.  About 2,000 levels of nested
+parentheses, a sum or a `∷` chain of 2,000 terms, or 2,000 nested kernel forms
+overflow the stack of the main thread, which the tool runs on.  An `else if`
+chain grows faster than linearly: 250 branches take 2 seconds to expand and
+1,000 take 27.  The benchmarks in `crates/driver/benches/front-end.rs` compile
+but have not been run, so this page records no numbers yet.
+
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
