@@ -14,6 +14,7 @@
 
 mod code;
 mod decision;
+mod symbols;
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -32,6 +33,7 @@ pub use code::{
     Slot,
 };
 pub use decision::{Decision, Occurrence, Test, decision};
+pub use symbols::{BUNDLED_PACKAGE, Linkage, ModuleName, ModuleSymbols, mangled};
 
 fn unsupported(what: &str, span: Option<&Span>) -> Box<Diagnostic> {
     Box::new(
