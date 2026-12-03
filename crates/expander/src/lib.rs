@@ -105,8 +105,9 @@ pub struct ExpandedModule {
     pub warnings: Vec<Diagnostic>,
 }
 
-/// A position in the program, hashed, which names the scopes and variables made there.  The
-/// same program always gets the same paths, so expansion needs no counter.
+/// A place in the program, hashed, which names the scopes and variables made there: a module,
+/// a line of a block, a part of an expression, or a definition by its block and name.  The same
+/// program always gets the same paths, so expansion needs no counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Path(u64);
 

@@ -113,6 +113,49 @@ struct Steps {
     notation: Vec<NotationBinding>,
 }
 
+/// How a block names what its lines define: by the block, the kind and name of the
+/// definition, and how many earlier definitions in the block share both.  Adding, removing or
+/// moving other lines leaves these names alone, so a module's interface names its definitions
+/// the same way, and the code of its importers still finds them, until they themselves change.
+/// The clauses of one function, which a group defines once, share a name.
+#[derive(Clone)]
+struct Naming {
+    block: Path,
+    earlier: imbl::HashMap<(&'static str, Symbol), usize>,
+}
+
+impl Naming {
+    fn of(block: Path) -> Self {
+        Self {
+            block,
+            earlier: imbl::HashMap::new(),
+        }
+    }
+
+    /// The path that names the next definition of this kind and name.
+    fn path(&self, kind: &'static str, name: &Symbol) -> Path {
+        let earlier = self
+            .earlier
+            .get(&(kind, name.clone()))
+            .copied()
+            .unwrap_or(0);
+        self.block.child((kind, &**name, earlier))
+    }
+
+    /// The naming after one more definition of each of the names.
+    fn after(&self, kind: &'static str, names: impl IntoIterator<Item = Symbol>) -> Self {
+        Self {
+            block: self.block,
+            earlier: names
+                .into_iter()
+                .fold(self.earlier.clone(), |earlier, name| {
+                    let count = earlier.get(&(kind, name.clone())).copied().unwrap_or(0);
+                    earlier.update((kind, name), count + 1)
+                }),
+        }
+    }
+}
+
 /// What a binding fragment produced.
 struct FragmentOutcome {
     state: State,
@@ -345,6 +388,10 @@ impl Module<'_> {
         let mut body: Option<Expression> = None;
         // Names the current recursive group defines, to reject duplicates
         let mut group_names: Vec<Symbol> = Vec::new();
+        let mut naming = Naming::of(path);
+        // How many lines before changed the scopes of the rest of the block, which names the
+        // scope the next such line adds
+        let mut scope_steps = 0_usize;
         let mut index = 0_usize;
         while let Some(line) = next_line(&sources, &added, &state, &|syntax| {
             self.fragment_form(syntax, &state).is_some()
@@ -363,10 +410,26 @@ impl Module<'_> {
             };
             match self.fragment_form(&line.syntax, &state) {
                 Some(form) => {
-                    let step_scope = line_path.scope("step");
+                    let step_scope = path.child(("step", scope_steps)).scope("step");
                     let outcome =
-                        self.fragment(form, &line.syntax, state, step_scope, line_path)?;
+                        self.fragment(form, &line.syntax, state, step_scope, line_path, &naming)?;
                     state = outcome.state;
+                    naming = naming.after(
+                        "type",
+                        outcome.defined.iter().filter_map(|defined| match defined {
+                            Defined::Type(name) => Some(name.clone()),
+                            Defined::Value(_) => None,
+                        }),
+                    );
+                    if form == KernelForm::Macro {
+                        naming = naming.after(
+                            "macro",
+                            outcome.defined.iter().filter_map(|defined| match defined {
+                                Defined::Value(name) => Some(name.clone()),
+                                Defined::Type(_) => None,
+                            }),
+                        );
+                    }
                     defined.extend(outcome.defined);
                     notation.extend(outcome.notation);
                     if form.is_value_fragment() {
@@ -398,7 +461,8 @@ impl Module<'_> {
                             }
                         }
                     } else {
-                        group_names.clear();
+                        naming = naming.after("value", std::mem::take(&mut group_names));
+                        scope_steps += 1;
                         added = added.with(step_scope);
                         // A macro definition also defines its hidden function
                         fragments.extend(outcome.fragment);
@@ -476,11 +540,12 @@ impl Module<'_> {
         state: State,
         step: Scope,
         path: Path,
+        naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
         let items = group_items(syntax);
         let span = syntax.span.as_ref();
         match form {
-            KernelForm::Define => self.define(&items, span, state, path),
+            KernelForm::Define => self.define(&items, span, state, path, naming),
             KernelForm::Signature => match items.as_slice() {
                 [_, name, annotation] => {
                     let name = require_name(name, "the name a signature is for")?;
@@ -500,7 +565,7 @@ impl Module<'_> {
                     span,
                 )),
             },
-            KernelForm::Data => self.data(&items, span, state, path),
+            KernelForm::Data => self.data(&items, span, state, naming),
             KernelForm::Open => match items.as_slice() {
                 [_, module] => {
                     let (exports, state) = self.static_module(module, state)?;
@@ -520,7 +585,7 @@ impl Module<'_> {
             KernelForm::Syntax => self.syntax_rule(&items, syntax, state),
             KernelForm::Fixity => self.fixity(&items, span, state),
             KernelForm::Token => self.token(&items, span, state),
-            KernelForm::Alias => self.alias(&items, span, state, step, path),
+            KernelForm::Alias => self.alias(&items, span, state, step, naming),
             KernelForm::Hide => self.hide(&items, span, state, step),
             KernelForm::Mixfix => {
                 match items.get(1).and_then(Syntax::as_name).map(|name| &**name) {
@@ -535,7 +600,7 @@ impl Module<'_> {
                     )),
                 }
             }
-            KernelForm::Macro => self.macro_definition(&items, span, state, path),
+            KernelForm::Macro => self.macro_definition(&items, span, state, path, naming),
             other => Err(error(
                 "internal",
                 format!("`{}` is not a binding fragment", other.name()),
@@ -552,6 +617,7 @@ impl Module<'_> {
         span: Option<&Span>,
         state: State,
         path: Path,
+        naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
         let [_, name, function] = items else {
             return Err(error(
@@ -570,13 +636,14 @@ impl Module<'_> {
                 span,
             )
         })?;
+        let named = naming.path("macro", &name.name);
         let hidden = Identifier::new(
             Symbol::from(crate::macro_function_name(&name.name)),
-            name.scopes.with(path.scope("macro")),
+            name.scopes.with(named.scope("macro")),
             name.span.clone(),
         );
         let (value, state) = self.expression(function, state, path.child("function"))?;
-        let id = path.variable();
+        let id = named.variable();
         let state = self.bind_value(state, &hidden, Target::Variable(id));
         let state = self.bind_value(
             state,
@@ -796,6 +863,7 @@ impl Module<'_> {
         span: Option<&Span>,
         state: State,
         path: Path,
+        naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
         let (head, operands) = items.get(1).zip(items.get(2..)).ok_or_else(|| {
             error(
@@ -822,7 +890,7 @@ impl Module<'_> {
                 }
                 if patterns.is_empty() {
                     match operands {
-                        [value] => self.define_value(name, value, span, state, path),
+                        [value] => self.define_value(name, value, span, state, path, naming),
                         _ => Err(error(
                             "malformed-define",
                             "a value definition takes one value",
@@ -836,13 +904,13 @@ impl Module<'_> {
                         clauses: Arc::from([clause]),
                         span: span.cloned(),
                     };
-                    Ok(self.defined_value(name, value, span, state, path))
+                    Ok(self.defined_value(name, value, span, state, naming))
                 }
             }
             _ => match operands {
                 [value] => {
                     let name = require_name(head, "the name being defined")?;
-                    self.define_value(name, value, span, state, path)
+                    self.define_value(name, value, span, state, path, naming)
                 }
                 _ => Err(error(
                     "malformed-define",
@@ -870,6 +938,7 @@ impl Module<'_> {
         span: Option<&Span>,
         state: State,
         path: Path,
+        naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
         // A name bound to an import is a module known at compile time
         if self.head_form(value, &state) == Some(KernelForm::Import) {
@@ -887,7 +956,7 @@ impl Module<'_> {
             });
         }
         let (value, state) = self.expression(value, state, path.child("value"))?;
-        Ok(self.defined_value(name, value, span, state, path))
+        Ok(self.defined_value(name, value, span, state, naming))
     }
 
     fn defined_value(
@@ -896,9 +965,10 @@ impl Module<'_> {
         value: Expression,
         span: Option<&Span>,
         state: State,
-        path: Path,
+        naming: &Naming,
     ) -> FragmentOutcome {
-        let state = self.bind_value(state, &name, Target::Variable(path.variable()));
+        let variable = naming.path("value", &name.name).variable();
+        let state = self.bind_value(state, &name, Target::Variable(variable));
         FragmentOutcome {
             defined: vec![Defined::Value(name.name.clone())],
             fragment: Some(Fragment::Define {
@@ -916,7 +986,7 @@ impl Module<'_> {
         items: &[Syntax],
         span: Option<&Span>,
         state: State,
-        path: Path,
+        naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
         // `(%data Name (parameter ...) constructor ...)`, or `(%data (Name parameter ...)
         // constructor ...)` as the Lisp surface writes it
@@ -952,9 +1022,10 @@ impl Module<'_> {
                 span,
             ));
         }
+        let name = require_name(name, "the name of the data type")?;
+        let path = naming.path("type", &name.name);
         let data_scope = path.scope("data");
         let id = TypeId::Declared(path.hash());
-        let name = require_name(name, "the name of the data type")?;
         let parameters: Vec<Identifier> = group_items(&parameters.with_scope(data_scope))
             .iter()
             .map(|parameter| require_name(parameter, "a type parameter"))
@@ -1351,7 +1422,7 @@ impl Module<'_> {
         span: Option<&Span>,
         state: State,
         step: Scope,
-        path: Path,
+        naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
         let [_, new, existing] = items else {
             return Err(error(
@@ -1432,12 +1503,13 @@ impl Module<'_> {
             }
             _ => {
                 // A type alias, possibly with parameters
-                let alias_scope = path.scope("alias");
                 let parts = group_items(new);
                 let (name, parameters) = parts
                     .split_first()
                     .ok_or_else(|| error("malformed-alias", "a type alias needs a name", span))?;
                 let name = require_name(name, "the name of the type alias")?;
+                let path = naming.path("type", &name.name);
+                let alias_scope = path.scope("alias");
                 let name = Identifier {
                     scopes: name.scopes.with(step),
                     ..name
