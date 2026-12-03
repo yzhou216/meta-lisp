@@ -18,6 +18,7 @@ meta-lisp-kernel.workspace = true
 meta-lisp-notation.workspace = true
 meta-lisp-reader.workspace = true
 meta-lisp-tree.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true

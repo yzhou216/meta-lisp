@@ -19,6 +19,7 @@ use meta_lisp_kernel::{
     ModuleId, Primitive, Target, TypeTarget,
 };
 use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol};
+use serde::{Deserialize, Serialize};
 
 /// Compiles imported modules.  The driver implements it, so that the expander never touches
 /// the file system and imports can be cached and compiled in parallel.
@@ -64,7 +65,7 @@ pub struct MacroCall {
 }
 
 /// What another module needs from a compiled module in order to expand code that uses it.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModuleExports {
     pub id: ModuleId,
     pub values: Vec<(Symbol, Target)>,
