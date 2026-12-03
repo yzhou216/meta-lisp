@@ -350,7 +350,9 @@ with Lake and runs both scripts.
 - **Untyped terms for evaluation.** The evaluator reads the expanded terms before resolution
   and typing, as [implementation](implementation.md#kernel-model-in-lean) plans for L1; only
   the certificate check reads the typed terms.
-- **No floats.** A float literal is an error. The untyped terms that `mlisp expand` prints come
+- **No floats.** A float literal is an error in the untyped terms, and the typed checker treats
+  floats as opaque (see certificate checking below), where the design has the model use Lean's
+  `Float`. The untyped terms that `mlisp expand` prints come
   before the resolver's `Lazy` elaboration, so a `%lazy` parameter is evaluated eagerly there;
   the evaluator has `delay` and `force` for the typed terms that erase to it.
 - **Partial helpers.** The evaluator is total by its fuel, and matching and comparison are
@@ -359,7 +361,8 @@ with Lake and runs both scripts.
 - **The typed kernel (L2, in progress).** `Model/Typed/` has the explicitly typed core:
   integers, strings, functions by clauses, data types, closed records, laziness, blocks as
   groups of recursive functions or single values, type schemes with an instantiation at every
-  use, and the primitives on integers and strings. It has the typing relation, an executable
+  use, or-patterns whose alternatives bind nothing, the primitives on integers and strings,
+  and comparisons at equality types. It has the typing relation, an executable
   checker with a proof that the checker is sound with respect to the relation, and an erasure
   to the untyped terms that the evaluator runs, with examples that run when the model is built.
   `type_safety` proves that a well-typed term over well-formed data types, run as its erasure
@@ -370,8 +373,21 @@ with Lake and runs both scripts.
   instance of each scheme: since erasure forgets types, the one value that a definition
   computes is a value of each instance, and a function of a group runs, at each instance, clauses
   that erase to the ones the group keeps. The build fails if a proof uses anything beyond Lean's
-  standard axioms. Rows with variables, floats, the equality admission of data types, syntax
-  trees and modules are not in the core yet.
+  standard axioms. Rows with variables, floats as values, the functions on syntax trees and
+  modules as values of their own are not in the core yet.
+- **Equality types.** Comparisons follow Standard ML. A scheme marks the variables whose
+  instances must admit equality, as `(%equatable a)` in a certificate; a definition is checked
+  where its marked variables admit equality, and a use must instantiate them at types that
+  admit it. Integers, strings, records with distinct labels whose fields admit equality, and
+  data types that admit equality at arguments that do, admit it; functions and lazy values
+  never do. A data type admits equality when its constructors' fields do, its parameters
+  admitting it, and well-formed data (`dataWellFormed`) requires that of every data type that
+  claims it, and that no two data types share a name. `compare_admitted` proves that the
+  evaluator's structural order never gets stuck on two values of a type that admits equality,
+  which is what lets `%equal` and `%compare` at such types keep `type_safety`. A runtime
+  environment holds, for each scheme, a value of every instance that respects its marks,
+  whichever type variables admit equality; no value has a type variable as its type, so these
+  never matter at runtime.
 - **Generalization and well-formed data.** The typing relation and the checker let a definition
   generalize only type variables that are not free in its context, as Hindley and Milner's
   system does. Without the condition the checker accepted a program that gets stuck: inside
@@ -388,21 +404,47 @@ with Lake and runs both scripts.
   elaboration and inference: the parameter and result types of every lambda, the scheme of
   every definition, and the instantiation of every polymorphic use, with each binding's name
   made unique. `Model/Typed/Certificate.lean` reads it and checks it with `infer`. Of the 53
-  modules, 25 check; `mlisp` rejects 13, the corpus's error tests; and 15 use something outside
-  the typed core and are skipped with the reason. `model/certificates.expected` lists the
-  modules that are not checked, and the check fails when the list changes, so coverage changes
-  in review. The standard prelude is skipped, because `==` compares at a type variable.
-  - A module that uses floats, syntax trees, modules, or-patterns, records with a row variable,
-    comparisons of data types, records or type variables, or a recursive group with a value
-    that is not a function, is skipped. Comparisons at integers and strings are checked; an
-    equality type variable instantiated at a function type is an error.
-  - What is taken on trust: the schemes of values from earlier modules are assumed, as
-    `(%assume name scheme)`, and checked only where the defining module's certificate is
-    checked; since the prelude is skipped, the schemes of its values, which most modules use,
-    are not checked anywhere. Data types are declared with the constructors the module uses,
-    as inference read their declarations, and are checked to be well formed but not against
-    the source. The skip rules decide what the model sees, and a skipped module proves
-    nothing.
+  modules, 34 check, the standard prelude among them; `mlisp` rejects 13, the corpus's error
+  tests; and 6 use something outside the typed core and are skipped with the reason.
+  `model/certificates.expected` lists the modules that are not checked, and the check fails
+  when the list changes, so coverage changes in review.
+  - A module that uses records with a row variable, the functions on syntax trees or
+    quotations, float patterns, or-patterns whose alternatives bind names, or a recursive
+    group with a value that is not a function, is skipped. The skipped modules are
+    `tests/kernel/records` and `tests/types/rows`, for row variables, and
+    `library/standard/syntax` and four macro tests, for syntax trees.
+  - Comparisons are checked at every type: at a function or lazy type, at a data type with
+    such a field, or at a type variable that its scheme does not mark, the certificate fails.
+    The reader computes which data types admit equality from their declared constructors, as
+    the greatest set whose fields admit equality, and the checker checks the result.
+  - A module's body, the record of its exports, uses polymorphic values at type variables
+    that no scheme generalizes, and the module is checked where these variables admit
+    equality.
+  - Syntax trees are the data type `%tree` of the kernel's five constructors, and floats the
+    data type `%float` without constructors; the reader declares both, and lists, when a
+    certificate does not. Floats are opaque: the reader reads a float literal as `%abort` at
+    `%float` and a float primitive as a function of its type that aborts, so the checker
+    checks every float against the primitives' types, and type safety holds of the module
+    with its float computations replaced by aborts.
+  - `mlisp expand --typed` prints a field of an earlier module's record, such as
+    `Stack.push`, as an assumed name, and a module's record used as a value, as the prelude
+    re-exports `Syntax`, as a record of such fields, each at its instantiation.
+  - What is taken on trust: the schemes of values and module fields from earlier modules are
+    assumed, as `(%assume name scheme)`, and checked only where the defining module's
+    certificate is checked. The prelude checks now, so the schemes of its values, which most
+    modules use, are checked where they are defined; the schemes of `standard/syntax`, which
+    the prelude re-exports, are not, since that module is skipped. Data types are declared
+    with the constructors the module uses, as inference read their declarations, and are
+    checked to be well formed but not against the source, so whether a data type admits
+    equality is decided from the constructors the certificate declares. The skip rules
+    decide what the model sees, and a skipped module proves nothing.
+  - Rows with variables remain outside the core because record types keep their fields sorted
+    by label: substituting a row for a row variable must merge it into the fields before it,
+    and a substitution that sorts is no longer the identity on rows that are not sorted,
+    which the substitution lemma uses throughout. Covering them needs either an invariant
+    that every type of a derivation is sorted or a typing relation up to the order of fields.
+    The printer would also need to print the row that each row variable of a scheme stands
+    for, which it now prints as a type variable.
   - The definitions of a block are printed in the order of their dependencies, signatures
     included, and functions that call each other form one recursive group, which may be
     a different grouping from the one inference used; the model's recursive groups allow
@@ -413,7 +455,6 @@ with Lake and runs both scripts.
 
 ## Not started
 
-The language server and effects. Certificate checking covers 25 of the
-53 modules under `tests/` and `library/`; widening the typed core to floats, rows with
-variables, the equality admission of data types, syntax trees and modules would cover the
-rest.
+The language server and effects. Certificate checking covers 34 of the 53 modules under
+`tests/` and `library/`; widening the typed core to rows with variables and the functions on
+syntax trees would cover the rest.
