@@ -116,6 +116,7 @@ factorial n = n * factorial (n - 1)
 An operator's name is a value, so `_+_` can be passed like any function, and
 `|>` feeds a value into a pipeline:
 
+<!-- example: continues functions:1 -->
 ```haskell
 total = [1, 2, 3] |> map double |> foldLeft _+_ 0     -- 12
 ```
@@ -125,6 +126,7 @@ The language has proper tail calls, and recursion is its only way to loop.
 ```scheme
 (signature double (-> Integer Integer))
 (define (double x) (* x 2))
+(define (add x y) (+ x y))
 (define increment (add 1))
 (define triple (lambda (x) (* x 3)))
 (define valueOrZero (match-lambda (None 0) ((Some value) value)))
@@ -228,6 +230,7 @@ Every operator is a function with a mixfix name, defined in the prelude with a
 fixity declaration.  `_+_` is the integer addition primitive, and its precedence
 comes from one line:
 
+<!-- example: skip -->
 ```haskell
 _+_ = %integer.add
 infix left 6 _+_ _-_
@@ -283,6 +286,7 @@ name it starts, `_<_`.  `+`, `*`, `++`, `and` and `or` are macros that take any
 number of arguments, and they use whatever `_+_` and the others mean at the
 call:
 
+<!-- example: skip -->
 ```scheme
 (* (+ 1 2) 3)                         ; 9
 (let ((_+_ (lambda (x y) (++ x y))))
@@ -318,7 +322,7 @@ infix right 1 _?_:_
 _?_:_ : Boolean -> Lazy a -> Lazy a -> a
 condition ? yes : no = if condition then yes else no
 
-average list = count == 0 ? 0 : addAll list / count
+average list = count == 0 ? 0 : sum list / count
   where count = length list
 ```
 
@@ -341,6 +345,7 @@ because nothing can observe the difference.
 A file that ends in bindings is a module, and its value is a record of those
 bindings, including its types, fixity declarations and syntax rules.
 
+<!-- example: file stack.mlisp -->
 ```haskell
 -- stack.mlisp
 type Stack a = | Empty | Push a (Stack a)
@@ -377,6 +382,7 @@ because a module's notations must be known before the code that imports it can
 be read.  [Modules](modules.md) covers `hide`, notation export and the rules for
 conflicting fixity.
 
+<!-- example: skip -->
 ```scheme
 (define Stack (import "stack"))
 (define oneTwo (Stack.push 2 (Stack.push 1 Stack.empty)))
@@ -435,12 +441,14 @@ syntax expression "lambda" patterns:pattern+ "=>" body:expression = patterns => 
 A procedural macro is a function from `Syntax` to `Syntax`, run by the compiler.
 It must be defined in a module that the calling module imports:
 
+<!-- example: file debugging.mlisp -->
 ```haskell
 -- debugging.mlisp
 macro debug (expression : Syntax) : Syntax =
   quote (unquote (Syntax.render expression |> Syntax.text) ++ " = " ++ show (unquote expression))
 ```
 
+<!-- example: value "1 + 2 = 3" -->
 ```haskell
 -- main.mlisp
 open (import "debugging")
@@ -465,6 +473,7 @@ Effects are not in the language yet.  `main` is a value, and there is no input
 or output.  When effects arrive they will be ordinary values, and `do` will be a
 library `syntax` rule over `_>>=_`:
 
+<!-- example: skip -->
 ```haskell
 main : Effect Unit
 main = do

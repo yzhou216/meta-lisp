@@ -144,7 +144,7 @@ as an argument needs parentheses.
 double = x => x * 2
 add = x y => x + y
 first = (a, _) => a
-total = foldLeft (sum item => sum + item.price) 0 items
+total items = foldLeft (sum item => sum + item.price) 0 items
 ```
 
 `x => x * 2` becomes the shared form `(Form.lambda (Form.clause (x) (_*_ x 2)))`
@@ -155,7 +155,7 @@ patterns is one function of two arguments, curried in the usual ML sense.
 
 ```haskell
 syntax expression
-    clauses:("|" patterns:pattern+ ("when" guard:expression)? "=>" body:block)+ =
+  clauses:("|" patterns:pattern+ ("when" guard:expression)? "=>" body:block)+ =
   Form.lambda (Form.clause patterns guard body) ...
 ```
 
@@ -176,6 +176,7 @@ describe =
 
 Its kernel term is:
 
+<!-- example: skip -->
 ```scheme
 (%lambda
   (%clause (0) "none")
@@ -200,6 +201,8 @@ can be one expression on the same line or an indented block of bindings that
 ends in an expression.
 
 ```haskell
+type Shape = | Circle Float | Rectangle Float Float
+
 limit = 100
 
 area shape = match shape
@@ -216,6 +219,8 @@ kernel's block rule merges them into one `%lambda` with several clauses, in
 source order.
 
 ```haskell
+type Tree a = | Leaf | Node (Tree a) a (Tree a)
+
 insert item Leaf = Node Leaf item Leaf
 insert item (Node left value right) when item < value = Node (insert item left) value right
 insert item (Node left value right) when item > value = Node left value (insert item right)
@@ -249,6 +254,7 @@ syntax binding pattern:pattern "=" body:block =
 When the left side of `=` is a pattern whose head is a constructor, a pair, a
 record or a list, the line binds every variable in the pattern.
 
+<!-- example: skip -->
 ```haskell
 (low, high) = bounds measurements
 { name, age } = person
@@ -279,6 +285,7 @@ syntax binding subject:name ":" annotation:type =
 A signature gives a binding's type.  It is optional except where a function
 takes `Lazy` parameters, which inference never introduces ([types](types.md)).
 
+<!-- example: skip -->
 ```haskell
 area : Shape -> Float
 foldLeft : (accumulator -> a -> accumulator) -> accumulator -> List a -> accumulator
@@ -292,7 +299,7 @@ appear with their holes in a signature, since the signature is about the value.
 
 ```haskell
 syntax binding "type" typeName:name parameters:name* "="
-    constructors:("|" constructor:name fields:type*)+ =
+  constructors:("|" constructor:name fields:type*)+ =
   Form.type typeName parameters (Form.constructor constructor fields) ...
 
 syntax binding "type" typeName:name parameters:name* "=" aliased:type =
@@ -317,7 +324,7 @@ type Table key value = List (key, value)
 ```
 
 `type Tree a = | Leaf | Node (Tree a) a (Tree a)` becomes the kernel binding
-`(%data Tree (a) (Leaf (Node (Tree a) a (Tree a))))`.  A mixfix constructor is
+`(%data Tree (a) Leaf (Node (Tree a) a (Tree a)))`.  A mixfix constructor is
 declared with its full mixfix name followed by its field types, as in
 `| _::_ a (List a)`, and from then on it parses with the fixity in scope for its
 spelling.
@@ -369,6 +376,7 @@ that group only.  The reader starts reading the group with the module's notation
 in scope, which is possible because the group begins at a point the reader has
 already reached.
 
+<!-- example: skip -->
 ```haskell
 oldest = people |> List.sortBy (a b => compare b.age a.age) |> List.first
 hypotenuse a b = Float.(squareRoot (a * a + b * b))
@@ -449,7 +457,7 @@ of its own.
 
 ```haskell
 empty = ([] : List Integer)
-count = (length items : Integer)
+count items = (length items : Integer)
 ```
 
 `([] : List Integer)` becomes `(%annotate Nil (List Integer))`.  The same rule
@@ -706,6 +714,7 @@ available unqualified and as `List.name`.  The other modules' functions are
 qualified, because without overloading `length` can only have one type. `negate`
 is also unqualified, since `-_` is bound to it.
 
+<!-- example: skip -->
 ```haskell
 -- General
 identity : a -> a
@@ -850,6 +859,7 @@ numerically, strings by code point, and data types by constructor order and then
 field by field, so `False < True` and `None < Some 0`.  Types that contain
 functions are rejected at compile time.
 
+<!-- example: skip -->
 ```haskell
 x == y = match (%equal x y)
   | 1 => True
@@ -937,10 +947,11 @@ kernel primitives in scope, exactly like `library/standard/`, and whatever it
 binds becomes the starting scope of every file in the project.  A minimal
 prelude for teaching integer arithmetic fits in a few lines of kernel forms:
 
+<!-- example: file prelude/teaching.mlisp -->
 ```scheme
-; Teaching prelude: integers, Booleans, if, definitions and lambdas
 (%token comment ";")
-(%data Boolean () (False True))
+; Teaching prelude: integers, Booleans, if, definitions and lambdas
+(%data Boolean () False True)
 
 (%define _+_ %integer.add)
 (%define _-_ %integer.subtract)
@@ -962,12 +973,15 @@ prelude for teaching integer arithmetic fits in a few lines of kernel forms:
 ```
 
 ```toml
+[package]
 name = "first-steps"
 prelude = "prelude/teaching.mlisp"
 ```
 
 With it, a student writes:
 
+<!-- example: prelude prelude/teaching.mlisp -->
+<!-- example: value 1 -->
 ```haskell
 ; Squares and a check
 square x = x * x

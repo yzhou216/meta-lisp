@@ -151,6 +151,7 @@ operand against its annotation, the same bidirectional checking that elaborates
 In the Lisp surface the same three names work, and `Lisp.Notation` adds short
 spellings:
 
+<!-- example: skip -->
 ```scheme
 (quote (_+_ x 1))
 '(_+_ x 1)                 ; Same tree
@@ -195,6 +196,7 @@ Prefer a template whenever one can express the transformation.
 The `macro` binding form has three parameter shapes, recognized by their written
 annotations:
 
+<!-- example: skip -->
 ```haskell
 macro name (parameter : Syntax) ... : Syntax = body
 macro name (context : Context) (parameter : Syntax) ... : Syntax = body
@@ -213,6 +215,7 @@ transformer that matches the call against its parameters and reports an arity
 error at the call when the count is wrong.
 `macro debug (expression : Syntax) : Syntax = body` becomes:
 
+<!-- example: skip -->
 ```scheme
 (%macro debug
   (%lambda
@@ -225,6 +228,7 @@ Passing the whole call keeps one convention for every surface and keeps
 
 In the Lisp surface, every parameter is a `Syntax` unless it is wrapped:
 
+<!-- example: skip -->
 ```scheme
 (macro (debug expression) body)
 (macro (deriveShow (context callSite) declaration) body)
@@ -236,12 +240,14 @@ receives every argument of that application, so `debug x y` is an arity error;
 `(debug x) y` applies the expansion to `y`.  A macro is not a value, and a macro
 name anywhere other than the head of an application is an error.
 
+<!-- example: file debugging.mlisp -->
 ```haskell
 -- debugging.mlisp
 macro debug (expression : Syntax) : Syntax =
   quote (unquote (Syntax.render expression |> Syntax.text) ++ " = " ++ show (unquote expression))
 ```
 
+<!-- example: value "1 + 2 = 3" -->
 ```haskell
 -- main.mlisp
 open (import "debugging")
@@ -317,6 +323,7 @@ This macro returns its first argument when it is `True` and otherwise its
 second.  The prelude's `||` does the same job with a `Lazy` parameter; the macro
 is the textbook illustration of capture.
 
+<!-- example: file logic.mlisp -->
 ```haskell
 -- logic.mlisp
 macro or (first : Syntax) (second : Syntax) : Syntax =
@@ -449,6 +456,7 @@ spelling does have to be unique when it falls outside hygiene, such as a record
 field label or a module field, since labels are strings and carry no scopes.
 For that case the macro threads the supply explicitly:
 
+<!-- example: skip -->
 ```haskell
 (label, supply) = NameSupply.fresh "cache" (Context.nameSupply context)
 (index, _) = NameSupply.fresh "index" supply
@@ -596,6 +604,7 @@ macro + (context : Context) (arguments : List Syntax) : Syntax =
     | first :: others => foldLeft (sum next => Syntax.group [plus, sum, next]) first others
 ```
 
+<!-- example: skip -->
 ```scheme
 (+ price tax shipping)       ; (_+_ (_+_ price tax) shipping)
 (+)                          ; 0
@@ -613,6 +622,7 @@ depends on the type.
 There are no statements, so `assert` takes the value to return when the
 condition holds.
 
+<!-- example: file checking.mlisp -->
 ```haskell
 -- checking.mlisp
 macro assert (condition : Syntax) (value : Syntax) : Syntax =
@@ -642,6 +652,7 @@ with a show function for the type.  It uses the declaration's shape in the
 shared tree, which matches the Lisp form
 `(type (Tree a) Leaf (Node (Tree a) a (Tree a)))`.
 
+<!-- example: file deriving.mlisp -->
 ```haskell
 -- deriving.mlisp
 macro deriveShow (context : Context) (declaration : Syntax) : Syntax = match declaration
@@ -685,6 +696,7 @@ fieldNames count fields = match fields
   | _ :: rest => Syntax.name ("field" ++ show count) :: fieldNames (count + 1) rest
 ```
 
+<!-- example: value "Green (Node Leaf 1 Leaf)" -->
 ```haskell
 -- main.mlisp
 open (import "deriving")
@@ -723,6 +735,7 @@ lines, and the last line is the result.  `<-` is a literal token of the rule,
 special only inside a `do` block, and the rule reads its indented group itself,
 since those lines are not bindings.
 
+<!-- example: skip -->
 ```haskell
 main : Effect Unit
 main = do

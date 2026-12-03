@@ -210,6 +210,7 @@ hole opened inside the group.  The clause lines below continue the line
 `area shape = match shape`, and each `|` starts a new repetition of the clause
 rule:
 
+<!-- example: skip -->
 ```haskell
 area shape = match shape
   | Square side => side * side

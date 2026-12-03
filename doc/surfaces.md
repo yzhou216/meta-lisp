@@ -38,6 +38,8 @@ brackets, infix operators with the precedences of the
 `if_then_else_`.
 
 ```haskell
+type Shape = | Circle Float | Rectangle Float Float
+
 area : Shape -> Float
 area shape = match shape
   | Circle radius => Float.(pi * radius * radius)
@@ -52,6 +54,8 @@ area shape = match shape
 [mixing surfaces](#mixing-surfaces)).
 
 ```scheme
+(type Shape (Circle Float) (Rectangle Float Float))
+
 (signature area (-> Shape Float))
 (define (area shape)
   (match shape
@@ -115,6 +119,7 @@ If two mixfix names in scope share their first part, using that part is an
 ambiguity error that names both candidates.  The only such pair in `Standard` is
 `_-_` and `-_`, and `Lisp.Notation` settles it explicitly:
 
+<!-- example: skip -->
 ```scheme
 (%token alias "-" "_-_")          ; Binary subtraction
 (%token alias "negate" "-_")      ; Prefix minus
@@ -180,6 +185,8 @@ The clause form defines a function by several clauses.  Each clause puts one
 pattern per argument in brackets, followed by an optional guard and the body:
 
 ```scheme
+(type (Tree a) Leaf (Node (Tree a) a (Tree a)))
+
 (define insert
   ([item Leaf] (Node Leaf item Leaf))
   ([item (Node left value right)] (when (< item value)) (Node (insert item left) value right))
@@ -192,6 +199,7 @@ exactly the clauses that consecutive standard-surface clause lines produce.
 
 ### Signatures
 
+<!-- example: skip -->
 ```scheme
 (signature square (-> Integer Integer))
 (signature insert (-> Integer (Tree Integer) (Tree Integer)))
@@ -204,6 +212,7 @@ pair type is `(Pair a b)`.
 
 ### Lambdas and matching
 
+<!-- example: skip -->
 ```scheme
 (lambda (x) (* x 2))
 (lambda (total item) (+ total item.price))
@@ -311,6 +320,7 @@ with one constructor called `Float`.  Record types are written
 
 ### Conditions and local bindings
 
+<!-- example: skip -->
 ```scheme
 (cond
   ((< item value) (Node (insert item left) value right))
@@ -335,6 +345,7 @@ group, and destructuring patterns are allowed, as in
 
 ### Lists, records and projection
 
+<!-- example: skip -->
 ```scheme
 (list 1 2 3)                                ; [1, 2, 3]
 (list)                                      ; []
@@ -354,6 +365,7 @@ Projection and local open are the same rules as in the standard surface, kept in
 
 ### Modules, aliases and notation
 
+<!-- example: skip -->
 ```scheme
 (define Stack (import "stack"))
 (open Float)
@@ -421,6 +433,7 @@ standard surface writes as `(expression : type)`:
 
 A binary search tree, first in the standard surface:
 
+<!-- example: value { sorted = [1, 3, 4, 5, 8], total = 21 } -->
 ```haskell
 -- Binary search trees of integers
 type Tree a =
@@ -449,6 +462,7 @@ main =
 
 The same program in the Lisp surface:
 
+<!-- example: value { sorted = [1, 3, 4, 5, 8], total = 21 } -->
 ```scheme
 ; Binary search trees of integers
 (type (Tree a) Leaf (Node (Tree a) a (Tree a)))
@@ -488,12 +502,14 @@ file, up to formatting.
 Each surface's rules produce shared forms, and only shared forms expand to
 kernel terms.  A function over the tree above, at all three levels:
 
+<!-- example: continues one-program-in-both-surfaces:1 -->
 ```haskell
 size tree = match tree
   | Leaf => 0
   | Node left _ right => size left + 1 + size right
 ```
 
+<!-- example: continues one-program-in-both-surfaces:2 -->
 ```scheme
 (define (size tree)
   (match tree
@@ -504,6 +520,7 @@ size tree = match tree
 Both read into this shared form tree. `a + b + c` is left-associative and
 `(+ a b c)` folds to the left, so both give the same nesting:
 
+<!-- example: skip -->
 ```scheme
 (Form.define size
   (Form.clause (tree)
@@ -515,6 +532,7 @@ Both read into this shared form tree. `a + b + c` is left-associative and
 
 The expander turns it into kernel terms:
 
+<!-- example: skip -->
 ```scheme
 (%define size
   (%lambda
@@ -570,6 +588,7 @@ Per module, each file starts in the surface its manifest selects, and an `open`
 line switches the rest of the file.  No pragma is involved, because the switch
 is an ordinary binding:
 
+<!-- example: prelude standard -->
 ```scheme
 open Lisp.Notation
 ; From this line on, the file is in the Lisp surface

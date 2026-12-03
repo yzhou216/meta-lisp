@@ -249,6 +249,7 @@ file
 Continuation lines after a partial expression, followed by a sibling at column
 zero:
 
+<!-- example: skip -->
 ```haskell
 area shape = match shape
   | Circle radius => pi * radius * radius
@@ -268,6 +269,7 @@ file
 Parentheses and brackets suspend layout, so their contents join the line where
 they opened:
 
+<!-- example: unformatted -->
 ```haskell
 numbers = [ 1,
       2, 3 ]
@@ -283,6 +285,7 @@ file
 
 Comment-only lines are ignored, and a deeper line continues the line above it:
 
+<!-- example: unformatted -->
 ```haskell
 next x =
   -- Comment lines can sit at any indentation
@@ -407,6 +410,7 @@ Consecutive `%define` fragments of the same name in one group, each of whose
 expressions is a `%lambda` form, merge into a single `%define` whose `%lambda`
 has all their clauses in order.  Clause-style definitions rely on this:
 
+<!-- example: skip -->
 ```haskell
 insert item Leaf = Node Leaf item Leaf
 insert item (Node left value right) = ...
@@ -509,6 +513,7 @@ primitives.  [Types](types.md) gives the typing rule for every form below.
 
 ### Functions
 
+<!-- example: skip -->
 ```scheme
 (%lambda clause ...)
 (%clause (pattern ...) body)
@@ -622,6 +627,7 @@ fixity of its spelling in place.
 
 ### Records
 
+<!-- example: skip -->
 ```scheme
 (%record (name expression) ...)
 (%field record name)

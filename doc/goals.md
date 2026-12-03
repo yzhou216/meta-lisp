@@ -163,12 +163,16 @@ Surfaces are interchangeable.  The standard surface looks like ML, the Lisp
 surface looks like Lisp, and both expand to the same kernel terms:
 
 ```haskell
+type Tree a = | Leaf | Node (Tree a) a (Tree a)
+
 size tree = match tree
   | Leaf => 0
   | Node left _ right => size left + 1 + size right
 ```
 
 ```scheme
+(type (Tree a) Leaf (Node (Tree a) a (Tree a)))
+
 (define (size tree)
   (match tree
     (Leaf 0)

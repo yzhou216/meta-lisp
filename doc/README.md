@@ -16,6 +16,8 @@ are defined by an ordinary library, and any scope can shadow or replace them.
 The same function in the two surfaces the standard library provides:
 
 ```haskell
+type Tree a = | Leaf | Node (Tree a) a (Tree a)
+
 insert x Leaf = Node Leaf x Leaf
 insert x (Node left value right) =
   if x < value then Node (insert x left) value right
@@ -24,6 +26,8 @@ insert x (Node left value right) =
 ```
 
 ```scheme
+(type (Tree a) Leaf (Node (Tree a) a (Tree a)))
+
 (define insert
   ([x Leaf] (Node Leaf x Leaf))
   ([x (Node left value right)]

@@ -253,6 +253,7 @@ containing the type as a member (see [module types](#module-types)).
 A constructor is a value whose type is the curried function from its fields to
 its data type.  A constructor without fields is a value of the data type.
 
+<!-- example: continues algebraic-data-types:1 -->
 ```haskell
 -- Circle : Float -> Shape
 -- Rectangle : Float -> Float -> Shape
@@ -413,6 +414,7 @@ Until overloading is decided, equality and ordering use two built-in constraints
 in the style of Standard ML equality types. `Equatable a` says values of type
 `a` can be compared for equality, and `Comparable a` says they can be ordered.
 
+<!-- example: skip -->
 ```haskell
 _==_ : Equatable a => a -> a -> Boolean
 _!=_ : Equatable a => a -> a -> Boolean
@@ -669,7 +671,11 @@ evaluated value where the type promises a thunk.  The same holds wherever the
 function's type is known at the call: in a record field, or as a parameter whose
 type has the same lazy parameters.
 
+<!-- example: value ("first", "first") -->
 ```haskell
+pick : Boolean -> Lazy a -> Lazy a -> a
+pick condition whenTrue whenFalse = if condition then whenTrue else whenFalse
+
 firstOf : (Lazy String -> Lazy String -> String) -> String
 firstOf choice = choice "first" (abort "never runs")
 
@@ -834,6 +840,7 @@ For a non-exhaustive match the usefulness algorithm produces example values that
 no clause covers, and the error prints them as patterns in the surface of the
 file:
 
+<!-- example: continues algebraic-data-types:1 -->
 ```haskell
 size Leaf = 0
 size (Node Leaf _ right) = 1 + size right
@@ -981,6 +988,7 @@ type QueueSignature =
 Abstract types come from sealing.  A signature line on a definition whose value
 is a module, or an annotation `(module : Signature)`, seals the module:
 
+<!-- example: continues version-1:1 -->
 ```haskell
 Queue : QueueSignature
 Queue =
@@ -1044,6 +1052,7 @@ existential quantifier, and a type member of a module parameter becomes a
 universal one.  Functors become ordinary functions over modules, and this
 program type checks:
 
+<!-- example: skip -->
 ```haskell
 Map : MapSignature
 Map = if fast then FastMap else TreeMap

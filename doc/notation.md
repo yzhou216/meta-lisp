@@ -176,6 +176,7 @@ the rule was written.
 Binders that a template introduces are fresh for each expansion, so they never
 capture names from the use site:
 
+<!-- example: skip -->
 ```haskell
 syntax expression "withDefault" option:expression "or" fallback:expression
   = match option
@@ -300,6 +301,9 @@ name.
 The name itself is the function value, curried in the order of its holes:
 
 ```haskell
+numbers = [1, 2, 3]
+ready = True
+
 total = foldLeft _+_ 0 numbers
 negated = map -_ numbers
 choose = if_then_else_ ready
@@ -468,11 +472,14 @@ Notation bindings are not allowed inside `where`, because the body they would
 affect comes before them.  A block that needs local notation for its body puts
 the declaration above the body:
 
+<!-- example: error misplaced-form -->
 ```haskell
 -- Rejected: the declaration would apply to text that was already read
 weighted a b c = a + b * c
   where infix left 7 _+_
+```
 
+```haskell
 -- Accepted
 weighted a b c =
   infix left 7 _+_
@@ -499,7 +506,7 @@ start a new expression, where the enclosing rule's literals do not apply:
 
 ```haskell
 then = 3
-value = if ready then (then) else 0
+value ready = if ready then (then) else 0
 ```
 
 A literal that starts a rule follows ordinary shadowing.  If the nearest binding
@@ -576,6 +583,7 @@ the next logical line and lasts to the end of the enclosing block, nested blocks
 included.  The standard prelude spells `%token` as `token`.  A module exports
 its token rules, `open` adds them to a block, and `hide token` removes one:
 
+<!-- example: unformatted -->
 ```haskell
 token comment "#"
 # From here on, "#" starts a comment as well as "--"
