@@ -361,8 +361,11 @@ with Lake and runs both scripts.
   that generalizes `a` and be used as an integer, and `f "s"` added a string to an integer.
   Type safety also assumes that each constructor's fields mention only its type's parameters
   (`dataWellFormed`); a field of another variable would let a pattern give the value it binds
-  any type. Certificate checking must check both, and `mlisp expand --typed` must name a
-  definition's generalized variables apart from the variables its context fixes.
+  any type. Certificate checking checks both: `checkGroups` enforces the condition, and a
+  certificate whose data types are not well formed fails. `mlisp expand --typed` gives every
+  type variable a spelling of its own, so a definition's generalized variables are named apart
+  from those its context fixes, the variables that a signature's rigid variables stand for
+  included.
 - **Certificate checking.** `mlisp expand --typed` prints a module's elaboration after `Lazy`
   elaboration and inference: the parameter and result types of every lambda, the scheme of
   every definition, and the instantiation of every polymorphic use, with each binding's name
@@ -375,9 +378,13 @@ with Lake and runs both scripts.
     comparisons of data types, records or type variables, or a recursive group with a value
     that is not a function, is skipped. Comparisons at integers and strings are checked; an
     equality type variable instantiated at a function type is an error.
-  - The schemes of values from earlier modules are assumed, as `(%assume name scheme)`, and
-    checked only where the defining module's certificate is checked. Data types are declared
-    with the constructors the module uses, as inference read their declarations.
+  - What is taken on trust: the schemes of values from earlier modules are assumed, as
+    `(%assume name scheme)`, and checked only where the defining module's certificate is
+    checked; since the prelude is skipped, the schemes of its values, which most modules use,
+    are not checked anywhere. Data types are declared with the constructors the module uses,
+    as inference read their declarations, and are checked to be well formed but not against
+    the source. The skip rules decide what the model sees, and a skipped module proves
+    nothing.
   - The definitions of a block are printed in the order of their dependencies, signatures
     included, and functions that call each other form one recursive group, which may be
     a different grouping from the one inference used; the model's recursive groups allow
@@ -388,5 +395,7 @@ with Lake and runs both scripts.
 
 ## Not started
 
-Certificate checking in the Lean model (the rest of L2), the interface cache, the language
-server, and effects.
+The interface cache, the language server, and effects. Certificate checking covers 25 of the
+53 modules under `tests/` and `library/`; widening the typed core to floats, rows with
+variables, the equality admission of data types, syntax trees and modules would cover the
+rest.
