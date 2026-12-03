@@ -9,15 +9,15 @@ use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
-    KernelConstructor, Literal, Pattern, Resolution, TypeSyntax,
+    KernelConstructor, Literal, Pattern, Resolution, Target, TypeSyntax,
 };
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
     Mode, Surface, Unit, WIDTH, canonical,
     comments::{rendered, start_in, with_unplaced},
-    grouped, is_arrow, local_open, opens_lisp_notation, operator, print_module, target,
-    unconvertible, without_empty_blocks, written_as_value,
+    cond, grouped, is_arrow, is_cond_fallthrough, local_open, opens_lisp_notation, operator,
+    print_module, target, unconvertible, without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
@@ -47,13 +47,15 @@ impl Sexp {
 
     /// The expression on one line when it fits.  Otherwise its head stays on the first line,
     /// with the item after it when the head is a name and that item fits, and each further
-    /// item goes on a line of its own, indented under the head.
+    /// item goes on a line of its own, indented under the head.  The clauses of a form that
+    /// holds nothing else each go on a line of their own.
     fn layout(&self, indent: usize) -> String {
         let flat = self.flat();
         match self {
             Sexp::List(items) if indent + flat.len() > WIDTH && items.len() > 1 => {
                 let inner = indent + 2;
                 let leading = match &items[..] {
+                    [Sexp::Atom(head), ..] if CLAUSE_FORMS.contains(&head.as_str()) => 1,
                     [Sexp::Atom(head), second, _, ..]
                         if indent + head.len() + 2 + second.flat().len() <= WIDTH =>
                     {
@@ -76,6 +78,9 @@ impl Sexp {
         }
     }
 }
+
+/// Forms of the Lisp layer that hold only clauses after their head
+const CLAUSE_FORMS: &[&str] = &["cond", "match-lambda"];
 
 /// Names that the Lisp layer binds with an alias, because its first-part rule cannot
 const LAYER_ALIASES: &[&str] = &["-", "negate", "pair", "Cons"];
@@ -461,28 +466,22 @@ impl Printer<'_> {
                 function,
                 arguments,
                 span,
-            } => match (self.match_function(function), &arguments[..]) {
-                (true, [subject, Expression::Lambda { clauses, span }]) => Ok(list(
-                    [Ok(atom("match")), self.expression(subject)]
-                        .into_iter()
-                        .chain(self.single_pattern_clauses(clauses, span.as_ref())?)
-                        .collect::<Outcome<Vec<_>>>()?,
-                )),
-                _ => match self.variadic(function, arguments) {
-                    Some((name, operands)) => Ok(list(
-                        std::iter::once(Ok(atom(name)))
-                            .chain(operands.into_iter().map(|operand| self.expression(operand)))
-                            .collect::<Outcome<Vec<_>>>()?,
-                    )),
-                    None => self.led_by(
-                        self.expression(function)?,
-                        arguments
-                            .iter()
-                            .map(|argument| self.expression(argument))
-                            .collect::<Outcome<Vec<_>>>()?,
-                        span.as_ref(),
-                    ),
-                },
+            } => match (
+                cond(self.source, function, arguments, span.as_ref()),
+                // A conversion writes an `if` chain of several conditions as a `cond`, while
+                // formatting keeps each `if`, since a `cond` expands to other kernel terms
+                (self.mode == Mode::Convert)
+                    .then(|| self.if_chain(expression))
+                    .flatten()
+                    .filter(|(branches, _)| branches.len() > 1),
+            ) {
+                (Some(cond), _) => self.cond_form(&cond.clauses, None),
+                (None, Some((branches, otherwise))) => self.cond_form(
+                    &branches,
+                    Some(otherwise)
+                        .filter(|otherwise| !is_cond_fallthrough(without_empty_blocks(otherwise))),
+                ),
+                (None, None) => self.application(function, arguments, span.as_ref()),
             },
             Expression::Lambda { clauses, span } => self.lambda(clauses, span.as_ref()),
             Expression::Let {
@@ -548,6 +547,108 @@ impl Printer<'_> {
                 _ => info.name.to_string(),
             })),
             Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
+        }
+    }
+
+    /// A `cond` with a clause for each condition, and a last clause for the result when none
+    /// of them holds, if there is one.  The last clause's condition is `otherwise`, unless the
+    /// program binds that name to something other than `True`.
+    fn cond_form(
+        &self,
+        clauses: &[(&Expression, &Expression)],
+        otherwise: Option<&Expression>,
+    ) -> Outcome<Sexp> {
+        let always = if self
+            .bindings
+            .value_bindings(&Symbol::from("otherwise"))
+            .all(|binding| {
+                matches!(&binding.target, Target::Constructor(info) if &*info.name == "True")
+            }) {
+            "otherwise"
+        } else {
+            "True"
+        };
+        let last = otherwise
+            .map(|result| {
+                self.expression(result)
+                    .map(|result| list([atom(always), result]))
+            })
+            .transpose()?;
+        Ok(list(
+            std::iter::once(Ok(atom("cond")))
+                .chain(clauses.iter().map(|(condition, result)| {
+                    Ok(list([
+                        self.expression(condition)?,
+                        self.expression(result)?,
+                    ]))
+                }))
+                .chain(last.map(Ok))
+                .collect::<Outcome<Vec<_>>>()?,
+        ))
+    }
+
+    /// The conditions and results of an `if` chain, and its last `else`.
+    #[allow(clippy::type_complexity)]
+    fn if_chain<'term>(
+        &self,
+        expression: &'term Expression,
+    ) -> Option<(
+        Vec<(&'term Expression, &'term Expression)>,
+        &'term Expression,
+    )> {
+        match without_empty_blocks(expression) {
+            Expression::Apply {
+                function,
+                arguments,
+                ..
+            } => match (&**function, &arguments[..]) {
+                (Expression::Name(name), [condition, result, otherwise])
+                    if &*canonical(self.bindings, name) == "if_then_else_" =>
+                {
+                    let (rest, last) = self
+                        .if_chain(otherwise)
+                        .unwrap_or_else(|| (Vec::new(), otherwise));
+                    Some((
+                        std::iter::once((condition, result)).chain(rest).collect(),
+                        last,
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// An application: of the prelude's `match` to a lambda, as the `match` form, of an
+    /// operator the layer writes as a variadic macro, as that macro, and otherwise as a group.
+    fn application(
+        &self,
+        function: &Expression,
+        arguments: &[Expression],
+        span: Option<&Span>,
+    ) -> Outcome<Sexp> {
+        match (self.match_function(function), arguments) {
+            (true, [subject, Expression::Lambda { clauses, span }]) => Ok(list(
+                [Ok(atom("match")), self.expression(subject)]
+                    .into_iter()
+                    .chain(self.single_pattern_clauses(clauses, span.as_ref())?)
+                    .collect::<Outcome<Vec<_>>>()?,
+            )),
+            _ => match self.variadic(function, arguments) {
+                Some((name, operands)) => Ok(list(
+                    std::iter::once(Ok(atom(name)))
+                        .chain(operands.into_iter().map(|operand| self.expression(operand)))
+                        .collect::<Outcome<Vec<_>>>()?,
+                )),
+                None => self.led_by(
+                    self.expression(function)?,
+                    arguments
+                        .iter()
+                        .map(|argument| self.expression(argument))
+                        .collect::<Outcome<Vec<_>>>()?,
+                    span,
+                ),
+            },
         }
     }
 

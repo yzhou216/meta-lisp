@@ -27,7 +27,8 @@ use comments::{
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_expander::{ExpandedModule, is_macro_function};
 use meta_lisp_kernel::{
-    BindingTable, Expression, Fragment, Identifier, Pattern, Resolution, Target, TypeSyntax,
+    BindingTable, Expression, Fragment, Identifier, Literal, Pattern, Resolution, Target,
+    TypeSyntax,
 };
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, SyntaxRule, mixfix_elements};
 
@@ -223,6 +224,86 @@ pub(crate) fn written_as_where(
         (Some(body), Some(first)) => body < first,
         _ => false,
     }
+}
+
+/// Message of the clause that a Lisp `cond` adds after its own clauses
+const COND_FALLTHROUGH: &str = "no clause of this cond applies";
+
+/// Whether an expression is the `abort` that a Lisp `cond` falls through to when no
+/// condition holds.
+pub(crate) fn is_cond_fallthrough(expression: &Expression) -> bool {
+    match expression {
+        Expression::Apply {
+            function,
+            arguments,
+            ..
+        } => {
+            matches!(&**function, Expression::Name(name) if &*name.name == "abort")
+                && matches!(
+                    &arguments[..],
+                    [Expression::Literal(Literal::Text(text), _)] if &**text == COND_FALLTHROUGH
+                )
+        }
+        _ => false,
+    }
+}
+
+/// What a Lisp `cond` holds: a condition and a result for each of its clauses, and the
+/// expression it falls through to when no condition holds.
+pub(crate) struct Cond<'term> {
+    pub(crate) clauses: Vec<(&'term Expression, &'term Expression)>,
+    pub(crate) fallthrough: &'term Expression,
+}
+
+/// The `cond` that an application is the expansion of, if it is one: a lambda with a clause
+/// for each condition, guarded by it, and a last clause that aborts, applied to the empty
+/// record.  The `cond` rule builds the lambda and the last clause from its template, so both
+/// have the span of the whole application, which a lambda written out as `match-lambda` does
+/// not.
+pub(crate) fn cond<'term>(
+    source: &SourceFile,
+    function: &'term Expression,
+    arguments: &[Expression],
+    span: Option<&Span>,
+) -> Option<Cond<'term>> {
+    let Expression::Lambda {
+        clauses,
+        span: lambda_span,
+    } = function
+    else {
+        return None;
+    };
+    let whole = range_in(source, span)?;
+    let built = |part: Option<&Span>| range_in(source, part) == Some(whole.clone());
+    let applied_to_empty_record =
+        matches!(arguments, [Expression::Record { fields, .. }] if fields.is_empty());
+    let (last, guarded) = clauses.split_last()?;
+    let aborts = matches!(
+        (&last.patterns[..], &last.guard),
+        ([Pattern::Wildcard(_)], None)
+    ) && is_cond_fallthrough(&last.body);
+    let clauses = guarded
+        .iter()
+        .map(|clause| match (&clause.patterns[..], &clause.guard) {
+            ([Pattern::Wildcard(_)], Some(guard))
+                if matches!(&guard.pattern, Pattern::Name(name) if &*name.name == "True") =>
+            {
+                Some((&guard.expression, &clause.body))
+            }
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|clauses| {
+            !clauses.is_empty()
+                && applied_to_empty_record
+                && aborts
+                && built(lambda_span.as_ref())
+                && built(last.span.as_ref())
+        })?;
+    Some(Cond {
+        clauses,
+        fallthrough: &last.body,
+    })
 }
 
 /// Whether a type is the function type `a -> b`, however the surface spelled the arrow.

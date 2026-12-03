@@ -15,11 +15,12 @@ use std::{collections::HashSet, sync::Arc};
 use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
-    BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
-    KernelConstructor, Pattern, TypeSyntax,
+    BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Guard, Identifier,
+    KernelConstructor, Pattern, Target, TypeSyntax,
 };
 use meta_lisp_tree::{
-    Associativity, Fixity, MixfixElement, NotationScope, Symbol, Syntax, SyntaxKind, text_literal,
+    Associativity, Fixity, MixfixElement, NotationScope, ScopeSet, Symbol, Syntax, SyntaxKind,
+    text_literal,
 };
 
 use crate::{
@@ -28,13 +29,16 @@ use crate::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
-    grouped, hole_count, is_arrow, local_open, opens_lisp_notation, operator, print_module,
-    spelling, unconvertible, without_empty_blocks, written_as_local_open, written_as_value,
+    cond, grouped, hole_count, is_arrow, local_open, opens_lisp_notation, operator, print_module,
+    spelling, target, unconvertible, without_empty_blocks, written_as_local_open, written_as_value,
     written_as_where,
 };
 
 /// Marker of the standard surface's line comments
 const MARKER: &str = "--";
+
+/// The prelude's conditional, whose last hole an `else if` chain continues
+const IF: &str = "if_then_else_";
 
 /// How strongly an operator holds its operands, as the parser compares operators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,15 +373,175 @@ impl Printer<'_> {
             .map(|fixity| (fixity, elements))
     }
 
-    /// One top-level item, with the comments inside it.
+    /// One top-level item, with the comments inside it.  A conversion prints each Lisp
+    /// `cond` in it as an `if` chain.
     fn unit(&self, unit: Unit, comments: &[Comment]) -> Outcome<Option<String>> {
-        match unit {
-            Unit::Fragment(fragment) => self.fragment(fragment, 0, comments),
-            Unit::Body(body) => {
-                let (lines, unplaced) = self.lines(body, 0, comments)?;
+        match (unit, self.mode) {
+            (Unit::Fragment(fragment), Mode::Format) => self.fragment(fragment, 0, comments),
+            (Unit::Fragment(fragment), Mode::Convert) => {
+                self.fragment(&self.fragment_with_if_chains(fragment), 0, comments)
+            }
+            (Unit::Body(body), mode) => {
+                let body = match mode {
+                    Mode::Format => body.clone(),
+                    Mode::Convert => self.with_if_chains(body),
+                };
+                let (lines, unplaced) = self.lines(&body, 0, comments)?;
                 Ok(Some(with_unplaced(lines.join("\n"), &unplaced, 0, MARKER)))
             }
         }
+    }
+
+    /// A binding with each Lisp `cond` in its value written as an `if` chain.
+    fn fragment_with_if_chains(&self, fragment: &Fragment) -> Fragment {
+        match fragment {
+            Fragment::Define { name, value, span } => Fragment::Define {
+                name: name.clone(),
+                value: self.with_if_chains(value),
+                span: span.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// An expression with each Lisp `cond` inside it written as the `if` chain it means: a
+    /// branch for each condition in order, and after them the result of a last condition
+    /// that always holds, as `otherwise` does, or else the `abort` that the `cond` falls
+    /// through to.  The chain and the `cond` are different kernel terms of the same meaning,
+    /// so only a conversion prints one for the other.
+    fn with_if_chains(&self, expression: &Expression) -> Expression {
+        let each = |expressions: &[Expression]| {
+            expressions
+                .iter()
+                .map(|expression| self.with_if_chains(expression))
+                .collect::<Arc<[_]>>()
+        };
+        let fields = |fields: &[(Identifier, Expression)]| {
+            fields
+                .iter()
+                .map(|(label, value)| (label.clone(), self.with_if_chains(value)))
+                .collect::<Arc<[_]>>()
+        };
+        match expression {
+            Expression::Apply {
+                function,
+                arguments,
+                span,
+            } => self
+                .if_chain_of_cond(function, arguments, span.as_ref())
+                .unwrap_or_else(|| Expression::Apply {
+                    function: Arc::new(self.with_if_chains(function)),
+                    arguments: each(arguments),
+                    span: span.clone(),
+                }),
+            Expression::Lambda { clauses, span } => Expression::Lambda {
+                clauses: clauses
+                    .iter()
+                    .map(|clause| Clause {
+                        guard: clause.guard.as_ref().map(|guard| Guard {
+                            expression: self.with_if_chains(&guard.expression),
+                            pattern: guard.pattern.clone(),
+                        }),
+                        body: self.with_if_chains(&clause.body),
+                        ..clause.clone()
+                    })
+                    .collect(),
+                span: span.clone(),
+            },
+            Expression::Let {
+                fragments,
+                body,
+                span,
+            } => Expression::Let {
+                fragments: fragments
+                    .iter()
+                    .map(|fragment| self.fragment_with_if_chains(fragment))
+                    .collect(),
+                body: Arc::new(self.with_if_chains(body)),
+                span: span.clone(),
+            },
+            Expression::Record {
+                fields: record_fields,
+                span,
+            } => Expression::Record {
+                fields: fields(record_fields),
+                span: span.clone(),
+            },
+            Expression::Update {
+                record,
+                fields: updated,
+                span,
+            } => Expression::Update {
+                record: Arc::new(self.with_if_chains(record)),
+                fields: fields(updated),
+                span: span.clone(),
+            },
+            Expression::Field {
+                record,
+                label,
+                span,
+            } => Expression::Field {
+                record: Arc::new(self.with_if_chains(record)),
+                label: label.clone(),
+                span: span.clone(),
+            },
+            Expression::Annotate {
+                expression: inner,
+                annotation,
+                span,
+            } => Expression::Annotate {
+                expression: Arc::new(self.with_if_chains(inner)),
+                annotation: annotation.clone(),
+                span: span.clone(),
+            },
+            Expression::Name(_)
+            | Expression::Literal(..)
+            | Expression::Quote { .. }
+            | Expression::Import { .. }
+            | Expression::Constructor(..) => expression.clone(),
+        }
+    }
+
+    /// The `if` chain that a Lisp `cond` means, when an application is one and `if` has its
+    /// fixity here.
+    fn if_chain_of_cond(
+        &self,
+        function: &Expression,
+        arguments: &[Expression],
+        span: Option<&Span>,
+    ) -> Option<Expression> {
+        let cond = cond(self.source, function, arguments, span)?;
+        self.fixity(IF, 3)?;
+        let always = |condition: &Expression| {
+            matches!(condition, Expression::Name(name)
+                if matches!(target(self.bindings, name),
+                    Some(Target::Constructor(info)) if &*info.name == "True"))
+        };
+        let (branches, otherwise) = match cond.clauses.split_last() {
+            Some(((condition, result), before)) if always(condition) && !before.is_empty() => {
+                (before, self.with_if_chains(result))
+            }
+            _ => (&cond.clauses[..], self.with_if_chains(cond.fallthrough)),
+        };
+        let head = Arc::new(Expression::Name(Identifier::new(
+            IF,
+            ScopeSet::empty(),
+            None,
+        )));
+        Some(
+            branches
+                .iter()
+                .rev()
+                .fold(otherwise, |rest, (condition, result)| Expression::Apply {
+                    function: head.clone(),
+                    arguments: Arc::from([
+                        self.with_if_chains(condition),
+                        self.with_if_chains(result),
+                        rest,
+                    ]),
+                    span: span.cloned(),
+                }),
+        )
     }
 
     /// One binding of a block or a module, with the comments inside it, on as many lines as it
@@ -1018,9 +1182,9 @@ impl Printer<'_> {
                 ..
             } => match (&**function, &arguments[..]) {
                 (Expression::Name(name), [condition, result, otherwise])
-                    if &*self.spelling(name) == "if_then_else_" =>
+                    if &*self.spelling(name) == IF =>
                 {
-                    let (fixity, _) = self.fixity("if_then_else_", 3)?;
+                    let (fixity, _) = self.fixity(IF, 3)?;
                     let (rest, last) = self
                         .if_chain(otherwise)
                         .map(|(rest, last, _)| (rest, last))

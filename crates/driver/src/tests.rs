@@ -1261,6 +1261,37 @@ main = (sumOfSquares 3 4, short 2, cost { prices = [60, 50] }, longer 1 2, circl
     );
 }
 
+/// A Lisp `cond` formats as written, `otherwise` included, and converts to the standard
+/// surface as the `if` chain it means, which converts back to the `cond`.
+#[test]
+fn lisp_cond_formats_as_written_and_converts_to_an_if_chain() {
+    let program = "(define (sign n) (cond ((< n 0) (negate 1)) ((== n 0) 0) (otherwise 1)))
+(define (grade score)
+  (cond
+    ((< score 50) \"fail\")
+    ((< score 90) \"pass with a grade of good or better, but not quite excellent yet\")))
+(define main (pair (map sign (list (negate 5) 0 5)) (grade 70)))
+";
+    assert_eq!(assert_formats(Surface::Lisp, program), program);
+    let standard = converted(&compiled_in(Surface::Lisp, program), Surface::Standard);
+    assert_eq!(
+        standard,
+        "sign n = if n < 0 then - 1 else if n == 0 then 0 else 1
+grade score =
+  if score < 50 then \"fail\"
+  else if score < 90 then \"pass with a grade of good or better, but not quite excellent yet\"
+  else abort \"no clause of this cond applies\"
+main = (map sign [- 5, 0, 5], grade 70)
+"
+    );
+    // An `if` chain of several conditions converts to the Lisp surface as a `cond`
+    assert_eq!(
+        converted(&compiled_in(Surface::Standard, &standard), Surface::Lisp),
+        program
+    );
+    assert_round_trip(Surface::Lisp, program);
+}
+
 /// Formatting keeps each name as written, since the aliases it was written with are in scope
 /// where it is printed again, while a conversion spells a name by what it refers to.
 #[test]
