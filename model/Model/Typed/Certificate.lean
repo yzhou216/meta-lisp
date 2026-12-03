@@ -546,6 +546,16 @@ def notCertificate (text : String) : Bool :=
   | .malformed _ => true
   | _ => false
 
+/-- Whether the context that a certificate is read into gives the kernel's tree and list
+constructors their kernel types, as `HasType.quotation` needs. -/
+def declaresTrees (text : String) : Bool :=
+  match Sexp.read text with
+  | .ok sexp =>
+    match module sexp with
+    | .ok (context, _) => context.hasTrees
+    | .error _ => false
+  | .error _ => false
+
 /-- What a certificate's module computes when its erasure runs in the untyped evaluator, as the
 interpreter shows a value, or how it ends without one. -/
 def evaluate (text : String) : String :=
@@ -675,10 +685,17 @@ def evaluate (text : String) : String :=
 #guard notCertificate "(%let () (%quote (f x)))"
 
 -- A quotation builds lists with both of the kernel's constructors, whichever the certificate
--- declares
+-- declares, and the reader gives the tree and list constructors their kernel types
 #guard checks "(%let ((%data %list (b) %nil)) (%quote \"(f x)\"))"
 #guard checks "(%let ((%data %list (b) (%cons b (%list b))))
   (%record (empty (%at %nil %integer)) (tree (%quote \"(f x)\"))))"
+#guard declaresTrees "(%let () 0)"
+#guard declaresTrees "(%let ((%data %list (b) %nil)) 0)"
+#guard declaresTrees "(%let ((%data %list (b) (%cons b (%list b)))) 0)"
+
+-- A certificate that declares a tree constructor with other fields has no quotations
+#guard !declaresTrees "(%let ((%data %tree () (%name %integer))) 0)"
+#guard fails "(%let ((%data %tree () (%name %integer))) (%quote \"x\"))"
 
 -- The primitives on trees check at their types
 #guard checks "(%let () (%string.append (%render (%introduce (%name \"context\") (%name \"it\")))

@@ -132,6 +132,7 @@ def Context.hasTrees (context : Context) : Bool :=
     decide (context.constructorFields "%nil" [treeType] = some ([], treesType)) &&
     decide (context.constructorFields "%cons" [treeType] = some ([treeType, treesType], treesType))
 
+/-- A context that passes `Context.hasTrees` has the kernel's tree and list constructors. -/
 theorem Context.treeConstructors {context : Context} (trees : context.hasTrees = true) :
     context.TreeConstructors := by
   simp only [Context.hasTrees, Bool.and_eq_true, decide_eq_true_eq] at trees
