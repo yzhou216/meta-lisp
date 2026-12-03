@@ -314,12 +314,15 @@ fn library_names() -> BTreeMap<String, String> {
     files_under(&library, "mlisp")
         .iter()
         .flat_map(|path| {
+            // Joined with slashes, as library module names are, whatever the platform writes
             let module = path
                 .strip_prefix(&library)
                 .unwrap_or(path)
                 .with_extension("")
-                .to_string_lossy()
-                .into_owned();
+                .components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
             let expanded = session
                 .expand_library(&module)
                 .unwrap_or_else(|diagnostic| panic!("{module}: {}", diagnostic.message));
