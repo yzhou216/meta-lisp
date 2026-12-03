@@ -70,12 +70,13 @@ binds no `Standard`, `Lisp.Notation` or `Standard.Notation` and has no `List`
 module; a pair type cannot be written `(a, b)`; templates repeat with `%each`,
 not `...`; a nested block that ends in bindings is rejected instead of being a
 module; a fixity declaration inside `where` is accepted; the module that
-`import "kernel"` returns has no primitive records, and opening it aborts with
-an internal error; `unquoteSplice` and the Lisp layer's `'` and `,` do not
-exist; and `mlisp format` moves a comment at the end of a line inside a Lisp
-form to the end of the form.
-`open M only name ...` is not implemented either; its examples are fragments
-that open a module the documents do not show.
+`import "kernel"` returns has no record type, so `Kernel.%integer.add` does not
+type check, and binding it at the top of a file aborts with an internal error;
+user code cannot reach kernel forms such as `%let`, so a template of a program's
+own that uses one does not resolve; `unquoteSplice` and the Lisp layer's `'` and
+`,` do not exist; and `mlisp format` moves a comment at the end of a line inside
+a Lisp form to the end of the form.  `open M only name ...` is not implemented
+either; its examples are fragments that open a module the documents do not show.
 
 ## Departures from the design
 

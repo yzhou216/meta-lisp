@@ -12,7 +12,7 @@
 tour.md#the-lisp-surface-and-mixing-surfaces:1  unformatted  the Lisp printer moves a comment at the end of a line inside a form to the end of the form
 
 # Kernel and prelude
-kernel.md#the-kernel-module:1  fails  the module import "kernel" returns has no primitive records, so Kernel.%integer is missing
+kernel.md#the-kernel-module:1  fails  the kernel module has no record type, so Kernel.%integer.add does not type check
 prelude.md#overriding-the-prelude:1  fails  the prelude is not bound as Standard, so Standard.(x + y) cannot reach it
 prelude.md#float-arithmetic:1  fails  there is no List module; the list functions are only unqualified
 tour.md#lists-and-records:1  fails  there is no List module; the list functions are only unqualified
@@ -24,8 +24,8 @@ prelude.md#multi-clause-lambda:1  fails  templates have no ... repetition; the k
 prelude.md#type-declarations:1  fails  templates have no ... repetition; the kernel form is %each
 prelude.md#match-is-a-function:2  fails  there is no Form module of shared form constructors
 prelude.md#overriding-the-prelude:4  fails  there is no Form module of shared form constructors
-notation.md#examples:4  fails  %let takes one fragment, so (definitions) of several bindings is too many operands
-notation.md#forward-only-notation-scope:1  fails  a fixity declaration inside where is accepted instead of rejected
+notation.md#examples:4  fails  user code cannot reach kernel forms, so a %let in a user's template is not bound
+notation.md#forward-only-notation-scope:1  fails  a %let, which where expands to, accepts a fixity declaration instead of rejecting it
 
 # Modules
 modules.md#files-are-modules:3  fails  a nested block that ends in bindings is rejected instead of being a module
