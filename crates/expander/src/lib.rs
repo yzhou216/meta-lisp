@@ -77,6 +77,49 @@ pub struct ModuleExports {
     pub final_scopes: ScopeSet,
 }
 
+/// One binding that a module makes at its top level, as its interface keeps it.  An importer's
+/// table is made from these, so a name that an imported template introduces resolves where the
+/// template was written, even to a definition its module hides.  The exports that an `open` or
+/// the starting scope binds are kept as the module they come from, so the interface holds
+/// nothing of that module but its name, and the table made from it holds that module's exports
+/// as they are when the table is made.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ModuleBinding {
+    Value(Symbol, Binding<Target>),
+    Type(Symbol, Binding<TypeTarget>),
+    /// Every export of a module, bound with these scopes
+    Exports {
+        module: ModuleId,
+        scopes: ScopeSet,
+        span: Option<Span>,
+    },
+}
+
+/// The table of a module's top-level bindings, made from them in the order the module made
+/// them, with the exports of each module they name as `exports_of` gives them.  It is `None`
+/// when `exports_of` has no exports for one of those modules.
+pub fn module_table(
+    bindings: &[ModuleBinding],
+    exports_of: &dyn Fn(&ModuleId) -> Option<Arc<ModuleExports>>,
+) -> Option<BindingTable> {
+    bindings
+        .iter()
+        .try_fold(BindingTable::new(), |table, binding| match binding {
+            ModuleBinding::Value(name, binding) => Some(table.bind(name, binding.clone())),
+            ModuleBinding::Type(name, binding) => Some(table.bind_type(name, binding.clone())),
+            ModuleBinding::Exports {
+                module,
+                scopes,
+                span,
+            } => Some(exported_bindings(
+                &table,
+                &*exports_of(module)?,
+                scopes,
+                span.clone(),
+            )),
+        })
+}
+
 /// How a module's outermost scope starts.
 #[derive(Clone, Debug)]
 pub enum Starting {
@@ -98,6 +141,8 @@ pub struct ExpandedModule {
     pub ends_in_binding: bool,
     /// The notation the module starts in, which surface conversion reads fixities from
     pub notation: Arc<NotationScope>,
+    /// The bindings the module makes at its top level, in order, which its interface keeps
+    pub module_bindings: Vec<ModuleBinding>,
     /// Where the module calls macros.  A printer cannot print an expansion in place of its
     /// call, since the expansion's names mean what they meant in the macro's module.
     pub macro_calls: Vec<Span>,
@@ -152,9 +197,36 @@ pub(crate) struct State {
     pub(crate) macro_calls: Vector<Span>,
     /// Problems worth reporting that do not stop the module from compiling
     pub(crate) warnings: Vector<Diagnostic>,
+    /// The bindings made so far at the top level of the module, which its interface keeps
+    pub(crate) module_bindings: Vector<ModuleBinding>,
+    /// How many blocks and `%let` forms enclose what is being expanded, so 0 at the top level
+    /// of the module.  A binding made inside one is local, and the interface does not keep it.
+    pub(crate) nesting: usize,
 }
 
 impl State {
+    /// This state with one more binding recorded for the interface, when it is made at the top
+    /// level of the module.
+    pub(crate) fn with_module_binding(self, binding: ModuleBinding) -> State {
+        let module_bindings = if self.nesting == 0 {
+            self.module_bindings.clone() + Vector::unit(binding)
+        } else {
+            self.module_bindings.clone()
+        };
+        State {
+            module_bindings,
+            ..self
+        }
+    }
+
+    /// The state for expanding a block or a `%let` inside what this state expands.
+    pub(crate) fn nested(self) -> State {
+        State {
+            nesting: self.nesting + 1,
+            ..self
+        }
+    }
+
     /// This state with one more macro call recorded.
     pub(crate) fn with_macro_call(self, span: Option<&Span>) -> State {
         State {
@@ -211,16 +283,28 @@ pub fn kernel_exports() -> ModuleExports {
     }
 }
 
-/// Binds a module's exports with the given scopes, as `open` and the starting scope do.
+/// Binds a module's exports with the given scopes, as `open` and the starting scope do, after
+/// the module's own table, which the trees its templates and macros build resolve against.
 pub(crate) fn bind_exports(
     bindings: &BindingTable,
     exports: &ModuleExports,
     scopes: &ScopeSet,
     span: Option<Span>,
 ) -> BindingTable {
-    let with_values = exports.values.iter().fold(
-        bindings.union(&exports.bindings),
-        |table, (name, target)| {
+    exported_bindings(&bindings.union(&exports.bindings), exports, scopes, span)
+}
+
+/// The table with a module's exports bound with the given scopes.
+fn exported_bindings(
+    bindings: &BindingTable,
+    exports: &ModuleExports,
+    scopes: &ScopeSet,
+    span: Option<Span>,
+) -> BindingTable {
+    let with_values = exports
+        .values
+        .iter()
+        .fold(bindings.clone(), |table, (name, target)| {
             table.bind(
                 name,
                 Binding {
@@ -229,8 +313,7 @@ pub(crate) fn bind_exports(
                     span: span.clone(),
                 },
             )
-        },
-    );
+        });
     exports
         .types
         .iter()
@@ -255,21 +338,25 @@ pub fn expand_module(
 ) -> Outcome<ExpandedModule> {
     let root = Scope::named(("module", &*id));
     let root_scopes = ScopeSet::of(root);
-    let state = match starting {
-        Starting::Kernel => State {
-            bindings: bind_exports(&BindingTable::new(), &kernel_exports(), &root_scopes, None),
-            notation: Arc::new(NotationScope::starting()),
-            imports: Vector::new(),
-            macro_calls: Vector::new(),
-            warnings: Vector::new(),
+    let starting_exports = match starting {
+        Starting::Kernel => Arc::new(kernel_exports()),
+        Starting::Prelude(prelude) => prelude.clone(),
+    };
+    let state = State {
+        bindings: bind_exports(&BindingTable::new(), &starting_exports, &root_scopes, None),
+        notation: Arc::new(NotationScope::starting().apply_all(&starting_exports.notation)),
+        imports: match starting {
+            Starting::Kernel => Vector::new(),
+            Starting::Prelude(prelude) => Vector::unit(prelude.id.clone()),
         },
-        Starting::Prelude(prelude) => State {
-            bindings: bind_exports(&BindingTable::new(), prelude, &root_scopes, None),
-            notation: Arc::new(NotationScope::starting().apply_all(&prelude.notation)),
-            imports: Vector::unit(prelude.id.clone()),
-            macro_calls: Vector::new(),
-            warnings: Vector::new(),
-        },
+        macro_calls: Vector::new(),
+        warnings: Vector::new(),
+        module_bindings: Vector::unit(ModuleBinding::Exports {
+            module: starting_exports.id.clone(),
+            scopes: root_scopes.clone(),
+            span: None,
+        }),
+        nesting: 0,
     };
     let module = forms::Module {
         id: id.clone(),
@@ -286,6 +373,7 @@ pub fn expand_module(
         imports: state.imports.into_iter().collect(),
         ends_in_binding,
         notation,
+        module_bindings: state.module_bindings.into_iter().collect(),
         macro_calls: state.macro_calls.into_iter().collect(),
         warnings: state.warnings.into_iter().collect(),
     })

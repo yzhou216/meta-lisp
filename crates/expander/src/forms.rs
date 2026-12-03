@@ -22,7 +22,7 @@ use meta_lisp_tree::{
 };
 
 use crate::{
-    MacroCall, ModuleExports, ModuleLoader, Path, State, bind_exports,
+    MacroCall, ModuleBinding, ModuleExports, ModuleLoader, Path, State, bind_exports,
     steps::{NextLine, Source, has_more, next_line},
 };
 
@@ -573,12 +573,20 @@ impl Module<'_> {
                     let bindings = bind_exports(&state.bindings, &exports, &scopes, span.cloned());
                     let changed = fixity_changes(&state.notation, &exports.notation, span);
                     let notation = Arc::new(state.notation.apply_all(&exports.notation));
-                    Ok(FragmentOutcome::of(State {
-                        bindings,
-                        notation,
-                        warnings: state.warnings.clone() + changed,
-                        ..state
-                    }))
+                    let opened = ModuleBinding::Exports {
+                        module: exports.id.clone(),
+                        scopes,
+                        span: span.cloned(),
+                    };
+                    Ok(FragmentOutcome::of(
+                        State {
+                            bindings,
+                            notation,
+                            warnings: state.warnings.clone() + changed,
+                            ..state
+                        }
+                        .with_module_binding(opened),
+                    ))
                 }
                 _ => Err(error("malformed-open", "`%open` takes one module", span)),
             },
@@ -828,31 +836,29 @@ impl Module<'_> {
     }
 
     fn bind_value(&self, state: State, name: &Identifier, target: Target) -> State {
+        let binding = Binding {
+            scopes: name.scopes.clone(),
+            target,
+            span: name.span.clone(),
+        };
         State {
-            bindings: state.bindings.bind(
-                &name.name,
-                Binding {
-                    scopes: name.scopes.clone(),
-                    target,
-                    span: name.span.clone(),
-                },
-            ),
+            bindings: state.bindings.bind(&name.name, binding.clone()),
             ..state
         }
+        .with_module_binding(ModuleBinding::Value(name.name.clone(), binding))
     }
 
     fn bind_type(&self, state: State, name: &Identifier, target: TypeTarget) -> State {
+        let binding = Binding {
+            scopes: name.scopes.clone(),
+            target,
+            span: name.span.clone(),
+        };
         State {
-            bindings: state.bindings.bind_type(
-                &name.name,
-                Binding {
-                    scopes: name.scopes.clone(),
-                    target,
-                    span: name.span.clone(),
-                },
-            ),
+            bindings: state.bindings.bind_type(&name.name, binding.clone()),
             ..state
         }
+        .with_module_binding(ModuleBinding::Type(name.name.clone(), binding))
     }
 
     /// `(%define name value)`, or the function shape `(%define (name pattern ...) body)` that
@@ -1712,7 +1718,8 @@ impl Module<'_> {
                 let reading = State {
                     notation: block.notation.clone(),
                     ..state.clone()
-                };
+                }
+                .nested();
                 let (steps, after) = self.steps(
                     vec![Source::of_block(block, syntax.scopes.clone())],
                     reading,
@@ -1741,6 +1748,7 @@ impl Module<'_> {
                     expression,
                     State {
                         notation: state.notation,
+                        nesting: state.nesting,
                         ..after
                     },
                 ))
@@ -1839,7 +1847,7 @@ impl Module<'_> {
                     index: 0,
                 }];
                 let (steps, after) =
-                    self.steps(sources, state.clone(), path, BlockKind::Expression)?;
+                    self.steps(sources, state.clone().nested(), path, BlockKind::Expression)?;
                 let body = steps
                     .body
                     .ok_or_else(|| error("malformed-let", "`%let` needs a body", span.as_ref()))?;
@@ -1851,6 +1859,7 @@ impl Module<'_> {
                     },
                     State {
                         notation: state.notation,
+                        nesting: state.nesting,
                         ..after
                     },
                 ))
