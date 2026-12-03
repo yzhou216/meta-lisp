@@ -152,6 +152,16 @@ mod tests {
         assert_eq!(error("1_000", &standard), "malformed-number");
     }
 
+    /// Found by the reader fuzz targets: the check for an exponent looked at the byte after a
+    /// fraction as if it started a character.
+    #[test]
+    fn a_character_of_several_bytes_after_a_fraction_is_not_split() {
+        let none = TokenRules::default();
+        assert_eq!(error("0.0≥", &none), "malformed-number");
+        assert_eq!(error("1.5é2", &none), "malformed-number");
+        assert_eq!(read("1.5 ≥", &none), "\nline float:1.5 ≥");
+    }
+
     #[test]
     fn strings_decode_escapes() {
         let none = TokenRules::default();

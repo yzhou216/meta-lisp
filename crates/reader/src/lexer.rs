@@ -317,10 +317,10 @@ impl<'text> Lexer<'text> {
         let fraction_end = (text[integer_end..].starts_with('.') && starts_digit(integer_end + 1))
             .then(|| digits_end(integer_end + 1));
         let exponent_end = fraction_end.and_then(|after_fraction| {
-            let rest = &text[after_fraction..];
-            let sign = usize::from(rest[1.min(rest.len())..].starts_with(['+', '-']));
-            (rest.starts_with(['e', 'E']) && starts_digit(after_fraction + 1 + sign))
-                .then(|| digits_end(after_fraction + 1 + sign))
+            let sign = text[after_fraction..]
+                .strip_prefix(['e', 'E'])
+                .map(|exponent| usize::from(exponent.starts_with(['+', '-'])))?;
+            starts_digit(after_fraction + 1 + sign).then(|| digits_end(after_fraction + 1 + sign))
         });
         let end = exponent_end.or(fraction_end).unwrap_or(integer_end);
         let literal = &text[start..end];
