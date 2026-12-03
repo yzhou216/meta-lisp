@@ -15,7 +15,7 @@ use std::{
 
 use clap::{Parser, Subcommand, ValueEnum};
 use meta_lisp_diagnostics::Diagnostic;
-use meta_lisp_driver::{Manifest, Session, Sources, Surface, kernel_terms, main_value};
+use meta_lisp_driver::{Cache, Manifest, Session, Sources, Surface, kernel_terms, main_value};
 
 #[derive(Parser)]
 #[command(
@@ -123,13 +123,33 @@ const PROGRAM_ERROR: u8 = 1;
 const ABORTED: u8 = 2;
 const TOOL_FAILURE: u8 = 3;
 
-/// Source text read from the file system.
+/// Source text and cached modules read from the file system.
 struct FileSystem;
 
 impl Sources for FileSystem {
     fn read(&self, path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
     }
+}
+
+impl Cache for FileSystem {
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
+    }
+}
+
+/// A session over the file system that keeps the cache of compiled modules under `build/`.
+fn session(root: PathBuf, manifest: Manifest) -> Session<'static> {
+    Session::new(root, manifest, &FileSystem).with_cache(&FileSystem)
+}
+
+/// Writes the cache files of every module a session compiled from source.  The cache only
+/// saves work, so a file that cannot be written, as in a read-only source tree, is left out
+/// without an error, and the next command compiles that module from source again.
+fn keep_cache(session: &Session) {
+    session.cache_files().iter().for_each(|file| {
+        let _ = build::write_into_place(&file.path, &file.bytes);
+    });
 }
 
 /// The directory of the nearest `mlisp.toml` above a path, and the manifest it holds.
@@ -207,8 +227,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                         .ok_or("no file was given and the manifest names no `main`")?,
                 ),
             };
-            let session = Session::new(root, manifest, &FileSystem);
+            let session = session(root, manifest);
             let compiled = session.compile_file(&file);
+            keep_cache(&session);
             warn(&session);
             Ok(match compiled {
                 Ok(compiled) => {
@@ -229,8 +250,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 .map(Path::to_path_buf)
                 .unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
-            let session = Session::new(root, manifest, &FileSystem);
+            let session = session(root, manifest);
             let compiled = session.compile_files(&files);
+            keep_cache(&session);
             warn(&session);
             let statuses: Vec<ExitCode> = compiled
                 .into_iter()
@@ -248,8 +270,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let file = absolute(&file)?;
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
-            let session = Session::new(root, manifest, &FileSystem);
+            let session = session(root, manifest);
             let compiled = session.compile_file(&file);
+            keep_cache(&session);
             warn(&session);
             Ok(match compiled {
                 Ok(compiled) => {
@@ -270,8 +293,10 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let file = absolute(&file)?;
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
-            let session = Session::new(root, manifest, &FileSystem);
-            Ok(match session.convert_file(&file, to.into()) {
+            let session = session(root, manifest);
+            let converted = session.convert_file(&file, to.into());
+            keep_cache(&session);
+            Ok(match converted {
                 Ok(text) => {
                     emit(&text)?;
                     ExitCode::SUCCESS
@@ -299,11 +324,13 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 .map(Path::to_path_buf)
                 .unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
-            let session = Session::new(root, manifest, &FileSystem);
+            let session = session(root, manifest);
             let statuses = files
                 .iter()
                 .map(|file| format_one(&session, file, action))
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>();
+            keep_cache(&session);
+            let statuses = statuses?;
             Ok(statuses
                 .into_iter()
                 .find(|status| *status != ExitCode::SUCCESS)
@@ -317,8 +344,9 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             let file = absolute(&file)?;
             let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
-            let session = Session::new(root.clone(), manifest, &FileSystem);
+            let session = session(root.clone(), manifest);
             let program = session.native(&file);
+            keep_cache(&session);
             warn(&session);
             let program = match program {
                 Ok(program) => program,
@@ -352,7 +380,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                 .map(Path::to_path_buf)
                 .unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
-            let session = Session::new(root, manifest, &FileSystem);
+            let session = session(root, manifest);
             let printed = match (&file, &library, typed) {
                 (Some(file), _, true) => session.typed_file(file),
                 (Some(file), _, false) => session
@@ -364,6 +392,7 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
                     .map(|expanded| kernel_terms(&expanded)),
                 (None, None, _) => return Err("give a file or a library module".to_owned()),
             };
+            keep_cache(&session);
             Ok(match printed {
                 Ok(text) => {
                     emit(&format!("{text}\n"))?;

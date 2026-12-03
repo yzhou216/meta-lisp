@@ -60,6 +60,20 @@ fn partial(path: &Path) -> PathBuf {
     PathBuf::from(text)
 }
 
+/// Writes a file of the cache under its partial name and renames it into place, making its
+/// directory first.  A file that cannot be written leaves no partial file behind.
+pub fn write_into_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(directory) = path.parent() {
+        std::fs::create_dir_all(directory)?;
+    }
+    let partial = partial(path);
+    std::fs::write(&partial, bytes)
+        .and_then(|()| std::fs::rename(&partial, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+        })
+}
+
 fn failed(clang: &OsString, output: &std::process::Output) -> String {
     format!(
         "{} failed:\n{}",
