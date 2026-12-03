@@ -13,8 +13,10 @@
       ...
     }:
     let
-      # Sources that the build reads, so that edits to the documents or the
-      # flake change nothing that it builds from
+      # Sources that the build reads, so that edits to the flake change
+      # nothing that it builds from.  The design documents are among them
+      # because a test compiles their examples, so an edit to them builds and
+      # tests the package again.
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.unions [
@@ -22,6 +24,7 @@
           ../Cargo.toml
           ../Cargo.lock
           ../crates
+          ../doc
           ../library
           (lib.fileset.maybeMissing ../tests)
         ];
