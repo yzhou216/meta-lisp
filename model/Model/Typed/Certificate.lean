@@ -34,7 +34,10 @@ The output has this shape:
   `(%clause (pattern ...) [(%when condition pattern)] body)`, and `(%at name type ...)` is a
   use of a variable, constructor or primitive with its instantiation.
 - Types are `%integer`, `%string`, `(%arrow a b)`, `(%lazy a)`, `(%record (label type) ...)`,
-  a declared data type by name, or a type variable.
+  a declared data type by name, or a type variable.  A record type may end in a type variable,
+  its row variable, as `(%record (label type) ... rest)`.  An instantiation gives a row variable
+  the row it stands for as a record type, closed or ending in a row variable of its own, or as
+  a type variable, and substitution merges the row's fields into the record's.
 
 The kernel's syntax trees are the data type `%tree`, whose constructors `%name`,
 `%integerLiteral`, `%floatLiteral`, `%textLiteral` and `%group` take a string, an integer, a
@@ -59,8 +62,8 @@ Every name in the output is bound once, so names need no scope rules beyond shad
 
 The typed core lacks some of the language.  A certificate that uses float patterns, the
 functions on syntax trees, quotations, modules as such, or-patterns whose alternatives bind
-names, records with a row variable, or recursive groups with values that are not functions is
-reported as outside the core with the reason, and never as checked.
+names, or recursive groups with values that are not functions is reported as outside the core
+with the reason, and never as checked.
 -/
 
 namespace Model.Typed.Certificate
@@ -120,12 +123,16 @@ def negative? (name : String) : Option Int :=
 def negativeFloat (name : String) : Bool :=
   name.startsWith "-" && (negative? name).isNone && ((name.drop 1).front).isDigit
 
-/-- The types of a record's fields, from `(label type)` pairs. -/
-def fieldPairs : List Sexp → Reading (List (String × Sexp))
-  | [] => .ok []
-  | .group [.atom label, type] :: rest => do .ok ((label, type) :: (← fieldPairs rest))
-  | .atom _ :: _ => unsupported "records with a row variable"
-  | _ :: _ => malformed "a record type holds `(label type)` pairs"
+/-- The types of a record's fields, from `(label type)` pairs, and the name of its row variable
+when it ends in one. -/
+def recordParts : List Sexp → Reading (List (String × Sexp) × Option String)
+  | [] => .ok ([], none)
+  | [.atom rest] => .ok ([], some rest)
+  | .group [.atom label, type] :: more => do
+    let (pairs, rest) ← recordParts more
+    .ok ((label, type) :: pairs, rest)
+  | _ :: _ =>
+    malformed "a record type holds `(label type)` pairs, and may end in its row variable"
 
 partial def type (tables : Tables) : Sexp → Reading Ty
   | .atom "%integer" => .ok .integer
@@ -139,10 +146,16 @@ partial def type (tables : Tables) : Sexp → Reading Ty
     .ok (.arrow (← type tables parameter) (← type tables result))
   | .group [.atom "%lazy", inner] => do .ok (.lazy (← type tables inner))
   | .group (.atom "%record" :: fields) => do
-    let pairs ← fieldPairs fields
+    let (pairs, rest) ← recordParts fields
     let types ← pairs.mapM fun (label, field) => do .ok (label, ← type tables field)
-    if distinctLabels types then .ok (.record (.ofList (sortFields types)))
-    else malformed "a record type has a label twice"
+    if !distinctLabels types then malformed "a record type has a label twice"
+    else
+      match rest with
+      | none => .ok (.record (.ofList (sortFields types)))
+      | some rest =>
+        if tables.isData rest || rest.startsWith "%" then
+          malformed s!"the rest of a record type is a row variable, not `{rest}`"
+        else .ok (.openRecord (.ofList (sortFields types)) rest)
   | .group (.atom name :: arguments) =>
     match tables.data.find? (·.1 == name) with
     | some (_, arity) =>
@@ -485,6 +498,12 @@ def fails (text : String) : Bool :=
   | .failed _ => true
   | _ => false
 
+/-- Whether a text is not a certificate. -/
+def notCertificate (text : String) : Bool :=
+  match check text with
+  | .malformed _ => true
+  | _ => false
+
 -- A polymorphic identity, used at two types, and a recursive function on lists
 #guard checks "(%let ((%data %list (a) (%cons a (%list a)) %nil)
   (%define identity (%forall (b) (%arrow b b)) (%lambda (b) b (%clause (x) x)))
@@ -555,7 +574,7 @@ def fails (text : String) : Bool :=
     (%lambda (a a) %integer (%clause (x y) ((%at %equal a) x y)))))
   ((%at same %string) \"x\" \"y\"))"
 
--- Or-patterns whose alternatives bind names, and open records, are outside the core
+-- Or-patterns whose alternatives bind names are outside the core
 #guard skips "(%let () (%lambda (%integer) %integer (%clause ((%or x 2)) 0)))"
 
 -- An or-pattern that binds nothing is in the core
@@ -574,6 +593,51 @@ def fails (text : String) : Bool :=
   (%float.truncate (half -3.5)))"
 #guard fails "(%let () (%float.add 1.0 1))"
 #guard skips "(%let () (%lambda (%float) %integer (%clause (1.5) 0) (%clause (_) 1)))"
-#guard skips "(%let () (%lambda ((%record (x %integer) r)) %integer (%clause (p) (%field p x))))"
+
+-- A function on records with a row variable takes any record with the fields it names: the
+-- instantiation gives the row the variable stands for, closed, open or a type variable
+#guard checks "(%let ((%define getX (%forall (r) (%arrow (%record (x %integer) r) %integer))
+    (%lambda ((%record (x %integer) r)) %integer (%clause (p) (%field p x)))))
+  (%record (alone ((%at getX (%record)) (%record (x 1))))
+    (more ((%at getX (%record (y %string) (a %integer))) (%record (y \"y\") (x 2) (a 3))))
+    (open (%at getX (%record (z %integer) s)))
+    (renamed (%at getX t))))"
+
+-- An update through a row variable keeps the row, and the record it gives has every field
+#guard checks "(%let ((%define bump (%forall (r) (%arrow (%record (x %integer) r)
+      (%record (x %integer) r)))
+    (%lambda ((%record (x %integer) r)) (%record (x %integer) r)
+      (%clause (p) (%update p (x (%integer.add (%field p x) 1)))))))
+  (%field ((%at bump (%record (y %string))) (%record (x 1) (y \"y\"))) y))"
+
+-- A row variable's row extends a row variable of the scheme around it
+#guard checks "(%let ((%define getX (%forall (r) (%arrow (%record (x %integer) r) %integer))
+    (%lambda ((%record (x %integer) r)) %integer (%clause (p) (%field p x))))
+  (%define twice (%forall (s) (%arrow (%record (x %integer) (y %integer) s) %integer))
+    (%lambda ((%record (y %integer) (x %integer) s)) %integer
+      (%clause (p) (%integer.add ((%at getX (%record (y %integer) s)) p) (%field p y))))))
+  ((%at twice (%record)) (%record (x 1) (y 2))))"
+
+-- A field that the type does not name cannot be read or updated through the row variable
+#guard fails "(%let () (%lambda ((%record (x %integer) r)) %integer (%clause (p) (%field p y))))"
+#guard fails "(%let () (%lambda ((%record (x %integer) r)) (%record (x %integer) r)
+  (%clause (p) (%update p (y 1)))))"
+#guard fails "(%let () (%lambda ((%record (x %integer) r)) (%record (x %integer) r)
+  (%clause (p) (%update p (x \"one\")))))"
+
+-- A row cannot change the type of a field that the record names: the record's own field wins,
+-- so this instance still takes a record whose field is an integer
+#guard fails "(%let ((%define getX (%forall (r) (%arrow (%record (x %integer) r) %integer))
+    (%lambda ((%record (x %integer) r)) %integer (%clause (p) (%field p x)))))
+  ((%at getX (%record (x %string))) (%record (x \"one\"))))"
+
+-- A record is built with each label once, and a record type names each label once
+#guard fails "(%let () (%record (x 1) (x 2)))"
+#guard notCertificate "(%let () (%lambda ((%record (x %integer) (x %string) r)) %integer
+  (%clause (p) 0)))"
+
+-- Records with a row variable never admit equality
+#guard fails "(%let () (%lambda ((%record (x %integer) r)) %integer
+  (%clause (p) ((%at %equal (%record (x %integer) r)) p p))))"
 
 end Model.Typed.Certificate
