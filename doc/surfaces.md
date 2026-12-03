@@ -273,11 +273,16 @@ pattern is unreachable:
 ```
 
 ```text
-error: clause 2 of this match can never be reached
-  at source/counting.mlisp, line 4, column 5
-  ((Some value) value)))
-  Clause 1 matches every value: Nnoe is not a constructor in scope, so it is a new variable.
-  Hint: the constructor None of type Option is in scope; did you mean None?
+unreachable-clause
+
+  error: clause 2 of this match can never be reached
+   ╭─[source/counting.mlisp:4:5]
+ 3 │     (Nnoe 0)
+ 4 │     ((Some value) value)))
+   ·     ──────────┬─────────
+   ·               ╰── Clause 1 matches every value: Nnoe is not a constructor in scope, so it is a new variable.
+   ╰────
+  help: the constructor None of type Option is in scope; did you mean None?
 ```
 
 The suggestion comes from comparing the variable's name with the constructors of

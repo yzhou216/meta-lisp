@@ -521,17 +521,22 @@ original span, and the error points there.  If the macro built it, the error
 points at the call and names the place in the macro's source.
 
 ```text
-error: show cannot print a function; the value has type Integer -> Integer
-  at source/main.mlisp, line 4, column 8
-  main = debug increment
-  The failing code comes from the macro debug, defined at source/debugging.mlisp, line 3, column 44.
-  It was expanded from the call at source/main.mlisp, line 4, column 8.
+compare-functions
+
+  error: show cannot print a function; the value has type Integer -> Integer
+   ╭─[source/main.mlisp:4:8]
+ 3 │
+ 4 │ main = debug increment
+   ·        ───────┬───────
+   ·               ╰─┤ The failing code comes from the macro debug, defined at source/debugging.mlisp, line 3, column 44.
+   ·                 │ It was expanded from the call at source/main.mlisp, line 4, column 8.
+   ╰────
 ```
 
 `Syntax.reject` errors point at the tree the macro passed, usually part of the
 call.  An abort inside a transformer and an exceeded limit are reported at the
 call, with the backtrace and the abort message.  For nested expansions, each
-`note` line names one level, innermost first.
+note names one level, innermost first.
 
 ## Surface conversion
 

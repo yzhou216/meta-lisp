@@ -300,11 +300,17 @@ change how an operator already in scope parses.  When `open`, with or without
 scope, the opened fixity wins for the rest of the block and the compiler warns:
 
 ```text
-warning: open changes the fixity of _++_
-  at source/report.mlisp, line 3, column 1
-  _++_ was infix right 5 (from Standard.Notation); the module from "pretty" declares infix left 6.
-  From here to the end of the block, a ++ b ++ c groups as (a ++ b) ++ c.
-  Hint: open only the names you need, or write Pretty.( ... ) where its fixity is wanted.
+open-fixity
+
+  warning: open changes the fixity of _++_
+   ╭─[source/report.mlisp:3:1]
+ 2 │
+ 3 │ open (import "pretty")
+   · ───────────┬──────────
+   ·            ╰─┤ _++_ was infix right 5 (from Standard.Notation); the module from "pretty" declares infix left 6.
+   ·              │ From here to the end of the block, a ++ b ++ c groups as (a ++ b) ++ c.
+   ╰────
+  help: open only the names you need, or write Pretty.( ... ) where its fixity is wanted.
 ```
 
 Opening a module whose fixity for a spelling matches the one in scope is silent.
@@ -322,13 +328,19 @@ built.  A cycle would ask for a module's notation, types or value before they
 exist.
 
 ```text
-error: these imports form a cycle
-  source/parser.mlisp, line 3, imports "lexer"
-  source/lexer.mlisp, line 2, imports "token"
-  source/token.mlisp, line 5, imports "parser"
-  A file cannot be read until the notation of every module it opens is known,
-  so imports cannot form a cycle.
-  Hint: move what these files share into a new file that each of them imports.
+import-cycle
+
+  error: these imports form a cycle
+   ╭─[source/token.mlisp:5:10]
+ 4 │
+ 5 │ Parser = import "parser"
+   ·          ───────┬───────
+   ·                 ╰─┤ source/parser.mlisp, line 3, imports "lexer"
+   ·                   │ source/lexer.mlisp, line 2, imports "token"
+   ·                   │ source/token.mlisp, line 5, imports "parser"
+   ·                   │ A file cannot be read until the notation of every module it opens is known, so imports cannot form a cycle.
+   ╰────
+  help: move what these files share into a new file that each of them imports.
 ```
 
 The same rule means mutually recursive types and functions must live in one
@@ -484,10 +496,16 @@ Map = if fast then FastMap else TreeMap
 ```
 
 ```text
-error: a module with type members cannot be chosen at run time in version 1
-  at source/main.mlisp, line 4, column 7
-  FastMap and TreeMap have type members, so they are second-class modules.
-  They can be bound, opened, projected and sealed, but not passed to if_then_else_.
+second-class-module
+
+  error: a module with type members cannot be chosen at run time in version 1
+   ╭─[source/main.mlisp:4:7]
+ 3 │
+ 4 │ Map = if fast then FastMap else TreeMap
+   ·       ────────────────┬────────────────
+   ·                       ╰─┤ FastMap and TreeMap have type members, so they are second-class modules.
+   ·                         │ They can be bound, opened, projected and sealed, but not passed to if_then_else_.
+   ╰────
 ```
 
 First-class modules with type members, elaborated in the style of 1ML, are the
@@ -506,11 +524,16 @@ that the using module imports, and using a macro in the module that defines it
 is an error:
 
 ```text
-error: the macro debug cannot be used in the module that defines it
-  at source/debugging.mlisp, line 12, column 3
-  A macro runs while the modules that use it are compiled, so its own module must be
-  compiled first.
-  Hint: move debug into its own file and import that file here.
+macro-phase
+
+  error: the macro debug cannot be used in the module that defines it
+    ╭─[source/debugging.mlisp:12:3]
+ 11 │
+ 12 │   debug (1 + 2)
+    ·   ──────┬──────
+    ·         ╰── A macro runs while the modules that use it are compiled, so its own module must be compiled first.
+    ╰────
+  help: move debug into its own file and import that file here.
 ```
 
 The import graph gives the phase order.  Before the compiler reads a module, it

@@ -311,7 +311,14 @@ result =
 ```
 
 ```text
-error: line 3 is indented by 2 spaces, which matches no enclosing block (0 or 4)
+unmatched-indentation
+
+  error: line 3 is indented by 2 spaces, which matches no enclosing block (0 or 4)
+   ╭─[main.mlisp:3:3]
+ 2 │     a = 1
+ 3 │   a
+   ·   ─
+   ╰────
 ```
 
 ### How a nested group is read
@@ -349,9 +356,16 @@ scope matches the whole line.  Every other line is an expression.  An expression
 anywhere but the last line is an error:
 
 ```text
-error: line 4 is an expression, but only the last line of a block can be an expression
-  note: a block is a chain of bindings followed by one value; bind this value to a name or
-        move it to the end of the block
+expression-before-end
+
+  error: line 4 is an expression, but only the last line of a block can be an expression
+   ╭─[main.mlisp:4:3]
+ 3 │   b = 2
+ 4 │   a + b
+   ·   ──┬──
+   ·     ╰── a block is a chain of bindings followed by one value; bind this value to a name or move it to the end of the block
+ 5 │   a * b
+   ╰────
 ```
 
 If the last line is a binding, the block must be a file (see
@@ -417,9 +431,15 @@ size (Node left _ right) = size left + 1 + size right
 ```
 
 ```text
-error: `size` is defined twice in one recursive group (lines 1 and 3)
-  note: clauses of one function must be on consecutive lines; line 2 defines `depth`
-        between them
+duplicate-definition
+
+  error: `size` is defined twice in one recursive group (lines 1 and 3)
+   ╭─[main.mlisp:3:1]
+ 2 │ depth Leaf = 0
+ 3 │ size (Node left _ right) = size left + 1 + size right
+   · ──────────────────────────┬──────────────────────────
+   ·                           ╰── clauses of one function must be on consecutive lines; line 2 defines `depth` between them
+   ╰────
 ```
 
 Two adjacent value definitions such as `x = 1` and `x = 2` are also an error,

@@ -144,10 +144,15 @@ applyToBoth f = (f 1, f "one")
 ```
 
 ```text
-error: f is used at two different types
-  at source/example.mlisp, line 1, column 18
-  f is a parameter of applyToBoth, so it has one type throughout the body.
-  It is applied to an Integer at column 18 and to a String at column 23.
+type-mismatch
+
+  error: f is used at two different types
+   ╭─[source/example.mlisp:1:18]
+ 1 │ applyToBoth f = (f 1, f "one")
+   ·                  ─┬─
+   ·                   ╰─┤ f is a parameter of applyToBoth, so it has one type throughout the body.
+   ·                     │ It is applied to an Integer at column 18 and to a String at column 23.
+   ╰────
 ```
 
 ### No value restriction
@@ -188,11 +193,17 @@ broken x = x + 1
 ```
 
 ```text
-error: the definition of broken is less general than its signature
-  at source/example.mlisp, line 5, column 12
-  The signature on line 4 says broken works for every type a.
-  The definition passes x to the operator _+_ (written x + 1), which needs an Integer.
-  Hint: change the signature to broken : Integer -> Integer.
+type-mismatch
+
+  error: the definition of broken is less general than its signature
+   ╭─[source/example.mlisp:5:12]
+ 4 │ broken : a -> a
+ 5 │ broken x = x + 1
+   ·            ──┬──
+   ·              ╰─┤ The signature on line 4 says broken works for every type a.
+   ·                │ The definition passes x to the operator _+_ (written x + 1), which needs an Integer.
+   ╰────
+  help: change the signature to broken : Integer -> Integer.
 ```
 
 Signatures are also how a program asks for what inference never produces: lazy
@@ -473,15 +484,17 @@ same = increment == successor
 ```
 
 ```text
-error: values of type Integer -> Integer cannot be compared
-  at source/example.mlisp, line 3, column 8
+compare-functions
 
-    3 | same = increment == successor
-      |        ^^^^^^^^^^^^^^^^^^^^^^
-
-  The operator _==_ (from Standard, written a == b) needs a type that admits equality.
-  Integer -> Integer is a function type, and function types never admit equality.
-  Hint: compare their results, for example increment 0 == successor 0.
+  error: values of type Integer -> Integer cannot be compared
+   ╭─[source/example.mlisp:3:8]
+ 2 │ successor x = 1 + x
+ 3 │ same = increment == successor
+   ·        ───────────┬──────────
+   ·                   ╰─┤ The operator _==_ (from Standard, written a == b) needs a type that admits equality.
+   ·                     │ Integer -> Integer is a function type, and function types never admit equality.
+   ╰────
+  help: compare their results, for example increment 0 == successor 0.
 ```
 
 When the function is nested, the message names where it is, as in "the elements
@@ -626,12 +639,17 @@ all list = foldRight _&&_ True list
 ```
 
 ```text
-error: _&&_ takes its second argument lazily and cannot be used as an ordinary function here
-  at source/example.mlisp, line 1, column 22
-  foldRight expects a function of type a -> b -> b.
-  _&&_ has type Boolean -> Lazy Boolean -> Boolean, and b cannot stand for Lazy Boolean.
-  Hint: pass a lambda, which receives both arguments evaluated:
-    foldRight (left right => left && right) True list
+type-mismatch
+
+  error: _&&_ takes its second argument lazily and cannot be used as an ordinary function here
+   ╭─[source/example.mlisp:1:22]
+ 1 │ all list = foldRight _&&_ True list
+   ·                      ──┬─
+   ·                        ╰─┤ foldRight expects a function of type a -> b -> b.
+   ·                          │ _&&_ has type Boolean -> Lazy Boolean -> Boolean, and b cannot stand for Lazy Boolean.
+   ╰────
+  help: pass a lambda, which receives both arguments evaluated:
+          foldRight (left right => left && right) True list
 ```
 
 ## Recursion
@@ -675,13 +693,18 @@ Without the signature, the recursive call needs `Nested a` to equal
 `Nested (List a)`, which fails the occurs check:
 
 ```text
-error: depth calls itself at a different type
-  at source/example.mlisp, line 6, column 26
-  Inside its own definition depth has type Nested a -> Integer,
-  but this call passes inner, of type Nested (List a).
-  A definition that calls itself at another type needs a signature.
-  Hint: add this signature before the definition:
-    depth : Nested a -> Integer
+infinite-type
+
+  error: depth calls itself at a different type
+   ╭─[source/example.mlisp:6:26]
+ 5 │ depth (Flat _) = 0
+ 6 │ depth (Nest inner) = 1 + depth inner
+   ·                          ─────┬─────
+   ·                               ╰─┤ Inside its own definition depth has type Nested a -> Integer, but this call passes inner, of type Nested (List a).
+   ·                                 │ A definition that calls itself at another type needs a signature.
+   ╰────
+  help: add this signature before the definition:
+          depth : Nested a -> Integer
 ```
 
 ### Recursive values
@@ -695,12 +718,16 @@ to a `%lambda`, possibly under an annotation.  Clause-style definitions are
 functions.  A partial application such as `f = compose f g` is not.
 
 ```text
-error: ones is defined in terms of itself, but it is not a function
-  at source/example.mlisp, line 1, column 1
-    ones = 1 :: ones
-  Evaluation is strict, so ones would be needed before it exists.
-  Only functions may refer to themselves or to each other in a cycle.
-  Hint: build the value with a function that takes the length as an argument.
+recursive-value
+
+  error: ones is defined in terms of itself, but it is not a function
+   ╭─[source/example.mlisp:1:1]
+ 1 │ ones = 1 :: ones
+   · ────────┬───────
+   ·         ╰─┤ Evaluation is strict, so ones would be needed before it exists.
+   ·           │ Only functions may refer to themselves or to each other in a cycle.
+   ╰────
+  help: build the value with a function that takes the length as an argument.
 ```
 
 The rule applies to lazy constructor fields too, so `ones = More 1 ones` is
@@ -764,10 +791,16 @@ size (Node Leaf _ right) = 1 + size right
 ```
 
 ```text
-error: the clauses of size do not cover every Tree a
-  at source/example.mlisp, line 1, column 1
-  This value is not matched by any clause:
-    Node (Node _ _ _) _ _
+non-exhaustive-match
+
+  error: the clauses of size do not cover every Tree a
+   ╭─[source/example.mlisp:1:1]
+ 1 │ size Leaf = 0
+   · ──────┬──────
+   ·       ╰─┤ This value is not matched by any clause:
+   ·         │   Node (Node _ _ _) _ _
+ 2 │ size (Node Leaf _ right) = 1 + size right
+   ╰────
 ```
 
 A redundant clause usually means a misspelled constructor that became a
@@ -780,11 +813,17 @@ value option = match option
 ```
 
 ```text
-error: the second clause can never match
-  at source/example.mlisp, line 3, column 5
-  The first clause's pattern Nnoe is a variable, so it matches every value.
-  No constructor named Nnoe is in scope.
-  Hint: did you mean the constructor None?
+unreachable-clause
+
+  error: the second clause can never match
+   ╭─[source/example.mlisp:3:5]
+ 2 │   | Nnoe => 0
+ 3 │   | Some x => x
+   ·     ─────┬─────
+   ·          ╰─┤ The first clause's pattern Nnoe is a variable, so it matches every value.
+   ·            │ No constructor named Nnoe is in scope.
+   ╰────
+  help: did you mean the constructor None?
 ```
 
 ### Guards
@@ -802,12 +841,18 @@ sign n = match n
 ```
 
 ```text
-error: this match does not cover every Integer
-  at source/example.mlisp, line 1, column 10
-  Clauses with a when guard do not count toward covering the cases,
-  because the guard may be False. The unguarded clauses cover only 0.
-  Hint: make the last clause cover the rest, for example:
-    | _ => 0
+non-exhaustive-match
+
+  error: this match does not cover every Integer
+   ╭─[source/example.mlisp:1:10]
+ 1 │ sign n = match n
+   ·          ───┬───
+   ·             ╰─┤ Clauses with a when guard do not count toward covering the cases, because the guard may be False.
+   ·               │ The unguarded clauses cover only 0.
+ 2 │   | x when x > 0 => 1
+   ╰────
+  help: make the last clause cover the rest, for example:
+          | _ => 0
 ```
 
 ## Syntax trees and macros

@@ -465,12 +465,16 @@ prelude, or a local open).  A parse error names the rule by spelling, category
 and level, and gives both locations:
 
 ```text
-error: _==_ cannot be chained without parentheses
-  at source/compare.mlisp, line 4, column 15
-    same = a == b == c
-  _==_ is non-associative (infix 4). It is declared in Standard.Notation at
-  library/standard/syntax.mlisp, line 61, and is in scope through the prelude.
-  Hint: write (a == b) == c or a == (b == c).
+parse
+
+  error: _==_ cannot be chained without parentheses
+   ╭─[source/compare.mlisp:4:15]
+ 3 │
+ 4 │ same = a == b == c
+   ·               ─┬
+   ·                ╰── _==_ is non-associative (infix 4). It is declared in Standard.Notation at library/standard/syntax.mlisp, line 61, and is in scope through the prelude.
+   ╰────
+  help: write (a == b) == c or a == (b == c).
 ```
 
 ## Reading interleaved with name resolution

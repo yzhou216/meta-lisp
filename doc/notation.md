@@ -610,62 +610,104 @@ Notation errors name the rule or operator involved, its fixity, and the scope it
 came from.  They use whole words, like the rest of the language.
 
 ```text
-error: `==` cannot be chained
-  at statistics.mlisp:8:11
-     8 |   valid = a == b == c
-  note: `_==_` is declared `infix 4` (non-associative) in Standard.Notation, opened by the prelude
+parse
+
+  error: `==` cannot be chained
+   ╭─[statistics.mlisp:8:11]
+ 7 │
+ 8 │   valid = a == b == c
+   ·           ─────┬─────
+   ·                ╰── `_==_` is declared `infix 4` (non-associative) in Standard.Notation, opened by the prelude
+   ╰────
   help: write `a == b && b == c`, or add parentheses
 ```
 
 ```text
-error: `+` and `<>` cannot be mixed without parentheses
-  at main.mlisp:12:3
-    12 |   a + b <> c
-  note: `_+_` is `infix left 6`, from Standard.Notation, opened by the prelude
-  note: `_<>_` is `infix right 6`, declared at main.mlisp:3
+parse
+
+  error: `+` and `<>` cannot be mixed without parentheses
+    ╭─[main.mlisp:12:3]
+ 11 │
+ 12 │   a + b <> c
+    ·   ─────┬────
+    ·        ╰─┤ `_+_` is `infix left 6`, from Standard.Notation, opened by the prelude
+    ·          │ `_<>_` is `infix right 6`, declared at main.mlisp:3
+    ╰────
   help: write `(a + b) <> c` or `a + (b <> c)`
 ```
 
 ```text
-error: the rule `if_then_else_` expected `else`, but the line ended
-  at main.mlisp:5:3
-     5 |   if ready then start
-  note: `if_then_else_` is `prefix 0`, from Standard.Notation, opened by the prelude
+parse
+
+  error: the rule `if_then_else_` expected `else`, but the line ended
+   ╭─[main.mlisp:5:3]
+ 4 │
+ 5 │   if ready then start
+   ·   ─────────┬─────────
+   ·            ╰── `if_then_else_` is `prefix 0`, from Standard.Notation, opened by the prelude
+   ╰────
 ```
 
 ```text
-error: two syntax rules match `unless done then stop`
-  at main.mlisp:9:3
-  note: rule 1, syntax expression "unless" condition:expression "then" body:expression,
-        from Control.Syntax, opened at main.mlisp:2
-  note: rule 2, the same pieces, from Loop.Syntax, opened at main.mlisp:3
+ambiguous-syntax
+
+  error: two syntax rules match `unless done then stop`
+   ╭─[main.mlisp:9:3]
+ 8 │
+ 9 │   unless done then stop
+   ·   ──────────┬──────────
+   ·             ╰─┤ rule 1, syntax expression "unless" condition:expression "then" body:expression, from Control.Syntax, opened at main.mlisp:2
+   ·               │ rule 2, the same pieces, from Loop.Syntax, opened at main.mlisp:3
+   ╰────
   help: hide one with `hide syntax expression "unless" "then"` after the second open
 ```
 
 ```text
-error: `infix` cannot appear in a `where` block
-  at main.mlisp:10:9
-  note: notation applies only to text after it, and the body of `where` comes before it
+misplaced-form
+
+  error: `infix` cannot appear in a `where` block
+    ╭─[main.mlisp:10:9]
+  9 │
+ 10 │         infix left 6 <+>
+    ·         ────────┬───────
+    ·                 ╰── notation applies only to text after it, and the body of `where` comes before it
+    ╰────
   help: move the declaration above the expression
 ```
 
 ```text
-error: the left side of `=>` is not a pattern
-  at main.mlisp:4:14
-     4 |   map (x + 1 => x) numbers
-  note: `_+_` is a function from Standard, and only constructors can appear in patterns
+not-a-pattern
+
+  error: the left side of `=>` is not a pattern
+   ╭─[main.mlisp:4:8]
+ 3 │
+ 4 │   map (x + 1 => x) numbers
+   ·        ──┬──
+   ·          ╰── `_+_` is a function from Standard, and only constructors can appear in patterns
+   ╰────
 ```
 
 ```text
-warning: `open Vector.Syntax` changes the fixity of `_*_`
-  at main.mlisp:7:3
-  note: before, `infix left 7 _*_`, from Standard.Notation
-  note: after, `infix right 8 _*_`, from Vector.Syntax, until the end of this block
+open-fixity
+
+  warning: `open Vector.Syntax` changes the fixity of `_*_`
+   ╭─[main.mlisp:7:3]
+ 6 │
+ 7 │   open Vector.Syntax
+   ·   ─────────┬────────
+   ·            ╰─┤ before, `infix left 7 _*_`, from Standard.Notation
+   ·              │ after, `infix right 8 _*_`, from Vector.Syntax, until the end of this block
+   ╰────
 ```
 
 ```text
-error: `<+>` is not bound
-  at main.mlisp:3:9
-     3 | total = a <+> b
-  note: no fixity declaration in scope has `<+>` as a part, so it was read as a plain name
+unbound-name
+
+  error: `<+>` is not bound
+   ╭─[main.mlisp:3:11]
+ 2 │
+ 3 │ total = a <+> b
+   ·           ─┬─
+   ·            ╰── no fixity declaration in scope has `<+>` as a part, so it was read as a plain name
+   ╰────
 ```
