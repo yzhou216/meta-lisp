@@ -49,7 +49,7 @@ theorem groupOf_find {data : List DataType} {context : Context} {name : String} 
     ∃ parameters result clauses,
       (groupOf data definitions).find? (·.1 == name) = some (name, Clause.eraseAll data clauses) ∧
       scheme.body = arrows parameters result ∧ parameters ≠ [] ∧ clauses ≠ [] ∧
-      ClausesHaveType context parameters result clauses ∧
+      ClausesHaveType (context.admitting scheme) parameters result clauses ∧
       ∃ definition ∈ definitions, definition.scheme = scheme
   | [], _, _, found => by simp at found
   | .mk bound boundScheme value :: definitions, lambdas, typed, found => by
@@ -162,8 +162,9 @@ theorem group_values_typed {data : List DataType} {values : Model.Environment}
           simp only [Group.bindings, List.mem_map]
           exact ⟨_, member, rfl⟩)
       exact .cons
-        (fun _ _ instantiated =>
-          .recursive same valuesTyped lambdas distinct generalizes typed rfl looked instantiated)
+        (fun _ _ _ instantiated admits =>
+          .recursive same valuesTyped lambdas distinct generalizes typed rfl looked instantiated
+            admits)
         (group_values_typed same valuesTyped lambdas distinct generalizes typed rest
           (fun definition inRest => within definition (List.mem_cons_of_mem _ inRest))
           someLambdas.2)

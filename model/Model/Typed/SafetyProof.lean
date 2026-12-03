@@ -149,8 +149,9 @@ theorem call_succ {fuel : Nat} (smaller : SafeAt fuel) :
     simp only [Model.call]
     rw [erased]
     exact smaller.clauses clausesTyped wellFormed environmentTyped argumentsTyped
-  | @recursive values definitions group name scheme instantiation type' context same valuesTyped
-      lambdas distinct generalizes typedDefinitions groupShape found instantiated =>
+  | @recursive values definitions group name scheme instantiation type' equatable context same
+      valuesTyped lambdas distinct generalizes typedDefinitions groupShape found instantiated
+      admits =>
     subst same
     obtain ⟨parameters', result', clauses, groupFound, body, _, clausesNonempty, clausesTyped,
       definition, member, definitionScheme⟩ :=
@@ -162,11 +163,10 @@ theorem call_succ {fuel : Nat} (smaller : SafeAt fuel) :
         (context.extend (Group.functions definitions).bindings).generalizes scheme = true := by
       rw [← definitionScheme]
       exact List.all_eq_true.mp generalizes definition member
+    obtain ⟨lengths, typeShape⟩ := Scheme.instantiate_some instantiated
     obtain ⟨clauses', erased, clausesTyped'⟩ := ClausesHaveType.substitute _ parameters' result'
       clauses clausesTyped (scheme.variables.zip instantiation) _ wellFormed
-      (ContextImage.self fun _ free => assigned_zip_not_mem _ _ fun inside =>
-        Context.generalizes_not_mem generalized inside free)
-    obtain ⟨_, typeShape⟩ := Scheme.instantiate_some instantiated
+      (ContextImage.instance generalized lengths admits)
     rw [body, arrows_substitute] at typeShape
     subst groupShape
     simp [Model.Value.arity, groupFound, split] at arity
@@ -175,14 +175,16 @@ theorem call_succ {fuel : Nat} (smaller : SafeAt fuel) :
     have sameClauses : Clause.eraseAll context.data clauses' = Clause.eraseAll context.data clauses :=
       erased
     rw [← sameClauses]
-    exact smaller.clauses (context := context.extend _) clausesTyped' wellFormed
+    exact smaller.clauses (context := { context.extend (Group.functions definitions).bindings with
+        equatable := equatable ++ context.equatable }) clausesTyped' wellFormed
       (withGroup_typed rfl valuesTyped lambdas distinct generalizes typedDefinitions) argumentsTyped
   | partialApplication => simp [Model.Value.arity] at arity
   | primitive admittedHere schemeFound instantiated =>
     subst shape
     simp only [Model.Value.arity] at arity
     simp only [Model.call]
-    exact primitive_safe (.primitive admittedHere schemeFound instantiated) arity argumentsTyped
+    exact primitive_safe wellFormed (.primitive admittedHere schemeFound instantiated) arity
+      argumentsTyped
       rfl (applied_self parameters result)
   | constructorFunction info fieldsFound _ typeShape =>
     simp only [Model.Value.arity, constructorInfo_arity info fieldsFound, Option.some.injEq]
@@ -329,11 +331,11 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
   intro context term type environment typed wellFormed environmentTyped
   have current := smaller fuel (Nat.le_refl fuel)
   cases typed with
-  | @«variable» _ name instantiation scheme _ found instantiated =>
+  | @«variable» _ name instantiation scheme _ found instantiated admits =>
     obtain ⟨value, valueFound, valueTyped⟩ := environmentTyped.lookup found
     simp only [Term.erase, Model.eval]
     rw [lookup_ok valueFound]
-    exact valueTyped _ _ instantiated
+    exact valueTyped context.equatable _ _ instantiated admits
   | integer =>
     simp only [Term.erase, Model.eval]
     exact Holds.pure .integer
@@ -398,18 +400,22 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
       | zero => simp only [Model.evalBlock]; exact Holds.outOfFuel
       | succ less =>
         simp only [Model.evalBlock, withGroup_nil]
-        -- The value has every instance of its scheme, since a substitution of the scheme's
-        -- variables turns it into a value of each instance with the same erasure
-        have instances : ∀ instantiation type, scheme.instantiate instantiation = some type →
+        -- The value has every instance of its scheme that respects its equality flags, since
+        -- a substitution of the scheme's variables turns it into a value of each such instance
+        -- with the same erasure, in a context where more type variables admit equality
+        have instances : ∀ equatable instantiation type,
+            scheme.instantiate instantiation = some type →
+            scheme.admits (·.admitsEquality context.data equatable) instantiation = true →
             ∃ value', value'.erase context.data = value.erase context.data ∧
-              HasType context value' type := by
-          intro instantiation type instantiated
-          obtain ⟨_, rfl⟩ := Scheme.instantiate_some instantiated
-          exact HasType.substitute context value scheme.body valueTyped _ context wellFormed
-            (ContextImage.self fun _ free => assigned_zip_not_mem _ _ fun inside =>
-              Context.generalizes_not_mem generalizes inside free)
-        have computed : Holds (fun computed => ∀ instantiation type,
-              scheme.instantiate instantiation = some type → ValueHasType context.data computed type)
+              HasType { context with equatable := equatable ++ context.equatable } value' type := by
+          intro equatable instantiation type instantiated admits
+          obtain ⟨lengths, rfl⟩ := Scheme.instantiate_some instantiated
+          exact HasType.substitute _ value scheme.body valueTyped _ _ wellFormed
+            (ContextImage.instance generalizes lengths admits)
+        have computed : Holds (fun computed => ∀ equatable instantiation type,
+              scheme.instantiate instantiation = some type →
+              scheme.admits (·.admitsEquality context.data equatable) instantiation = true →
+              ValueHasType context.data computed type)
             (Model.eval less environment (.force (.delay (value.erase context.data)))) := by
           cases less with
           | zero => simp only [Model.eval]; exact Holds.outOfFuel
@@ -421,13 +427,21 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
               simp only [Model.eval]
               have safe := smaller (smallest + 1) (by omega)
               refine Holds.imply (Holds.all
-                (index := {pair : List Ty × Ty // scheme.instantiate pair.1 = some pair.2})
-                (properties := fun choice computed => ValueHasType context.data computed choice.1.2)
-                (safe.eval valueTyped wellFormed environmentTyped) fun choice => ?_)
-                fun computed every instantiation type instantiated =>
-                  every ⟨(instantiation, type), instantiated⟩
-              obtain ⟨value', erased, typed'⟩ := instances choice.1.1 choice.1.2 choice.2
-              have instanceSafe := safe.eval typed' wellFormed environmentTyped
+                (index := {choice : List String × List Ty × Ty //
+                  scheme.instantiate choice.2.1 = some choice.2.2 ∧
+                    scheme.admits (·.admitsEquality context.data choice.1) choice.2.1 = true})
+                (properties := fun choice computed =>
+                  ValueHasType context.data computed choice.1.2.2)
+                (safe.eval (context := context.admitting scheme) valueTyped wellFormed
+                  environmentTyped) fun choice => ?_)
+                fun computed every equatable instantiation type instantiated admits =>
+                  every ⟨(equatable, instantiation, type), instantiated, admits⟩
+              obtain ⟨value', erased, typed'⟩ :=
+                instances choice.1.1 choice.1.2.1 choice.1.2.2 choice.2.1 choice.2.2
+              have instanceSafe : Safe context.data choice.1.2.2
+                  (Model.eval (smallest + 1) environment (value'.erase context.data)) :=
+                safe.eval (context := { context with equatable := choice.1.1 ++ context.equatable })
+                  typed' wellFormed environmentTyped
               rw [erased] at instanceSafe
               exact instanceSafe
         refine Holds.bind (first := fun values =>

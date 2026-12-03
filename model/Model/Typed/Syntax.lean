@@ -13,7 +13,9 @@ variables stand for.  Checking such a term needs no inference, which is what mak
 of `Model.Typed.Check` small enough to prove correct.
 
 This is the core of the typed kernel.  Records are closed rows, and data types, functions,
-blocks, laziness and the primitives on integers and strings are covered.
+blocks, laziness and the primitives on integers and strings are covered.  Comparisons follow
+Standard ML's equality types: a scheme marks the variables whose instances must admit
+equality, and a data type admits equality when the fields of its constructors do.
 -/
 
 namespace Model.Typed
@@ -60,21 +62,26 @@ def Row.toList : Row → List (String × Ty)
   | .nil => []
   | .cons label type rest => (label, type) :: rest.toList
 
-/-- A type scheme: a type with the variables it generalizes. -/
+/-- A type scheme: a type with the variables it generalizes.  The flags of `equatable` go with
+the variables in order and mark those whose instances must admit equality; a variable without
+a flag need not. -/
 structure Scheme where
   variables : List String
   body : Ty
+  equatable : List Bool := []
   deriving Repr, Inhabited, DecidableEq
 
 /-- A type that generalizes nothing. -/
 def Scheme.mono (body : Ty) : Scheme := { variables := [], body }
 
-/-- A data type: its parameters, and the fields of each constructor, which may mention the
-parameters. -/
+/-- A data type: its parameters, the fields of each constructor, which may mention the
+parameters, and whether its values may be compared, which holds when the fields of its
+constructors admit equality. -/
 structure DataType where
   name : String
   parameters : List String
   constructors : List (String × List Ty)
+  equality : Bool := false
   deriving Repr, Inhabited
 
 /-- A pattern.  A constructor pattern names its constructor; the types of the variables come
@@ -191,6 +198,21 @@ mutual
     | .nil => []
     | .cons _ type rest => type.freeVariables ++ rest.freeVariables
 end
+
+/-- What a substitution or a renaming gives a name, the first entry for it winning. -/
+def assigned {β : Type} (pairs : List (String × β)) (name : String) : Option β :=
+  (pairs.find? (·.1 == name)).map (·.2)
+
+/-- The variables of a scheme that must admit equality, each by the flag of its first
+occurrence, as instantiation also takes the first. -/
+def Scheme.equatableVariables (scheme : Scheme) : List String :=
+  scheme.variables.filter fun name =>
+    decide (assigned (scheme.variables.zip scheme.equatable) name = some true)
+
+/-- Whether the types that a scheme's variables stand for admit equality where its flags say
+they must, by the test `admits`. -/
+def Scheme.admits (scheme : Scheme) (admits : Ty → Bool) (types : List Ty) : Bool :=
+  (types.zip scheme.equatable).all fun (type, equatable) => !equatable || admits type
 
 /-- The type a scheme gives when its variables stand for `types`, if there is one for each. -/
 def Scheme.instantiate (scheme : Scheme) (types : List Ty) : Option Ty :=

@@ -30,10 +30,6 @@ namespace Model.Typed
 
 /-! ## Lookup in substitutions -/
 
-/-- What a substitution or a renaming gives a name, the first entry for it winning. -/
-def assigned {β : Type} (pairs : List (String × β)) (name : String) : Option β :=
-  (pairs.find? (·.1 == name)).map (·.2)
-
 theorem assigned_nil {β : Type} (name : String) : assigned ([] : List (String × β)) name = none :=
   rfl
 
@@ -116,15 +112,15 @@ theorem assigned_zip_value_mem {β : Type} {name : String} {value : β} :
 looking the old key up finds. -/
 theorem assigned_zip_rename {β : Type} :
     (keys renamed : List String) → (values : List β) → renamed.Nodup →
-    keys.length = renamed.length → renamed.length = values.length →
+    keys.length = renamed.length →
     ∀ name target, assigned (keys.zip renamed) name = some target →
       assigned (renamed.zip values) target = assigned (keys.zip values) name
-  | [], _, _, _, _, _, _, _, found => by simp [assigned_nil] at found
-  | _ :: _, [], _, _, lengths, _, _, _, _ => by simp at lengths
-  | _ :: _, _ :: _, [], _, _, lengths, _, _, _ => by simp at lengths
-  | key :: keys, new :: renamed, value :: values, distinct, keyLengths, valueLengths, name, target,
+  | [], _, _, _, _, _, _, found => by simp [assigned_nil] at found
+  | _ :: _, [], _, _, lengths, _, _, _ => by simp at lengths
+  | _ :: _, _ :: _, [], _, _, _, _, _ => by simp [assigned_nil]
+  | key :: keys, new :: renamed, value :: values, distinct, keyLengths, name, target,
       found => by
-    simp only [List.length_cons, Nat.add_right_cancel_iff] at keyLengths valueLengths
+    simp only [List.length_cons, Nat.add_right_cancel_iff] at keyLengths
     rw [List.nodup_cons] at distinct
     rw [List.zip_cons_cons, assigned_cons] at found
     simp only [List.zip_cons_cons, assigned_cons]
@@ -137,8 +133,27 @@ theorem assigned_zip_rename {β : Type} :
       have member := assigned_zip_value_mem keys renamed found
       have different : new ≠ target := fun equal => distinct.1 (equal ▸ member)
       rw [ite_eq_right_of_eq_false _ _ (eq_false different), ite_eq_right_of_eq_false _ _ (eq_false same)]
-      exact assigned_zip_rename keys renamed values distinct.2 keyLengths valueLengths name target
-        found
+      exact assigned_zip_rename keys renamed values distinct.2 keyLengths name target found
+
+/-- What two lists zipped with the same keys give a key are a pair of the two lists zipped. -/
+theorem assigned_zip_pair {β γ : Type} {name : String} {first : β} {second : γ} :
+    (keys : List String) → (firsts : List β) → (seconds : List γ) →
+    assigned (keys.zip firsts) name = some first → assigned (keys.zip seconds) name = some second →
+    (first, second) ∈ firsts.zip seconds
+  | [], _, _, found, _ => by simp [assigned_nil] at found
+  | _ :: _, [], _, found, _ => by simp [assigned_nil] at found
+  | _ :: _, _ :: _, [], _, found => by simp [assigned_nil] at found
+  | key :: keys, value :: values, other :: others, found, found' => by
+    rw [List.zip_cons_cons, assigned_cons] at found found'
+    rw [List.zip_cons_cons]
+    by_cases same : key = name
+    · simp only [same, ↓reduceIte] at found found'
+      simp only [Option.some.injEq] at found found'
+      subst found
+      subst found'
+      exact List.mem_cons_self ..
+    · simp only [same, ↓reduceIte] at found found'
+      exact List.mem_cons_of_mem _ (assigned_zip_pair keys values others found found')
 
 /-! ## Substitution on types -/
 
@@ -446,9 +461,11 @@ def Scheme.instantiateUnder (substitution : List (String × Ty)) (scheme : Schem
     none
 
 /-- `image` is `scheme` with its free variables replaced as `substitution` says: it gives at each
-instantiation what `scheme` gives there under the substitution. -/
-def SchemeImage (substitution : List (String × Ty)) (scheme image : Scheme) : Prop :=
-  ∀ types, image.instantiate types = scheme.instantiateUnder substitution types
+instantiation what `scheme` gives there under the substitution, and it has the same equality
+flags. -/
+structure SchemeImage (substitution : List (String × Ty)) (scheme image : Scheme) : Prop where
+  instantiate : ∀ types, image.instantiate types = scheme.instantiateUnder substitution types
+  equatable : image.equatable = scheme.equatable
 
 /-- Bindings in order, each the image of the other's under a substitution. -/
 inductive BindingsImage (substitution : List (String × Ty)) :
@@ -458,11 +475,13 @@ inductive BindingsImage (substitution : List (String × Ty)) :
       SchemeImage substitution scheme image → BindingsImage substitution bindings images →
       BindingsImage substitution ((name, scheme) :: bindings) ((name, image) :: images)
 
-/-- A context's image under a substitution: the same data types, and the image of each
-binding. -/
+/-- A context's image under a substitution: the same data types, the image of each binding,
+and type variables admitting equality whose images admit it. -/
 structure ContextImage (substitution : List (String × Ty)) (context image : Context) : Prop where
   data : image.data = context.data
   values : BindingsImage substitution context.values image.values
+  equatable : ∀ name ∈ context.equatable,
+    ((Ty.variable name).substitute substitution).admitsEquality image.data image.equatable = true
 
 theorem BindingsImage.append {substitution : List (String × Ty)}
     {later laterImages : List (String × Scheme)}
@@ -477,7 +496,7 @@ theorem ContextImage.extend {substitution : List (String × Ty)} {context image 
     {bindings images : List (String × Scheme)} (related : ContextImage substitution context image)
     (bindingsImage : BindingsImage substitution bindings images) :
     ContextImage substitution (context.extend bindings) (image.extend images) :=
-  ⟨related.data, BindingsImage.append related.values bindingsImage⟩
+  ⟨related.data, BindingsImage.append related.values bindingsImage, related.equatable⟩
 
 theorem BindingsImage.lookup {substitution : List (String × Ty)} {name : String} :
     {bindings images : List (String × Scheme)} → BindingsImage substitution bindings images →
@@ -500,8 +519,8 @@ theorem SchemeImage.congr {first second : List (String × Ty)} {scheme image : S
     (schemeImage : SchemeImage first scheme image)
     (agree : ∀ name ∈ scheme.freeVariables, assigned first name = assigned second name) :
     SchemeImage second scheme image := by
-  intro types
-  rw [schemeImage types]
+  refine ⟨fun types => ?_, schemeImage.equatable⟩
+  rw [schemeImage.instantiate types]
   unfold Scheme.instantiateUnder
   split
   · rename_i lengths
@@ -528,7 +547,7 @@ theorem BindingsImage.congr {first second : List (String × Ty)} :
 theorem Context.mem_freeVariables {context : Context} {name : String} {binding : String × Scheme}
     (member : binding ∈ context.values) (free : name ∈ binding.2.freeVariables) :
     name ∈ context.freeVariables :=
-  List.mem_flatMap.mpr ⟨binding, member, free⟩
+  List.mem_append_right _ (List.mem_flatMap.mpr ⟨binding, member, free⟩)
 
 theorem Context.generalizes_not_mem {context : Context} {scheme : Scheme}
     (generalizes : context.generalizes scheme = true) {name : String}
@@ -540,20 +559,23 @@ theorem Context.generalizes_not_mem {context : Context} {scheme : Scheme}
 theorem ContextImage.self {substitution : List (String × Ty)} {context : Context}
     (unmentioned : ∀ name ∈ context.freeVariables, assigned substitution name = none) :
     ContextImage substitution context context := by
-  refine ⟨rfl, ?_⟩
-  have identity : ∀ {bindings : List (String × Scheme)}, BindingsImage [] bindings bindings := by
-    intro bindings
-    induction bindings with
-    | nil => exact .nil
-    | cons binding rest previous =>
-      refine .cons (fun types => ?_) previous
-      simp [Scheme.instantiate, Scheme.instantiateUnder]
-  exact BindingsImage.congr identity fun binding member name free => by
-    rw [assigned_nil, unmentioned name (Context.mem_freeVariables member free)]
+  refine ⟨rfl, ?_, ?_⟩
+  · have identity : ∀ {bindings : List (String × Scheme)}, BindingsImage [] bindings bindings := by
+      intro bindings
+      induction bindings with
+      | nil => exact .nil
+      | cons binding rest previous =>
+        refine .cons ⟨fun types => ?_, rfl⟩ previous
+        simp [Scheme.instantiate, Scheme.instantiateUnder]
+    exact BindingsImage.congr identity fun binding member name free => by
+      rw [assigned_nil, unmentioned name (Context.mem_freeVariables member free)]
+  · intro name member
+    rw [Ty.substitute_variable, unmentioned name (List.mem_append_left _ member)]
+    simp [Ty.admitsEquality, member]
 
 theorem SchemeImage.mono (substitution : List (String × Ty)) (type : Ty) :
     SchemeImage substitution (.mono type) (.mono (type.substitute substitution)) := by
-  intro types
+  refine ⟨fun types => ?_, rfl⟩
   by_cases empty : 0 = types.length <;>
     simp [Scheme.instantiate, Scheme.instantiateUnder, Scheme.mono, Ty.substitute_nil, empty]
 
@@ -602,7 +624,8 @@ as `substitution` says. -/
 def Scheme.rename (substitution : List (String × Ty)) (names : List String) (scheme : Scheme) :
     Scheme :=
   { variables := names.take scheme.variables.length
-    body := scheme.body.substitute (scheme.renaming substitution names) }
+    body := scheme.body.substitute (scheme.renaming substitution names)
+    equatable := scheme.equatable }
 
 /-- Renaming a scheme's variables to fresh names gives its image. -/
 theorem Scheme.rename_image {substitution : List (String × Ty)} {names : List String}
@@ -611,7 +634,7 @@ theorem Scheme.rename_image {substitution : List (String × Ty)} {names : List S
     (freshInSubstitution : ∀ name ∈ names, ∀ entry ∈ substitution,
       name ∉ entry.2.freeVariables) :
     SchemeImage substitution scheme (scheme.rename substitution names) := by
-  intro types
+  refine ⟨fun types => ?_, rfl⟩
   have renamedLength : (names.take scheme.variables.length).length = scheme.variables.length := by
     simp [List.length_take, Nat.min_eq_left enough]
   have renamedDistinct : (names.take scheme.variables.length).Nodup :=
@@ -630,7 +653,7 @@ theorem Scheme.rename_image {substitution : List (String × Ty)} {names : List S
         assigned_zip_mem scheme.variables (names.take scheme.variables.length)
           renamedLength.symm generalized
       have same := assigned_zip_rename scheme.variables (names.take scheme.variables.length) types
-        renamedDistinct renamedLength.symm (renamedLength.trans lengths) name target found
+        renamedDistinct renamedLength.symm name target found
       obtain ⟨value, valueFound⟩ := assigned_zip_mem scheme.variables types lengths generalized
       rw [found, valueFound]
       rw [valueFound] at same
@@ -679,16 +702,190 @@ theorem Scheme.rename_freeVariables {substitution : List (String × Ty)} {names 
   · exact .inl sourceInside
 
 
-/-- Renaming the variables of a scheme that a context may generalize keeps the context's image. -/
-theorem ContextImage.renaming {substitution : List (String × Ty)} {context image : Context}
-    {scheme : Scheme} (names : List String) (related : ContextImage substitution context image)
-    (generalizes : context.generalizes scheme = true) :
-    ContextImage (scheme.renaming substitution names) context image :=
-  ⟨related.data, related.values.congr fun _ member name free => by
-    rw [Scheme.renaming, assigned_append,
+/-! ## Equality admission under substitution -/
+
+mutual
+  /-- A type that admits equality has an image that admits it, when the image of each of its
+  variables that admit equality does. -/
+  theorem Ty.admitsEquality_substitute {data : List DataType} {first second : List String}
+      (substitution : List (String × Ty))
+      (variables : ∀ name ∈ first,
+        ((Ty.variable name).substitute substitution).admitsEquality data second = true) :
+      (type : Ty) → type.admitsEquality data first = true →
+      (type.substitute substitution).admitsEquality data second = true
+    | .integer, _ => by simp [Ty.substitute, Ty.admitsEquality]
+    | .string, _ => by simp [Ty.substitute, Ty.admitsEquality]
+    | .variable name, admits => variables name (by simpa [Ty.admitsEquality] using admits)
+    | .arrow .., admits => by simp [Ty.admitsEquality] at admits
+    | .lazy _, admits => by simp [Ty.admitsEquality] at admits
+    | .data name arguments, admits => by
+      simp only [Ty.admitsEquality, Bool.and_eq_true] at admits
+      simp only [Ty.substitute, Ty.admitsEquality, Bool.and_eq_true]
+      exact ⟨admits.1, Types.admitsEquality_substitute substitution variables arguments admits.2⟩
+    | .record fields, admits => by
+      simp only [Ty.admitsEquality, Bool.and_eq_true] at admits
+      simp only [Ty.substitute, Ty.admitsEquality, Bool.and_eq_true]
+      refine ⟨?_, Row.admitsEquality_substitute substitution variables fields admits.2⟩
+      rw [Row.toList_substitute, List.map_map]
+      exact admits.1
+
+  theorem Types.admitsEquality_substitute {data : List DataType} {first second : List String}
+      (substitution : List (String × Ty))
+      (variables : ∀ name ∈ first,
+        ((Ty.variable name).substitute substitution).admitsEquality data second = true) :
+      (types : Types) → types.admitsEquality data first = true →
+      (types.substitute substitution).admitsEquality data second = true
+    | .nil, _ => by simp [Types.substitute, Types.admitsEquality]
+    | .cons head tail, admits => by
+      simp only [Types.admitsEquality, Bool.and_eq_true] at admits
+      simp only [Types.substitute, Types.admitsEquality, Bool.and_eq_true]
+      exact ⟨Ty.admitsEquality_substitute substitution variables head admits.1,
+        Types.admitsEquality_substitute substitution variables tail admits.2⟩
+
+  theorem Row.admitsEquality_substitute {data : List DataType} {first second : List String}
+      (substitution : List (String × Ty))
+      (variables : ∀ name ∈ first,
+        ((Ty.variable name).substitute substitution).admitsEquality data second = true) :
+      (row : Row) → row.admitsEquality data first = true →
+      (row.substitute substitution).admitsEquality data second = true
+    | .nil, _ => by simp [Row.substitute, Row.admitsEquality]
+    | .cons _ type rest, admits => by
+      simp only [Row.admitsEquality, Bool.and_eq_true] at admits
+      simp only [Row.substitute, Row.admitsEquality, Bool.and_eq_true]
+      exact ⟨Ty.admitsEquality_substitute substitution variables type admits.1,
+        Row.admitsEquality_substitute substitution variables rest admits.2⟩
+end
+
+/-- A type that admits equality admits it when more variables do. -/
+theorem Ty.admitsEquality_mono {data : List DataType} {first second : List String}
+    (more : ∀ name ∈ first, name ∈ second) {type : Ty}
+    (admits : type.admitsEquality data first = true) : type.admitsEquality data second = true := by
+  have image := Ty.admitsEquality_substitute (data := data) (second := second) []
+    (fun name member => by simp [Ty.substitute_variable, assigned_nil, Ty.admitsEquality, more name member])
+    type admits
+  rwa [Ty.substitute_nil] at image
+
+/-- A type that admits equality in a context has an image that admits it in the context's
+image. -/
+theorem ContextImage.admitsEquality {substitution : List (String × Ty)} {context image : Context}
+    (related : ContextImage substitution context image) {type : Ty}
+    (admits : context.admitsEquality type = true) :
+    image.admitsEquality (type.substitute substitution) = true := by
+  unfold Context.admitsEquality at admits ⊢
+  rw [related.data]
+  exact Ty.admitsEquality_substitute substitution
+    (fun name member => related.data ▸ related.equatable name member) type admits
+
+/-- Types that respect a scheme's equality flags have images that respect the flags of a scheme
+with the same flags. -/
+theorem Scheme.admits_map {scheme image : Scheme} {first second : Ty → Bool} {function : Ty → Ty}
+    (same : image.equatable = scheme.equatable)
+    (preserves : ∀ type, first type = true → second (function type) = true)
+    {types : List Ty} (admits : scheme.admits first types = true) :
+    image.admits second (types.map function) = true := by
+  unfold Scheme.admits at admits ⊢
+  rw [same]
+  generalize scheme.equatable = flags at admits ⊢
+  induction types generalizing flags with
+  | nil => simp
+  | cons type types previous =>
+    cases flags with
+    | nil => simp
+    | cons flag flags =>
+      simp only [List.map_cons, List.zip_cons_cons, List.all_cons, Bool.and_eq_true,
+        Bool.or_eq_true, Bool.not_eq_true'] at admits ⊢
+      refine ⟨?_, previous flags admits.2⟩
+      rcases admits.1 with unflagged | admitted
+      · exact .inl unflagged
+      · exact .inr (preserves type admitted)
+
+/-- A primitive admitted at an instantiation is admitted at its image. -/
+theorem ContextImage.primitiveAdmitted {substitution : List (String × Ty)} {context image : Context}
+    (related : ContextImage substitution context image) {name : String}
+    {instantiation : List Ty} (allowed : admitted context.data context.equatable name instantiation = true) :
+    admitted image.data image.equatable name (instantiation.map (Ty.substitute substitution)) = true := by
+  unfold admitted at allowed ⊢
+  split
+  · rename_i comparison
+    simp only [comparison, ite_true, List.all_map, List.all_eq_true, Function.comp_apply]
+      at allowed ⊢
+    intro type member
+    exact related.admitsEquality (allowed type member)
+  · rfl
+
+/-- Renaming the variables of a scheme that a context may generalize to distinct names relates
+the context the scheme's definition is checked in to the image's. -/
+theorem ContextImage.admitting {substitution : List (String × Ty)} {context image : Context}
+    {scheme : Scheme} {names : List String} (related : ContextImage substitution context image)
+    (generalizes : context.generalizes scheme = true) (distinct : names.Nodup)
+    (enough : scheme.variables.length ≤ names.length) :
+    ContextImage (scheme.renaming substitution names) (context.admitting scheme)
+      (image.admitting (scheme.rename substitution names)) := by
+  refine ⟨related.data, related.values.congr fun _ member name free => ?_, ?_⟩
+  · rw [Scheme.renaming, assigned_append,
       assigned_zip_not_mem _ _ fun generalized => Context.generalizes_not_mem generalizes
         generalized (Context.mem_freeVariables member free),
-      Option.none_or]⟩
+      Option.none_or]
+  · intro name member
+    simp only [Context.admitting, List.mem_append] at member
+    rcases member with marked | inContext
+    · have renamedLength :
+          (names.take scheme.variables.length).length = scheme.variables.length := by
+        simp [List.length_take, Nat.min_eq_left enough]
+      simp only [Scheme.equatableVariables, List.mem_filter, decide_eq_true_eq] at marked
+      obtain ⟨generalized, flagged⟩ := marked
+      obtain ⟨target, found⟩ := assigned_zip_mem scheme.variables
+        (names.take scheme.variables.length) renamedLength.symm generalized
+      have flag := assigned_zip_rename scheme.variables (names.take scheme.variables.length)
+        scheme.equatable (List.Nodup.sublist (List.take_sublist _ _) distinct) renamedLength.symm
+        name target found
+      rw [flagged] at flag
+      have renamedTo :
+          assigned (scheme.renaming substitution names) name = some (.variable target) := by
+        rw [Scheme.renaming, assigned_append, List.zip_map_right, assigned_map, found]
+        rfl
+      rw [Ty.substitute_variable, renamedTo, Option.getD_some]
+      simp only [Ty.admitsEquality, Context.admitting, Scheme.equatableVariables, Scheme.rename,
+        List.mem_append, List.mem_filter, decide_eq_true_eq]
+      exact .inl ⟨assigned_zip_value_mem _ _ found, decide_eq_true flag⟩
+    · have notGeneralized : name ∉ scheme.variables := fun generalized =>
+        Context.generalizes_not_mem generalizes generalized (List.mem_append_left _ inContext)
+      have same : (Ty.variable name).substitute (scheme.renaming substitution names) =
+          (Ty.variable name).substitute substitution := by
+        rw [Ty.substitute_variable, Ty.substitute_variable, Scheme.renaming, assigned_append,
+          assigned_zip_not_mem _ _ notGeneralized, Option.none_or]
+      rw [same]
+      exact Ty.admitsEquality_mono (fun _ inside => List.mem_append_right _ inside)
+        (related.equatable name inContext)
+
+/-- The context a definition is checked in, with the scheme's variables replaced by an
+instantiation that respects the scheme's equality flags, has as its image the context where
+more variables admit equality. -/
+theorem ContextImage.instance {context : Context} {scheme : Scheme} {instantiation : List Ty}
+    {equatable : List String} (generalizes : context.generalizes scheme = true)
+    (lengths : scheme.variables.length = instantiation.length)
+    (admits : scheme.admits (·.admitsEquality context.data equatable) instantiation = true) :
+    ContextImage (scheme.variables.zip instantiation) (context.admitting scheme)
+      { context with equatable := equatable ++ context.equatable } := by
+  refine ⟨rfl, (ContextImage.self (context := context) fun _ free =>
+    assigned_zip_not_mem _ _ fun inside =>
+      Context.generalizes_not_mem generalizes inside free).values, ?_⟩
+  intro name member
+  simp only [Context.admitting, List.mem_append] at member
+  rcases member with marked | inContext
+  · simp only [Scheme.equatableVariables, List.mem_filter, decide_eq_true_eq] at marked
+    obtain ⟨generalized, flagged⟩ := marked
+    obtain ⟨chosen, found⟩ := assigned_zip_mem _ instantiation lengths generalized
+    have pair := assigned_zip_pair _ _ _ found flagged
+    unfold Scheme.admits at admits
+    have chosenAdmits := List.all_eq_true.mp admits _ pair
+    simp only [Bool.not_true, Bool.false_or] at chosenAdmits
+    rw [Ty.substitute_variable, found, Option.getD_some]
+    exact Ty.admitsEquality_mono (fun _ inside => List.mem_append_left _ inside) chosenAdmits
+  · rw [Ty.substitute_variable, assigned_zip_not_mem _ _ (fun inside =>
+      Context.generalizes_not_mem generalizes inside (List.mem_append_left _ inContext)),
+      Option.getD_none]
+    simp [Ty.admitsEquality, inContext]
 
 /-- The bindings of definitions whose schemes are renamed, each to its image. -/
 theorem BindingsImage.rename {substitution : List (String × Ty)} {names : List String} :
@@ -712,6 +909,21 @@ theorem Context.constructorFields_sameData {first second : Context} (same : seco
   unfold Context.constructorFields Context.constructor
   rw [same]
 
+theorem dataWellFormed.types {data : List DataType} (wellFormed : dataWellFormed data = true) :
+    data.all DataType.wellFormed = true := by
+  simp only [dataWellFormed, Bool.and_eq_true] at wellFormed
+  exact wellFormed.1.1
+
+theorem dataWellFormed.names {data : List DataType} (wellFormed : dataWellFormed data = true) :
+    (data.map (·.name)).Nodup := by
+  simp only [dataWellFormed, Bool.and_eq_true, decide_eq_true_eq] at wellFormed
+  exact wellFormed.1.2
+
+theorem dataWellFormed.equality {data : List DataType} (wellFormed : dataWellFormed data = true) :
+    data.all (DataType.equalityWellFormed data) = true := by
+  simp only [dataWellFormed, Bool.and_eq_true] at wellFormed
+  exact wellFormed.2
+
 /-- The fields of a constructor of a well-formed data type mention only the type's
 parameters. -/
 theorem Context.constructor_wellFormed {context : Context} {name : String} {type : DataType}
@@ -725,7 +937,8 @@ theorem Context.constructor_wellFormed {context : Context} {name : String} {type
   | some constructor =>
     simp only [constructorFound, Option.map_some, Option.some.injEq, Prod.mk.injEq] at candidateFound
     obtain ⟨rfl, rfl⟩ := candidateFound
-    have typeWellFormed : candidate.wellFormed = true := List.all_eq_true.mp wellFormed candidate member
+    have typeWellFormed : candidate.wellFormed = true :=
+      List.all_eq_true.mp (dataWellFormed.types wellFormed) candidate member
     have constructorWellFormed :=
       List.all_eq_true.mp typeWellFormed constructor (List.mem_of_find?_eq_some constructorFound)
     intro field fieldMember inner innerMember
@@ -866,20 +1079,6 @@ theorem applied_substitute (substitution : List (String × Ty)) :
       · contradiction
     | _ => simp [applied] at found
 
-/-- A primitive admitted at an instantiation is admitted at its image. -/
-theorem admitted_substitute (substitution : List (String × Ty)) {name : String}
-    {instantiation : List Ty} (allowed : admitted name instantiation = true) :
-    admitted name (instantiation.map (Ty.substitute substitution)) = true := by
-  unfold admitted at allowed ⊢
-  split
-  · rename_i comparison
-    simp only [comparison, ite_true, List.all_map, List.all_eq_true, Function.comp_apply]
-      at allowed ⊢
-    intro type member
-    have equality := allowed type member
-    cases type <;> simp_all [admitsEquality, Ty.substitute]
-  · rfl
-
 /-- The scheme of a primitive mentions only its variables. -/
 theorem primitiveScheme_closed {name : String} {scheme : Scheme}
     (found : primitiveScheme name = some scheme) :
@@ -979,12 +1178,13 @@ theorem freeVariables_renamedGroup {substitution : List (String × Ty)} {names :
       ∃ definition ∈ definitions, name ∈ definition.scheme.body.freeVariables := by
   simp only [Context.freeVariables, Context.extend, List.mem_flatMap, List.mem_append,
     List.mem_map] at member
-  obtain ⟨binding, inside, free⟩ := member
+  rcases member with inEquatable | ⟨binding, inside, free⟩
+  · exact .inl (List.mem_append_left _ inEquatable)
   rcases inside with ⟨definition, definitionMember, rfl⟩ | inside
   · rcases Scheme.rename_freeVariables free with fromBody | fromSubstitution
     · exact .inr (.inr ⟨definition, definitionMember, fromBody⟩)
     · exact .inr (.inl fromSubstitution)
-  · exact .inl (List.mem_flatMap.mpr ⟨binding, inside, free⟩)
+  · exact .inl (List.mem_append_right _ (List.mem_flatMap.mpr ⟨binding, inside, free⟩))
 
 
 /-! ## The substitution lemma -/
@@ -999,12 +1199,14 @@ mutual
         HasType image term' (type.substitute substitution)
     | context, .variable name instantiation, type, typed, substitution, image, _, related => by
       cases typed with
-      | «variable» found instantiated =>
+      | «variable» found instantiated admits =>
         obtain ⟨imageScheme, imageFound, schemeImage⟩ := related.values.lookup found
         refine ⟨.variable name (instantiation.map (Ty.substitute substitution)), rfl,
-          .variable imageFound ?_⟩
-        rw [schemeImage]
-        exact Scheme.instantiateUnder_substitute instantiated
+          .variable imageFound ?_ ?_⟩
+        · rw [schemeImage.instantiate]
+          exact Scheme.instantiateUnder_substitute instantiated
+        · exact Scheme.admits_map schemeImage.equatable
+            (fun _ typeAdmits => related.admitsEquality typeAdmits) admits
     | _, .integer value, _, typed, substitution, _, _, _ => by
       cases typed
       exact ⟨.integer value, rfl, by simp only [Ty.substitute]; exact .integer⟩
@@ -1021,11 +1223,11 @@ mutual
         refine .constructor ?_
         rw [Context.constructorFields_sameData related.data]
         exact constructorFields_substitute substitution wellFormed fieldsFound
-    | _, .primitive name instantiation, _, typed, substitution, _, _, _ => by
+    | _, .primitive name instantiation, _, typed, substitution, _, _, related => by
       cases typed with
       | primitive allowed schemeFound instantiated =>
         exact ⟨.primitive name (instantiation.map (Ty.substitute substitution)), rfl,
-          .primitive (admitted_substitute substitution allowed) schemeFound
+          .primitive (related.primitiveAdmitted allowed) schemeFound
             (Scheme.instantiate_substitute (primitiveScheme_closed schemeFound) instantiated)⟩
     | context, .lambda parameters result clauses, _, typed, substitution, image, wellFormed,
         related => by
@@ -1204,7 +1406,8 @@ mutual
 
   theorem DefinitionsHaveTypes.substitute : (context : Context) → (definitions : List Definition) →
       DefinitionsHaveTypes context definitions → (substitution : List (String × Ty)) →
-      (image : Context) → (names : List String) →
+      (image : Context) → (names : List String) → names.Nodup →
+      (∀ definition ∈ definitions, definition.scheme.variables.length ≤ names.length) →
       dataWellFormed context.data = true → ContextImage substitution context image →
       (∀ definition ∈ definitions, context.generalizes definition.scheme = true) →
       ∃ definitions', DefinitionsHaveTypes image definitions' ∧
@@ -1212,16 +1415,19 @@ mutual
           definitions.map (fun definition =>
             (definition.name, definition.scheme.rename substitution names)) ∧
         Definition.eraseAll context.data definitions' = Definition.eraseAll context.data definitions
-    | _, [], _, _, _, _, _, _, _ => ⟨[], .nil, rfl, rfl⟩
-    | context, .mk name scheme value :: definitions, typed, substitution, image, names, wellFormed,
-        related, generalizes => by
+    | _, [], _, _, _, _, _, _, _, _, _ => ⟨[], .nil, rfl, rfl⟩
+    | context, .mk name scheme value :: definitions, typed, substitution, image, names, distinct,
+        enough, wellFormed, related, generalizes => by
       cases typed with
       | cons valueTyped restTyped =>
-        obtain ⟨value', valueErased, valueTyped'⟩ := HasType.substitute context value scheme.body
-          valueTyped _ image wellFormed
-          (related.renaming names (generalizes _ (List.mem_cons_self ..)))
+        obtain ⟨value', valueErased, valueTyped'⟩ := HasType.substitute _ value scheme.body
+          valueTyped _ _ wellFormed
+          (related.admitting (generalizes _ (List.mem_cons_self ..)) distinct
+            (enough _ (List.mem_cons_self ..)))
+        have valueErased : value'.erase context.data = value.erase context.data := valueErased
         obtain ⟨definitions', restTyped', restBindings, restErased⟩ :=
           DefinitionsHaveTypes.substitute context definitions restTyped substitution image names
+            distinct (fun other member => enough other (List.mem_cons_of_mem _ member))
             wellFormed related fun other member => generalizes other (List.mem_cons_of_mem _ member)
         refine ⟨.mk name (scheme.rename substitution names) value' :: definitions',
           .cons valueTyped' restTyped', ?_, ?_⟩
@@ -1265,7 +1471,12 @@ mutual
               (List.mem_flatMap.mpr ⟨entry, entryMember, inside⟩)))
         obtain ⟨definitions', definitionsTyped', sameBindings, erased⟩ :=
           DefinitionsHaveTypes.substitute _ definitions definitionsTyped substitution
-            (image.extend images) names wellFormed (related.extend bindingsImage)
+            (image.extend images) names (freshNames_nodup _ _)
+            (fun definition member => by
+              rw [freshNames_length]
+              exact le_maximum (fun definition => definition.scheme.variables.length) definitions
+                definition member)
+            wellFormed (related.extend bindingsImage)
             fun definition member => List.all_eq_true.mp generalizes definition member
         have bindings' : (Group.functions definitions').bindings = images := sameBindings
         obtain ⟨groups', inner', groupsErased, groupsTyped', innerRelated⟩ :=
@@ -1313,8 +1524,11 @@ mutual
           substitution.flatMap (fun entry => entry.2.freeVariables) ++ scheme.body.freeVariables
         let names := freshNames avoid scheme.variables.length
         have fresh : ∀ name ∈ names, name ∉ avoid := fun _ member => freshNames_fresh member
-        obtain ⟨value', valueErased, valueTyped'⟩ := HasType.substitute context value scheme.body
-          valueTyped _ image wellFormed (related.renaming names generalizes)
+        obtain ⟨value', valueErased, valueTyped'⟩ := HasType.substitute _ value scheme.body
+          valueTyped _ _ wellFormed
+          (related.admitting generalizes (freshNames_nodup _ _)
+            (Nat.le_of_eq (freshNames_length _ _).symm))
+        have valueErased : value'.erase context.data = value.erase context.data := valueErased
         have schemeImage : SchemeImage substitution scheme (scheme.rename substitution names) := by
           refine Scheme.rename_image (freshNames_nodup _ _)
             (Nat.le_of_eq (freshNames_length _ _).symm) ?_ ?_

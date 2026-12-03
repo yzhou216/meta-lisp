@@ -17,10 +17,13 @@ so it only compares types: it gives a term's type, or nothing when the term is i
 
 namespace Model.Typed
 
-/-- What a term is checked in: the data types in scope, and the scheme of each name. -/
+/-- What a term is checked in: the data types in scope, the scheme of each name, and the type
+variables in scope whose instances admit equality, which the definitions around the term
+mark. -/
 structure Context where
   data : List DataType
   values : List (String × Scheme)
+  equatable : List String := []
   deriving Inhabited
 
 /-- The scheme of a name, the innermost binding first. -/
@@ -35,9 +38,15 @@ def Context.extend (context : Context) (bindings : List (String × Scheme)) : Co
 def Scheme.freeVariables (scheme : Scheme) : List String :=
   scheme.body.freeVariables.filter fun name => decide (name ∉ scheme.variables)
 
-/-- The type variables free in the schemes of a context. -/
+/-- The type variables free in a context: those that admit equality, and those free in its
+schemes. -/
 def Context.freeVariables (context : Context) : List String :=
-  context.values.flatMap fun binding => binding.2.freeVariables
+  context.equatable ++ context.values.flatMap fun binding => binding.2.freeVariables
+
+/-- The context that a definition of a scheme is checked in, where the variables that the
+scheme marks admit equality. -/
+def Context.admitting (context : Context) (scheme : Scheme) : Context :=
+  { context with equatable := scheme.equatableVariables ++ context.equatable }
 
 /-- Whether a definition checked in a context may generalize the variables of a scheme: none of
 them is free in the context, so each of them stands for any type. -/
@@ -57,9 +66,49 @@ def DataType.wellFormed (type : DataType) : Bool :=
   type.constructors.all fun constructor =>
     constructor.2.all fun field => field.freeVariables.all fun name => decide (name ∈ type.parameters)
 
-/-- Whether every data type is well formed. -/
+/-- Whether the data type of a name admits equality. -/
+def dataEquality (data : List DataType) (name : String) : Bool :=
+  match data.find? (·.name == name) with
+  | some type => type.equality
+  | none => false
+
+mutual
+  /-- Whether values of a type may be compared, as `%equal` and `%compare` do, when the type
+  variables `equatable` admit equality: integers, strings, the variables, records whose fields
+  admit equality, and data types that admit equality at arguments that do.  Functions and
+  lazy values never admit it. -/
+  def Ty.admitsEquality (data : List DataType) (equatable : List String) : Ty → Bool
+    | .integer | .string => true
+    | .variable name => decide (name ∈ equatable)
+    | .arrow .. | .lazy _ => false
+    | .data name arguments => dataEquality data name && arguments.admitsEquality data equatable
+    | .record fields =>
+      decide (fields.toList.map (·.1)).Nodup && fields.admitsEquality data equatable
+
+  def Types.admitsEquality (data : List DataType) (equatable : List String) : Types → Bool
+    | .nil => true
+    | .cons head tail => head.admitsEquality data equatable && tail.admitsEquality data equatable
+
+  def Row.admitsEquality (data : List DataType) (equatable : List String) : Row → Bool
+    | .nil => true
+    | .cons _ type rest => type.admitsEquality data equatable && rest.admitsEquality data equatable
+end
+
+/-- Whether a type admits equality in a context. -/
+def Context.admitsEquality (context : Context) (type : Ty) : Bool :=
+  type.admitsEquality context.data context.equatable
+
+/-- Whether a data type that admits equality has fields that admit it, its parameters
+admitting it. -/
+def DataType.equalityWellFormed (data : List DataType) (type : DataType) : Bool :=
+  !type.equality || type.constructors.all fun constructor =>
+    constructor.2.all fun field => field.admitsEquality data type.parameters
+
+/-- Whether every data type is well formed, no two share a name, and those that admit equality
+have fields that admit it. -/
 def dataWellFormed (data : List DataType) : Bool :=
-  data.all DataType.wellFormed
+  data.all DataType.wellFormed && decide (data.map (·.name)).Nodup &&
+    data.all (DataType.equalityWellFormed data)
 
 /-- A constructor's data type and the types of its fields, before instantiation. -/
 def Context.constructor (context : Context) (name : String) :
@@ -96,16 +145,14 @@ def primitiveScheme (name : String) : Option Scheme :=
   | "%abort" => some { variables := ["a"], body := .arrow .string (.variable "a") }
   | _ => none
 
-/-- Whether `%equal` and `%compare` accept values of a type.  The core admits integers and
-strings; the equality admission of data types and records is still to come. -/
-def admitsEquality : Ty → Bool
-  | .integer | .string => true
-  | _ => false
-
-/-- Whether a primitive may be used at an instantiation: a comparison only at a type with
-equality. -/
-def admitted (name : String) (instantiation : List Ty) : Bool :=
-  if name = "%equal" ∨ name = "%compare" then instantiation.all admitsEquality else true
+/-- Whether a primitive may be used at an instantiation: a comparison only at a type that
+admits equality. -/
+def admitted (data : List DataType) (equatable : List String) (name : String)
+    (instantiation : List Ty) : Bool :=
+  if name = "%equal" ∨ name = "%compare" then
+    instantiation.all (·.admitsEquality data equatable)
+  else
+    true
 
 /-- Whether no two definitions share a name, as the functions of a group must not. -/
 def distinctNames (definitions : List Definition) : Bool :=
@@ -166,13 +213,17 @@ mutual
   /-- A term's type, or nothing when it is ill typed. -/
   def infer (context : Context) : Term → Option Ty
     | .variable name instantiation =>
-      (context.lookup name).bind (·.instantiate instantiation)
+      (context.lookup name).bind fun scheme =>
+        if scheme.admits context.admitsEquality instantiation then
+          scheme.instantiate instantiation
+        else
+          none
     | .integer _ => some .integer
     | .text _ => some .string
     | .constructor name instantiation =>
       (context.constructorFields name instantiation).map fun (fields, value) => arrows fields value
     | .primitive name instantiation =>
-      if admitted name instantiation then
+      if admitted context.data context.equatable name instantiation then
         (primitiveScheme name).bind (·.instantiate instantiation)
       else
         none
@@ -254,11 +305,12 @@ mutual
       | none => false
 
   /-- Whether every definition's value has the type its scheme gives, with the scheme's
-  variables standing for themselves. -/
+  variables standing for themselves and those it marks admitting equality. -/
   def checkDefinitions (context : Context) : List Definition → Bool
     | [] => true
     | .mk _ scheme value :: definitions =>
-      infer context value = some scheme.body && checkDefinitions context definitions
+      infer (context.admitting scheme) value = some scheme.body &&
+        checkDefinitions context definitions
 
   /-- The context after groups in order, if each is well typed: a group of functions sees its
   own functions, and a value sees only what comes before it.  A definition generalizes only
@@ -273,7 +325,8 @@ mutual
       else
         none
     | .value (.mk name scheme value) :: groups =>
-      if infer context value = some scheme.body ∧ context.generalizes scheme = true then
+      if infer (context.admitting scheme) value = some scheme.body ∧
+          context.generalizes scheme = true then
         checkGroups (context.extend [(name, scheme)]) groups
       else
         none

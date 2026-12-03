@@ -52,8 +52,10 @@ mutual
         parameters ≠ [] → clauses ≠ [] → ClausesHaveType context parameters result clauses →
         erased = Clause.eraseAll data clauses → type = arrows parameters result →
         ValueHasType data (.closure environment erased) type
-    /-- A function of a group has every instance of its scheme -/
-    | recursive {values definitions group name scheme instantiation type} {context : Context} :
+    /-- A function of a group has every instance of its scheme that respects its equality
+    flags, whatever type variables admit equality -/
+    | recursive {values definitions group name scheme instantiation type equatable}
+        {context : Context} :
         context.data = data → EnvironmentHasType data values context.values →
         (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
         distinctNames definitions = true → generalizesGroup context definitions = true →
@@ -61,6 +63,7 @@ mutual
         group = groupOf data definitions →
         (Group.functions definitions).bindings.lookup name = some scheme →
         scheme.instantiate instantiation = some type →
+        scheme.admits (·.admitsEquality data equatable) instantiation = true →
         ValueHasType data (.recursive values group name) type
     | partialApplication {function earlier parameters later result type} :
         ValueHasType data function (arrows (parameters ++ later) result) →
@@ -68,8 +71,8 @@ mutual
         ValuesHaveTypes data earlier parameters → parameters ≠ [] → later ≠ [] →
         type = arrows later result →
         ValueHasType data (.partialApplication function earlier) type
-    | primitive {name instantiation scheme type} :
-        admitted name instantiation = true → primitiveScheme name = some scheme →
+    | primitive {name instantiation scheme type equatable} :
+        admitted data equatable name instantiation = true → primitiveScheme name = some scheme →
         scheme.instantiate instantiation = some type →
         ValueHasType data (.primitive name) type
     | constructorFunction {name constructor arguments fields value type} :
@@ -97,12 +100,15 @@ mutual
         FieldValuesHaveTypes data ((label, value) :: fields) ((label, type) :: types)
 
   /-- An environment holds a value of each scheme of a context, name for name in the same
-  order, where a value has a scheme when it has every instance of the scheme. -/
+  order, where a value has a scheme when it has every instance of the scheme that respects
+  its equality flags, whatever type variables admit equality.  No value has a type variable
+  as its type, so which variables admit equality never matters to a value. -/
   inductive EnvironmentHasType (data : List DataType) :
       Model.Environment → List (String × Scheme) → Prop
     | nil : EnvironmentHasType data [] []
     | cons {name value environment scheme context} :
-        (∀ instantiation type, scheme.instantiate instantiation = some type →
+        (∀ equatable instantiation type, scheme.instantiate instantiation = some type →
+          scheme.admits (·.admitsEquality data equatable) instantiation = true →
           ValueHasType data value type) →
         EnvironmentHasType data environment context →
         EnvironmentHasType data ((name, value) :: environment) ((name, scheme) :: context)

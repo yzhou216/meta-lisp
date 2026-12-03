@@ -13,7 +13,8 @@ import Model.Typed.Check
 directed, as the typed kernel's annotations allow: each form of term has one rule.  A pattern's
 bindings are those that `patternBindings` gives, which follow the type of the value matched.  A
 definition generalizes only type variables that are not free in its context, as in Hindley and
-Milner's system; without this condition a definition could claim a type variable that the
+Milner's system, and is checked where the variables its scheme marks admit equality, which a use
+of the definition must then respect; without this condition a definition could claim a type variable that the
 context has already fixed, and a program that the relation accepted could get stuck.
 
 The theorem `infer_sound` says that the checker is sound: a type it gives is one the relation
@@ -26,6 +27,7 @@ mutual
   inductive HasType : Context → Term → Ty → Prop
     | variable {context name instantiation scheme type} :
         context.lookup name = some scheme → scheme.instantiate instantiation = some type →
+        scheme.admits context.admitsEquality instantiation = true →
         HasType context (.variable name instantiation) type
     | integer {context value} : HasType context (.integer value) .integer
     | text {context value} : HasType context (.text value) .string
@@ -33,7 +35,7 @@ mutual
         context.constructorFields name instantiation = some (fields, value) →
         HasType context (.constructor name instantiation) (arrows fields value)
     | primitive {context name instantiation scheme type} :
-        admitted name instantiation = true →
+        admitted context.data context.equatable name instantiation = true →
         primitiveScheme name = some scheme → scheme.instantiate instantiation = some type →
         HasType context (.primitive name instantiation) type
     | lambda {context parameters result clauses} :
@@ -91,7 +93,8 @@ mutual
   inductive DefinitionsHaveTypes : Context → List Definition → Prop
     | nil {context} : DefinitionsHaveTypes context []
     | cons {context name scheme value definitions} :
-        HasType context value scheme.body → DefinitionsHaveTypes context definitions →
+        HasType (context.admitting scheme) value scheme.body →
+        DefinitionsHaveTypes context definitions →
         DefinitionsHaveTypes context (.mk name scheme value :: definitions)
 
   /-- Groups in order are well typed, and the context after them is `inner`. -/
@@ -104,7 +107,7 @@ mutual
         GroupsHaveTypes (context.extend (Group.functions definitions).bindings) groups inner →
         GroupsHaveTypes context (.functions definitions :: groups) inner
     | value {context name scheme value groups inner} :
-        HasType context value scheme.body → context.generalizes scheme = true →
+        HasType (context.admitting scheme) value scheme.body → context.generalizes scheme = true →
         GroupsHaveTypes (context.extend [(name, scheme)]) groups inner →
         GroupsHaveTypes context (.value (.mk name scheme value) :: groups) inner
 end
@@ -118,7 +121,10 @@ mutual
       | none => simp [scheme] at found
       | some scheme' =>
         simp only [scheme, Option.bind_some] at found
-        exact .variable scheme found
+        split at found
+        · rename_i admits
+          exact .variable scheme found admits
+        · contradiction
     | _, .integer _, type, found => by
       simp only [infer, Option.some.injEq] at found
       subst found
@@ -283,7 +289,7 @@ mutual
     | _, [], _ => .nil
     | context, .mk name scheme value :: definitions, checked => by
       simp only [checkDefinitions, Bool.and_eq_true, decide_eq_true_eq] at checked
-      exact .cons (infer_sound context value scheme.body checked.1)
+      exact .cons (infer_sound _ value scheme.body checked.1)
         (checkDefinitions_sound context definitions checked.2)
 
   theorem checkGroups_sound : (context : Context) → (groups : List Group) → (inner : Context) →
@@ -305,7 +311,7 @@ mutual
       simp only [checkGroups] at checked
       split at checked
       · rename_i accepted
-        exact .value (infer_sound context value scheme.body accepted.1) accepted.2
+        exact .value (infer_sound _ value scheme.body accepted.1) accepted.2
           (checkGroups_sound _ groups inner checked)
       · contradiction
 end

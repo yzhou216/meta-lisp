@@ -31,13 +31,15 @@ theorem Scheme.instantiate_mono {scheme : Scheme} {instantiation : List Ty} {typ
   · contradiction
 
 /-- An environment of a context's schemes holds a value of every instance of the scheme of
-each name the context binds, found at the same place. -/
+each name the context binds that respects the scheme's equality flags, found at the same
+place. -/
 theorem EnvironmentHasType.lookup {data : List DataType} {name : String} :
     {environment : Model.Environment} → {context : List (String × Scheme)} →
     EnvironmentHasType data environment context → {scheme : Scheme} →
     (context.find? (·.1 == name)).map (·.2) = some scheme →
     ∃ value, (environment.find? (·.1 == name)).map (·.2) = some value ∧
-      ∀ instantiation type, scheme.instantiate instantiation = some type →
+      ∀ equatable instantiation type, scheme.instantiate instantiation = some type →
+        scheme.admits (·.admitsEquality data equatable) instantiation = true →
         ValueHasType data value type
   | _, _, .nil, _, found => by simp at found
   | _, _, .cons (name := bound) (value := value) valueTyped rest, scheme, found => by
@@ -63,9 +65,11 @@ theorem EnvironmentHasType.append {data : List DataType} {second : Model.Environ
 /-- A value of a type has every instance of the scheme that generalizes nothing. -/
 theorem ValueHasType.mono {data : List DataType} {value : Model.Value} {type : Ty}
     (typed : ValueHasType data value type) :
-    ∀ instantiation instance', (Scheme.mono type).instantiate instantiation = some instance' →
+    ∀ (equatable : List String) instantiation instance',
+      (Scheme.mono type).instantiate instantiation = some instance' →
+      (Scheme.mono type).admits (·.admitsEquality data equatable) instantiation = true →
       ValueHasType data value instance' := by
-  intro instantiation instance' found
+  intro _ instantiation instance' found _
   obtain ⟨_, rfl⟩ := Scheme.instantiate_mono rfl found
   exact typed
 

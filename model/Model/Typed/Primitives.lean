@@ -4,14 +4,15 @@ SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
-import Model.Typed.Values
+import Model.Typed.Equality
 
 /-!
 # Primitives
 
 A primitive applied to as many well-typed arguments as it takes gives a value of its result
 type or aborts, as division by zero and `%abort` do.  It never gets stuck: the comparisons are
-used only at integers and strings, which they compare.
+used only at types that admit equality, whose values `Model.Typed.Equality` shows they
+compare.
 -/
 
 namespace Model.Typed
@@ -57,19 +58,6 @@ theorem single_instantiate {bound : String} {body type : Ty} {instantiation : Li
       exact ⟨argument, rfl, found.symm⟩
   · contradiction
 
-/-- Two values of the same type, one integers and one strings, as the comparisons take. -/
-theorem compare_admitted {data : List DataType} {left right : Model.Value} {type : Ty}
-    (admits : admitsEquality type = true) (leftTyped : ValueHasType data left type)
-    (rightTyped : ValueHasType data right type) :
-    ∃ ordering, Model.compare left right = .ok ordering := by
-  cases type <;> simp only [admitsEquality, reduceCtorEq] at admits
-  · obtain ⟨_, rfl⟩ := integer_canonical leftTyped
-    obtain ⟨_, rfl⟩ := integer_canonical rightTyped
-    exact ⟨_, rfl⟩
-  · obtain ⟨_, rfl⟩ := text_canonical leftTyped
-    obtain ⟨_, rfl⟩ := text_canonical rightTyped
-    exact ⟨_, rfl⟩
-
 /-- Two arguments of the types `[first, second]`. -/
 theorem two_arguments {data : List DataType} {arguments : List Model.Value} {first second : Ty}
     (typed : ValuesHaveTypes data arguments [first, second]) :
@@ -112,7 +100,7 @@ theorem ValuesHaveTypes.length {data : List DataType} :
 /-- A primitive applied to as many well-typed arguments as it takes is safe. -/
 theorem primitive_safe {data : List DataType} {name : String} {type result : Ty}
     {arguments : List Model.Value} {types : List Ty} {arity : Nat}
-    (typed : ValueHasType data (.primitive name) type)
+    (wellFormed : dataWellFormed data = true) (typed : ValueHasType data (.primitive name) type)
     (arityFound : primitiveArity name = some arity)
     (argumentsTyped : ValuesHaveTypes data arguments types) (lengths : types.length = arity)
     (found : applied type types = some result) :
@@ -192,7 +180,8 @@ theorem primitive_safe {data : List DataType} {name : String} {type result : Ty}
       obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
       rw [← same] at argumentsTyped
       obtain ⟨left, right, rfl, leftTyped, rightTyped⟩ := two_arguments argumentsTyped
-      obtain ⟨ordering, ordered⟩ := compare_admitted admittedHere leftTyped rightTyped
+      obtain ⟨ordering, ordered⟩ :=
+        compare_admitted wellFormed left right _ admittedHere leftTyped rightTyped
       simp [Model.primitive, ordered]
       all_goals first | exact .integer | (split <;> exact .integer)
     case h_12 =>
