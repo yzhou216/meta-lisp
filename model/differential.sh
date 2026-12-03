@@ -19,20 +19,22 @@ cp -r "$directory" "$work/programs"
 chmod -R u+w "$work/programs"
 cd "$work/programs"
 
-# The first line of a diagnostic, which names an abort's message
-first_line() {
-	head -n 1 "$1"
+# The message of an abort in what a run printed on standard error: the first line that holds
+# `evaluation aborted:`, from those words on.  `mlisp run` prints it at the head of a
+# diagnostic, and native code and the model print it as a line of its own.  Nothing for a run
+# that did not abort.
+abort_message() {
+	grep -m 1 -o 'evaluation aborted: .*' "$1" || true
 }
 
-# Runs a command, recording its output, the first line of its errors and its status under the
-# given prefix
+# Runs a command, recording its output, its abort message and its status under the given prefix
 record() {
 	local prefix=$1
 	shift
 	local status=0
 	"$@" >"$prefix.out" 2>"$prefix.err" || status=$?
 	echo "$status" >"$prefix.status"
-	first_line "$prefix.err" >"$prefix.message"
+	abort_message "$prefix.err" >"$prefix.message"
 }
 
 # Whether two recorded runs agree: the same status and output, and the same message on an abort
@@ -58,7 +60,7 @@ for program in *.mlisp; do
 	else
 		echo 1 >"$base.native.status"
 		: >"$base.native.out"
-		first_line "$base.build.err" >"$base.native.message"
+		grep -m 1 -o 'error: .*' "$base.build.err" >"$base.native.message" || true
 	fi
 	if agree "$base.interpreted" "$base.modeled" && agree "$base.interpreted" "$base.native"; then
 		echo "$program: agrees, status $(cat "$base.interpreted.status")"
