@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%define x 1)\n(%define addX (%lambda (%clause (y) (%let ((%define x 2)) (%integer.add x y)))))\n(%define main (%integer.add x (addX 3)))\")"
+---
+(%let ((%define addX (%arrow %integer %integer) (%lambda (%integer) %integer (%clause (y) (%let ((%define x %integer 2)) (%integer.add x y))))) (%define x#2 %integer 1) (%define main %integer (%integer.add x#2 (addX 3)))) (%record (x x#2) (addX addX) (main main)))

@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate_with(Manifest::default(),\n\"main = if 1 + 2 == 3 then Some \\\"three\\\" else None\")"
+---
+(%let ((%data Option (a) (Some a) None) (%data Boolean ()) (%assume if_then_else_ (%forall (b) (%arrow Boolean (%arrow (%lazy b) (%arrow (%lazy b) b))))) (%assume _==_ (%forall ((%equatable c)) (%arrow c (%arrow c Boolean)))) (%assume _+_ (%arrow %integer (%arrow %integer %integer))) (%define main (Option %string) ((%at if_then_else_ (Option %string)) ((%at _==_ %integer) (_+_ 1 2) 3) (%delay ((%at Some %string) "three")) (%delay (%at None %string))))) (%record (main main)))

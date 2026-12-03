@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%define length (%lambda (%clause (%nil) 0) (%clause ((%cons _ rest)) (%integer.add 1 (length rest)))))\n(%define main (length (%list 1 2 3)))\")"
+---
+(%let ((%data %list (a) %nil (%cons a (%list a))) (%recursive (%define length (%forall (b) (%arrow (%list b) %integer)) (%lambda ((%list b)) %integer (%clause (%nil) 0) (%clause ((%cons _ rest)) (%integer.add 1 ((%at length b) rest)))))) (%define main %integer ((%at length %integer) ((%at %cons %integer) 1 ((%at %cons %integer) 2 ((%at %cons %integer) 3 (%at %nil %integer))))))) (%record (length (%at length c)) (main main)))

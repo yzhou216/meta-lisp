@@ -10,6 +10,7 @@ use meta_lisp_printer::{Surface, convert};
 
 use super::*;
 
+mod certificates;
 mod intermediate;
 mod properties;
 

@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(r#\"(%define identity (%lambda (%clause (x) x)))\n(%define main (%record (number (identity 1)) (text (identity \"one\"))))\"#)"
+---
+(%let ((%define identity (%forall (a) (%arrow a a)) (%lambda (a) a (%clause (x) x))) (%define main (%record (number %integer) (text %string)) (%record (number ((%at identity %integer) 1)) (text ((%at identity %string) "one"))))) (%record (identity (%at identity b)) (main main)))

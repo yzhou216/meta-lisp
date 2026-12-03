@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%define point (%record (x 1) (y 2)))\n(%define moved (%update point (x 3)))\n(%define main (%let ((%define sum (%integer.add (%field moved x) (%field point y)))) sum))\")"
+---
+(%let ((%define point (%record (x %integer) (y %integer)) (%record (x 1) (y 2))) (%define moved (%record (x %integer) (y %integer)) (%update point (x 3))) (%define main %integer (%let ((%define sum %integer (%integer.add (%field moved x) (%field point y)))) sum))) (%record (point point) (moved moved) (main main)))

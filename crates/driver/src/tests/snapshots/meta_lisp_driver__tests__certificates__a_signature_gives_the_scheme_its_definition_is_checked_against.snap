@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%data Nested (a) Flat (Nest a (Nested (%list a))))\n(%signature depth (%arrow (Nested a) %integer))\n(%define depth (%lambda (%clause (Flat) 0) (%clause ((Nest _ inner)) (%integer.add 1 (depth inner)))))\n(%define main (depth (Nest 1 (Nest (%list 2) Flat))))\")"
+---
+(%let ((%data Nested (a) Flat (Nest a (Nested (%list a)))) (%data %list (b) (%cons b (%list b)) %nil) (%recursive (%define depth (%forall (c) (%arrow (Nested c) %integer)) (%lambda ((Nested c)) %integer (%clause (Flat) 0) (%clause ((Nest _ inner)) (%integer.add 1 ((%at depth (%list c)) inner)))))) (%define main %integer ((%at depth %integer) ((%at Nest %integer) 1 ((%at Nest (%list %integer)) ((%at %cons %integer) 2 (%at %nil %integer)) (%at Flat (%list (%list %integer)))))))) (%record (Flat (%at Flat d)) (Nest (%at Nest e)) (depth (%at depth f)) (main main)))

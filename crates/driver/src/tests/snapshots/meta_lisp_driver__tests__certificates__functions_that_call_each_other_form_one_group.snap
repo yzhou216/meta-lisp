@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%define isEven (%lambda (%clause (0) 1) (%clause (n) (isOdd (%integer.subtract n 1)))))\n(%define isOdd (%lambda (%clause (0) 0) (%clause (n) (isEven (%integer.subtract n 1)))))\n(%define main (isEven 10))\")"
+---
+(%let ((%recursive (%define isEven (%arrow %integer %integer) (%lambda (%integer) %integer (%clause (0) 1) (%clause (n) (isOdd (%integer.subtract n 1))))) (%define isOdd (%arrow %integer %integer) (%lambda (%integer) %integer (%clause (0) 0) (%clause (n#2) (isEven (%integer.subtract n#2 1)))))) (%define main %integer (isEven 10))) (%record (isEven isEven) (isOdd isOdd) (main main)))
