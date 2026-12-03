@@ -13,7 +13,8 @@ use meta_lisp_kernel::{
     Resolution, TypeId, TypeTarget, VariableId,
 };
 use meta_lisp_resolver::{Clause, Group, Lambda, Pattern, Term};
-use meta_lisp_tree::Symbol;
+use meta_lisp_tree::{Symbol, serialization::sorted_map};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     convert::{Conversion, Names, Unbound},
@@ -26,12 +27,17 @@ use crate::{
 /// What is known at a point of a program: the type of every variable and constructor in
 /// scope, which data types admit equality, the arity of each data type, and the record of
 /// every compiled module.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Environment {
+    #[serde(with = "sorted_map")]
     pub values: HashMap<VariableId, Scheme>,
+    #[serde(with = "sorted_map")]
     pub constructors: HashMap<ConstructorId, Scheme>,
+    #[serde(with = "sorted_map")]
     pub admission: Admission,
+    #[serde(with = "sorted_map")]
     pub arities: HashMap<TypeId, usize>,
+    #[serde(with = "sorted_map")]
     pub modules: HashMap<ModuleId, OrdMap<Symbol, Scheme>>,
 }
 

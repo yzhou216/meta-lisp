@@ -9,20 +9,21 @@ use std::{collections::HashMap, fmt, sync::Arc};
 use imbl::OrdMap;
 use meta_lisp_kernel::TypeId;
 use meta_lisp_tree::Symbol;
+use serde::{Deserialize, Serialize};
 
 /// A unification variable.  Row variables share the numbering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TypeVariable(pub u32);
 
 /// A variable of a signature while the definition it belongs to is checked: it stands for
 /// every type at once, so it unifies only with itself.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Rigid {
     pub id: u32,
     pub name: Symbol,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Constant {
     Integer,
     Float,
@@ -32,7 +33,7 @@ pub enum Constant {
     Data(TypeId, Symbol),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Type {
     Variable(TypeVariable),
     Rigid(Rigid),
@@ -44,7 +45,7 @@ pub enum Type {
 
 /// The fields of a record type, and the variable that stands for the rest when the record is
 /// open.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub fields: OrdMap<Symbol, Type>,
     pub rest: Option<TypeVariable>,
@@ -103,7 +104,7 @@ impl Type {
 
 /// A type with some variables quantified.  A quantified variable marked `true` admits only
 /// types whose values can be compared, as Standard ML's equality type variables do.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scheme {
     pub quantified: Arc<[(TypeVariable, bool)]>,
     pub body: Type,

@@ -17,6 +17,7 @@ meta-lisp-diagnostics.workspace = true
 meta-lisp-kernel.workspace = true
 meta-lisp-resolver.workspace = true
 meta-lisp-tree.workspace = true
+serde.workspace = true
 
 [lints]
 workspace = true
