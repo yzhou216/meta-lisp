@@ -172,6 +172,26 @@ mutual
       .cons label (type.substitute substitution) (rest.substitute substitution)
 end
 
+mutual
+  /-- The type variables that occur in a type, in order and with repetitions. -/
+  def Ty.freeVariables : Ty → List String
+    | .integer => []
+    | .string => []
+    | .variable name => [name]
+    | .arrow parameter result => parameter.freeVariables ++ result.freeVariables
+    | .data _ arguments => arguments.freeVariables
+    | .record fields => fields.freeVariables
+    | .lazy inner => inner.freeVariables
+
+  def Types.freeVariables : Types → List String
+    | .nil => []
+    | .cons head tail => head.freeVariables ++ tail.freeVariables
+
+  def Row.freeVariables : Row → List String
+    | .nil => []
+    | .cons _ type rest => type.freeVariables ++ rest.freeVariables
+end
+
 /-- The type a scheme gives when its variables stand for `types`, if there is one for each. -/
 def Scheme.instantiate (scheme : Scheme) (types : List Ty) : Option Ty :=
   if scheme.variables.length = types.length then

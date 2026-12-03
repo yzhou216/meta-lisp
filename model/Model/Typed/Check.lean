@@ -31,6 +31,36 @@ def Context.lookup (context : Context) (name : String) : Option Scheme :=
 def Context.extend (context : Context) (bindings : List (String × Scheme)) : Context :=
   { context with values := bindings ++ context.values }
 
+/-- The type variables free in a scheme: those of its body that it does not generalize. -/
+def Scheme.freeVariables (scheme : Scheme) : List String :=
+  scheme.body.freeVariables.filter fun name => decide (name ∉ scheme.variables)
+
+/-- The type variables free in the schemes of a context. -/
+def Context.freeVariables (context : Context) : List String :=
+  context.values.flatMap fun binding => binding.2.freeVariables
+
+/-- Whether a definition checked in a context may generalize the variables of a scheme: none of
+them is free in the context, so each of them stands for any type. -/
+def Context.generalizes (context : Context) (scheme : Scheme) : Bool :=
+  scheme.variables.all fun name => decide (name ∉ context.freeVariables)
+
+/-- Whether a group of functions may generalize the variables of its schemes: no function's
+variables are free in the context that the functions see, which holds the group's own
+bindings. -/
+def generalizesGroup (context : Context) (definitions : List Definition) : Bool :=
+  definitions.all fun definition =>
+    (context.extend (Group.functions definitions).bindings).generalizes definition.scheme
+
+/-- Whether the fields of a data type's constructors mention no type variable but the type's
+parameters. -/
+def DataType.wellFormed (type : DataType) : Bool :=
+  type.constructors.all fun constructor =>
+    constructor.2.all fun field => field.freeVariables.all fun name => decide (name ∈ type.parameters)
+
+/-- Whether every data type is well formed. -/
+def dataWellFormed (data : List DataType) : Bool :=
+  data.all DataType.wellFormed
+
 /-- A constructor's data type and the types of its fields, before instantiation. -/
 def Context.constructor (context : Context) (name : String) :
     Option (DataType × List Ty) :=
@@ -231,18 +261,19 @@ mutual
       infer context value = some scheme.body && checkDefinitions context definitions
 
   /-- The context after groups in order, if each is well typed: a group of functions sees its
-  own functions, and a value sees only what comes before it. -/
+  own functions, and a value sees only what comes before it.  A definition generalizes only
+  type variables that are not free in the context it is checked in. -/
   def checkGroups (context : Context) : List Group → Option Context
     | [] => some context
     | .functions definitions :: groups =>
       let inner := context.extend (Group.functions definitions).bindings
       if (definitions.all fun (.mk _ _ value) => value.isLambda) && distinctNames definitions &&
-          checkDefinitions inner definitions then
+          checkDefinitions inner definitions && generalizesGroup context definitions then
         checkGroups inner groups
       else
         none
     | .value (.mk name scheme value) :: groups =>
-      if infer context value = some scheme.body then
+      if infer context value = some scheme.body ∧ context.generalizes scheme = true then
         checkGroups (context.extend [(name, scheme)]) groups
       else
         none

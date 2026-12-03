@@ -365,7 +365,7 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
         subst same
         rw [withGroup_nil]
         exact current.eval bodyTyped mono.2 environmentTyped
-    | @functions _ definitions rest _ lambdas distinct definitionsTyped restTyped =>
+    | @functions _ definitions rest _ lambdas distinct _ definitionsTyped restTyped =>
       simp only [Group.monomorphicAll, Bool.and_eq_true] at mono
       rw [erase_block_functions]
       simp only [Model.eval, lambdasOf_eraseAll lambdas]
@@ -378,7 +378,7 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
           (.block restTyped bodyTyped) (by simp [Term.monomorphic, mono.1.2, mono.2]) afterTyped
       · rw [stopped]
         exact Holds.outOfFuel
-    | @value _ name scheme value rest _ valueTyped restTyped =>
+    | @value _ name scheme value rest _ valueTyped _ restTyped =>
       simp only [Group.monomorphicAll, Bool.and_eq_true, List.isEmpty_iff] at mono
       rw [erase_block_value]
       simp only [Model.eval, Model.lambdasOf, List.filterMap_cons, List.filterMap_nil]

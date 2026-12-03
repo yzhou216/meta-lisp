@@ -11,7 +11,10 @@ import Model.Typed.Check
 
 `HasType context term type` says that `term` has `type` in `context`.  The relation is syntax
 directed, as the typed kernel's annotations allow: each form of term has one rule.  A pattern's
-bindings are those that `patternBindings` gives, which follow the type of the value matched.
+bindings are those that `patternBindings` gives, which follow the type of the value matched.  A
+definition generalizes only type variables that are not free in its context, as in Hindley and
+Milner's system; without this condition a definition could claim a type variable that the
+context has already fixed, and a program that the relation accepted could get stuck.
 
 The theorem `infer_sound` says that the checker is sound: a type it gives is one the relation
 gives too, so a term that the checker accepts is well typed.
@@ -96,12 +99,12 @@ mutual
     | nil {context} : GroupsHaveTypes context [] context
     | functions {context definitions groups inner} :
         (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
-        distinctNames definitions = true →
+        distinctNames definitions = true → generalizesGroup context definitions = true →
         DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
         GroupsHaveTypes (context.extend (Group.functions definitions).bindings) groups inner →
         GroupsHaveTypes context (.functions definitions :: groups) inner
     | value {context name scheme value groups inner} :
-        HasType context value scheme.body →
+        HasType context value scheme.body → context.generalizes scheme = true →
         GroupsHaveTypes (context.extend [(name, scheme)]) groups inner →
         GroupsHaveTypes context (.value (.mk name scheme value) :: groups) inner
 end
@@ -294,14 +297,15 @@ mutual
       split at checked
       · rename_i accepted
         simp only [Bool.and_eq_true] at accepted
-        exact .functions accepted.1.1 accepted.1.2 (checkDefinitions_sound _ definitions accepted.2)
+        exact .functions accepted.1.1.1 accepted.1.1.2 accepted.2
+          (checkDefinitions_sound _ definitions accepted.1.2)
           (checkGroups_sound _ groups inner checked)
       · contradiction
     | context, .value (.mk name scheme value) :: groups, inner, checked => by
       simp only [checkGroups] at checked
       split at checked
       · rename_i accepted
-        exact .value (infer_sound context value scheme.body accepted)
+        exact .value (infer_sound context value scheme.body accepted.1) accepted.2
           (checkGroups_sound _ groups inner checked)
       · contradiction
 end
