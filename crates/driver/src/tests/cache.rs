@@ -77,10 +77,11 @@ fn names(modules: &[ModuleId]) -> Vec<String> {
     modules
         .iter()
         .map(|module| {
-            module
-                .strip_prefix("/project/")
-                .unwrap_or(module)
-                .to_owned()
+            // By components, since Windows writes the separators as backslashes
+            Path::new(&**module).strip_prefix("/project").map_or_else(
+                |_| module.to_string(),
+                |path| path.to_string_lossy().into_owned(),
+            )
         })
         .collect()
 }
