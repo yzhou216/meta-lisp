@@ -188,10 +188,11 @@ theorem mergeFields_map {α β : Type} (function : α → β) (fields more : Lis
 def Ascending {α : Type} (fields : List (String × α)) : Prop :=
   fields.Pairwise fun first second => first.1 < second.1
 
-theorem String.lt_of_not_lt_of_ne {first second : String} (notBefore : ¬ first < second)
+/-- Of two different labels, one that is not before the other is after it. -/
+theorem lt_of_not_lt_of_ne {first second : String} (notBefore : ¬ first < second)
     (different : first ≠ second) : second < first := by
   rw [String.not_lt] at notBefore
-  apply Classical.byContradiction
+  apply Decidable.byContradiction
   intro notAfter
   rw [String.not_lt] at notAfter
   exact different (String.le_antisymm notAfter notBefore)
@@ -216,7 +217,7 @@ theorem ascending_insertField {α : Type} (field : String × α) :
         rw [same]
         exact firstBefore entry member
       · rename_i notBefore different
-        have after := String.lt_of_not_lt_of_ne notBefore different
+        have after := lt_of_not_lt_of_ne notBefore different
         refine List.Pairwise.cons (fun entry member => ?_)
           (ascending_insertField field restAscending)
         rcases mem_insertField member with rfl | inRest
