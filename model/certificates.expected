@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The modules under tests/ and library/ whose certificates model/certificates.sh does not
+# check, with the reason: `mlisp` rejects the module, as the corpus's error tests intend, or the
+# module uses something outside the model's typed core.  Every other module must check.  The
+# script fails when this list and what it finds differ, so a change in coverage is a change to
+# this file.
+
+library/lisp/variadic.mlisp: skipped: syntax trees
+library/standard/float.mlisp: skipped: floats
+library/standard/prelude.mlisp: skipped: comparisons of data types, records or type variables
+library/standard/syntax.mlisp: skipped: syntax trees
+tests/kernel/data.mlisp: skipped: comparisons of data types, records or type variables
+tests/kernel/records.mlisp: skipped: records with a row variable
+tests/macros/debug/debugging.mlisp: skipped: syntax trees
+tests/macros/debug/main.mlisp: skipped: comparisons of data types, records or type variables
+tests/macros/hygiene/logic.mlisp: skipped: syntax trees
+tests/macros/runaway-steps/main.mlisp: rejected by mlisp
+tests/macros/runaway-steps/spinning.mlisp: skipped: syntax trees
+tests/macros/runaway/loops.mlisp: skipped: syntax trees
+tests/macros/runaway/main.mlisp: rejected by mlisp
+tests/macros/same-module.mlisp: rejected by mlisp
+tests/modules/cycle/lexer.mlisp: rejected by mlisp
+tests/modules/cycle/main.mlisp: rejected by mlisp
+tests/modules/cycle/parser.mlisp: rejected by mlisp
+tests/modules/local-open.mlisp: skipped: floats
+tests/modules/stack/main.mlisp: skipped: modules
+tests/patterns/constructor-typo.mlisp: rejected by mlisp
+tests/patterns/non-exhaustive.mlisp: rejected by mlisp
+tests/standard/chained-equality.mlisp: rejected by mlisp
+tests/standard/missing-then.mlisp: rejected by mlisp
+tests/standard/mixed-associativity.mlisp: rejected by mlisp
+tests/standard/shorthands/main.mlisp: skipped: comparisons of data types, records or type variables
+tests/types/equality-on-functions.mlisp: rejected by mlisp
+tests/types/recursive-value.mlisp: rejected by mlisp
+tests/types/rows.mlisp: skipped: records with a row variable

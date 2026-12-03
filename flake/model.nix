@@ -2,7 +2,8 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The kernel model in Lean, and its differential check against the interpreter and native code
+# The kernel model in Lean, its differential check against the interpreter and native code, and
+# certificate checking of every module under tests/ and library/
 {
   perSystem =
     {
@@ -48,10 +49,18 @@
         root = ../tests/kernel;
         fileset = ../tests/kernel;
       };
+      modules = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions [
+          ../tests
+          ../library
+        ];
+      };
     in
     {
       packages.model = model;
-      # The model, the interpreter and native code agree on every program under tests/kernel
+      # The model, the interpreter and native code agree on every program under tests/kernel,
+      # and the model type checks what `mlisp expand --typed` prints for every module it covers
       checks.model =
         pkgs.runCommand "model-differential"
           {
@@ -62,6 +71,7 @@
           }
           ''
             bash ${../model/differential.sh} ${kernelPrograms}
+            bash ${../model/certificates.sh} ${modules} ${../model/certificates.expected}
             touch "$out"
           '';
     };
