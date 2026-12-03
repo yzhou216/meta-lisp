@@ -5,6 +5,11 @@ input_file: tests/standard/missing-then.mlisp
 ---
 status: Some(1)
 stderr:
-error: the operator `if_then_else_` expected `then` here
-  at missing-then.mlisp, line 6, column 24
-  main = if True 1 else 2
+parse
+
+  error: the operator `if_then_else_` expected `then` here
+   ╭─[missing-then.mlisp:6:24]
+ 5 │ -- An `if` without `then` names what it expected.
+ 6 │ main = if True 1 else 2
+   ·                        ▲
+   ╰────

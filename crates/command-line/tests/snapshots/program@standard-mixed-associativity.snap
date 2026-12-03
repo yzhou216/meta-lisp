@@ -5,6 +5,11 @@ input_file: tests/standard/mixed-associativity.mlisp
 ---
 status: Some(1)
 stderr:
-error: `<->` cannot be mixed with another operator of level 6 without parentheses
-  at mixed-associativity.mlisp, line 12, column 16
-  main = 1 <+> 2 <-> 3
+parse
+
+  error: `<->` cannot be mixed with another operator of level 6 without parentheses
+    ╭─[mixed-associativity.mlisp:12:16]
+ 11 │
+ 12 │ main = 1 <+> 2 <-> 3
+    ·                ▲
+    ╰────

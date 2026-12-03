@@ -5,6 +5,11 @@ input_file: tests/standard/chained-equality.mlisp
 ---
 status: Some(1)
 stderr:
-error: `==` cannot be chained, since `_==_` is non-associative at level 4; add parentheses
-  at chained-equality.mlisp, line 6, column 15
-  main = 1 == 2 == 3
+parse
+
+  error: `==` cannot be chained, since `_==_` is non-associative at level 4; add parentheses
+   ╭─[chained-equality.mlisp:6:15]
+ 5 │ -- `==` does not associate, so a chain of comparisons needs parentheses.
+ 6 │ main = 1 == 2 == 3
+   ·               ▲
+   ╰────

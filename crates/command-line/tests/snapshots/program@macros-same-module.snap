@@ -5,8 +5,13 @@ input_file: tests/macros/same-module.mlisp
 ---
 status: Some(1)
 stderr:
-error: the macro `twice` is defined in this module, so it cannot be called here
-  at same-module.mlisp, line 9, column 8
-  main = twice 21
-  a macro runs while its callers are read, so its module must be compiled first
-  Hint: move the macro to a module of its own, and import that module here
+macro-phase
+
+  error: the macro `twice` is defined in this module, so it cannot be called here
+   ╭─[same-module.mlisp:9:8]
+ 8 │
+ 9 │ main = twice 21
+   ·        ────┬───
+   ·            ╰── a macro runs while its callers are read, so its module must be compiled first
+   ╰────
+  help: move the macro to a module of its own, and import that module here

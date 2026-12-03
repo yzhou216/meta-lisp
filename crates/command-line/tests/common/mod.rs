@@ -12,8 +12,15 @@ use std::{
     process::{Command, Output},
 };
 
+/// `mlisp` with its diagnostics drawn graphically and without color, whatever the environment
+/// of the tests asks for, so that golden output is the same everywhere.  Its standard error is
+/// never a terminal under the tests, so no line is wrapped.
 pub fn mlisp() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_mlisp"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_mlisp"));
+    command
+        .env("MLISP_DIAGNOSTICS", "graphical")
+        .env("NO_COLOR", "1");
+    command
 }
 
 /// The message of an abort in what a run printed on standard error: the first line that holds

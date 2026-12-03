@@ -17,7 +17,10 @@ use std::{
     process::Command,
 };
 
+use meta_lisp_diagnostics::{Diagnostic, Outcome};
 use meta_lisp_driver::{NativeModule, NativeProgram};
+
+use crate::failure::{failure, unwritable};
 
 /// The flags every module is compiled with.
 const COMPILE_FLAGS: &[&str] = &["-x", "ir", "-O2", "-Wno-override-module", "-c"];
@@ -27,12 +30,19 @@ const SYSTEM_LIBRARIES: &[&str] = &["-lm", "-lpthread", "-ldl"];
 
 /// The runtime library native programs link against: `MLISP_RUNTIME`, or the archive next to
 /// this executable, or in the `lib` directory beside the one that holds it.
-fn runtime_library() -> Result<PathBuf, String> {
+fn runtime_library() -> Outcome<PathBuf> {
     let name = "libmeta_lisp_runtime.a";
+    let hint = "build the workspace, or set MLISP_RUNTIME to the library's path";
     if let Some(path) = std::env::var_os("MLISP_RUNTIME") {
         return Ok(PathBuf::from(path));
     }
-    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let executable = std::env::current_exe().map_err(|error| {
+        Box::new(
+            Diagnostic::error("missing-runtime", format!("cannot find {name}"))
+                .with_note(error.to_string())
+                .with_hint(hint),
+        )
+    })?;
     let directory = executable
         .parent()
         .map(Path::to_path_buf)
@@ -44,9 +54,12 @@ fn runtime_library() -> Result<PathBuf, String> {
     .into_iter()
     .find(|candidate| candidate.is_file())
     .ok_or_else(|| {
-        format!(
-            "cannot find {name} next to {}; build the workspace, or set MLISP_RUNTIME",
-            executable.display()
+        Box::new(
+            Diagnostic::error(
+                "missing-runtime",
+                format!("cannot find {name} next to {}", executable.display()),
+            )
+            .with_hint(hint),
         )
     })
 }
@@ -74,14 +87,6 @@ pub fn write_into_place(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         })
 }
 
-fn failed(clang: &OsString, output: &std::process::Output) -> String {
-    format!(
-        "{} failed:\n{}",
-        clang.to_string_lossy(),
-        String::from_utf8_lossy(&output.stderr)
-    )
-}
-
 /// The C compiler that compiles IR and links: `clang`, or the compiler `MLISP_CLANG` names.
 struct Compiler {
     clang: OsString,
@@ -94,15 +99,27 @@ impl Compiler {
         }
     }
 
-    fn run(&self, command: Command) -> Result<(), String> {
+    /// Runs the compiler for a task such as `link program`, which names the task in the error
+    /// when it fails.  What the compiler printed is the error's note.
+    fn run(&self, command: Command, task: &str) -> Outcome<()> {
+        let clang = self.clang.to_string_lossy();
         let mut command = command;
-        let output = command
-            .output()
-            .map_err(|error| format!("cannot run {}: {error}", self.clang.to_string_lossy()))?;
+        let output = command.output().map_err(|error| {
+            Box::new(
+                Diagnostic::error("missing-native-compiler", format!("cannot run {clang}"))
+                    .with_note(error.to_string())
+                    .with_hint("install clang, or set MLISP_CLANG to the compiler to use"),
+            )
+        })?;
+        let printed = String::from_utf8_lossy(&output.stderr);
         if output.status.success() {
             Ok(())
         } else {
-            Err(failed(&self.clang, &output))
+            Err(failure(
+                "native-compiler-failed",
+                format!("{clang} failed to {task}"),
+                printed.trim_end(),
+            ))
         }
     }
 
@@ -120,7 +137,7 @@ impl Compiler {
     /// The object file of a module, compiled again unless the cache holds one compiled from
     /// the same text.  The IR is removed first and written last, after the object is in
     /// place, so an IR file in the cache always describes the object beside it.
-    fn object(&self, module: &NativeModule, build: &Path) -> Result<PathBuf, String> {
+    fn object(&self, module: &NativeModule, build: &Path) -> Outcome<PathBuf> {
         let source = build.join(module.file("ll"));
         let object = build.join(module.file("o"));
         let text = self.cached_text(module);
@@ -128,29 +145,26 @@ impl Compiler {
         if cached && object.is_file() {
             return Ok(object);
         }
-        let cannot = |action: &str, path: &Path, error: std::io::Error| {
-            format!("cannot {action} {}: {error}", path.display())
-        };
         if let Some(directory) = source.parent() {
             std::fs::create_dir_all(directory)
-                .map_err(|error| cannot("create", directory, error))?;
+                .map_err(|error| unwritable("create", directory, error))?;
         }
         match std::fs::remove_file(&source) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(cannot("remove", &source, error));
+                return Err(unwritable("remove", &source, error));
             }
             _ => {}
         }
         let (partial_source, partial_object) = (partial(&source), partial(&object));
         std::fs::write(&partial_source, &text)
-            .map_err(|error| cannot("write", &partial_source, error))?;
+            .map_err(|error| unwritable("write", &partial_source, error))?;
         let mut command = Command::new(&self.clang);
         command
             .args(COMPILE_FLAGS)
             .arg("-o")
             .arg(&partial_object)
             .arg(&partial_source);
-        let compiled = self.run(command);
+        let compiled = self.run(command, &format!("compile {}", source.display()));
         if compiled.is_err() {
             // Neither file is worth keeping once the compiler has failed
             let _ = std::fs::remove_file(&partial_source);
@@ -158,13 +172,13 @@ impl Compiler {
         }
         compiled?;
         std::fs::rename(&partial_object, &object)
-            .map_err(|error| cannot("write", &object, error))?;
+            .map_err(|error| unwritable("write", &object, error))?;
         std::fs::rename(&partial_source, &source)
-            .map_err(|error| cannot("write", &source, error))?;
+            .map_err(|error| unwritable("write", &source, error))?;
         Ok(object)
     }
 
-    fn link(&self, objects: &[PathBuf], runtime: &Path, output: &Path) -> Result<(), String> {
+    fn link(&self, objects: &[PathBuf], runtime: &Path, output: &Path) -> Outcome<()> {
         let mut command = Command::new(&self.clang);
         command
             .arg("-o")
@@ -172,13 +186,13 @@ impl Compiler {
             .args(objects)
             .arg(runtime)
             .args(SYSTEM_LIBRARIES);
-        self.run(command)
+        self.run(command, &format!("link {}", output.display()))
     }
 }
 
 /// Compiles a program's modules into objects cached under `build`, compiling only those whose
 /// IR changed, and links them with the runtime library into an executable.
-pub fn executable(program: &NativeProgram, build: &Path, output: &Path) -> Result<(), String> {
+pub fn executable(program: &NativeProgram, build: &Path, output: &Path) -> Outcome<()> {
     let runtime = runtime_library()?;
     let compiler = Compiler::from_environment();
     let objects = program

@@ -5,6 +5,12 @@ input_file: tests/kernel/divide-by-zero.mlisp
 ---
 status: Some(2)
 stderr:
-error: evaluation aborted: division by zero
-  at divide-by-zero.mlisp, line 7, column 41
-  (%define ratio (%lambda (%clause (a b) (%integer.divide a b))))
+abort
+
+  error: evaluation aborted: division by zero
+   ╭─[divide-by-zero.mlisp:7:41]
+ 6 │ ; Division by zero aborts the program with exit status 2.
+ 7 │ (%define ratio (%lambda (%clause (a b) (%integer.divide a b))))
+   ·                                         ───────────────────
+ 8 │
+   ╰────

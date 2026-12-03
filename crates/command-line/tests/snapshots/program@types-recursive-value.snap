@@ -5,7 +5,13 @@ input_file: tests/types/recursive-value.mlisp
 ---
 status: Some(1)
 stderr:
-error: `ones` needs its own value to be computed, so it has none
-  at recursive-value.mlisp, line 7, column 1
-  ones = 1 ∷ ones
-  a value can refer to itself only from inside a function, as in `stream = Cons 1 (_ => stream)`
+recursive-value
+
+  error: `ones` needs its own value to be computed, so it has none
+   ╭─[recursive-value.mlisp:7:1]
+ 6 │ -- own value before it has one.
+ 7 │ ones = 1 ∷ ones
+   · ───────┬───────
+   ·        ╰── a value can refer to itself only from inside a function, as in `stream = Cons 1 (_ => stream)`
+ 8 │
+   ╰────

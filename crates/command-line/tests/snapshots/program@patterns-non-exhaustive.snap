@@ -5,7 +5,13 @@ input_file: tests/patterns/non-exhaustive.mlisp
 ---
 status: Some(1)
 stderr:
-error: this function does not cover every case
-  at non-exhaustive.mlisp, line 12, column 3
-  | Circle radius ⇒ 3 * radius * radius
-  for example, no clause matches `Triangle _ _ _`
+non-exhaustive-match
+
+  error: this function does not cover every case
+    ╭─[non-exhaustive.mlisp:12:3]
+ 11 │     area =
+ 12 │ ╭─▶   | Circle radius ⇒ 3 * radius * radius
+ 13 │ ├─▶   | Square side ⇒ side * side
+    · ╰──── for example, no clause matches `Triangle _ _ _`
+ 14 │
+    ╰────

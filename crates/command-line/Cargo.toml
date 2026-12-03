@@ -16,9 +16,13 @@ name = "mlisp"
 path = "src/main.rs"
 
 [dependencies]
-clap.workspace = true
+clap = { workspace = true, features = ["env"] }
 meta-lisp-diagnostics.workspace = true
 meta-lisp-driver.workspace = true
+# The graphical handler and terminal detection, without the backtrace that only miette's panic
+# hook uses
+miette = { workspace = true, features = ["fancy-no-backtrace"] }
+terminal_size.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
