@@ -59,7 +59,7 @@ formatting, and that groff draws the manual pages without a warning.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 45 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 33 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -72,8 +72,8 @@ not `...`; a nested block that ends in bindings is rejected instead of being a
 module; a fixity declaration inside `where` is accepted; the module that
 `import "kernel"` returns has no primitive records, and opening it aborts with
 an internal error; `unquoteSplice` and the Lisp layer's `'` and `,` do not
-exist; and `mlisp format` refuses a Lisp `cond`, whose `otherwise` it writes as
-`True`, and writes a `where` or a local open `Float.( ... )` as a block.
+exist; and `mlisp format` moves a comment at the end of a line inside a Lisp
+form to the end of the form.
 `open M only name ...` is not implemented either; its examples are fragments
 that open a module the documents do not show.
 
@@ -248,9 +248,11 @@ sets how many.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that
   the standard rules produce: clause definitions, `if` chains, `match`, blocks,
-  `where`, records, lists and tuples.  A form that a library rule expanded is
-  printed as its expansion, so a Lisp `cond` becomes a lambda with guarded
-  clauses applied to `{}` in the standard surface.
+  `where`, records, lists and tuples, and the Lisp `cond`.  A form that another
+  library rule expanded is printed as its expansion.  A `cond` converts to the
+  standard surface as the `if` chain it means, which ends in the `abort` that
+  the `cond` falls through to when it has no `otherwise`, and an `if` chain of
+  several conditions converts to the Lisp surface as a `cond`.
 - **The program's own macros and rules stay as written.** A line that calls a
   macro from outside the bundled library, or uses a syntax rule the program
   defines, is printed as written when formatting, and conversion refuses it,
@@ -258,8 +260,13 @@ sets how many.
   printing them would change what they mean.  The printer finds such a rule's
   names by their introduction scope, which it recomputes from each name's span.
   Where the source made a choice that kernel terms keep a trace of, the printers
-  follow it: a function written as a name bound to a lambda stays one, and an
-  `if` chain or `|` clauses written across lines stay across lines.
+  follow it: a function written as a name bound to a lambda stays one, a block
+  written as a `where` or as a local open `M.( ... )` stays one, and a `cond`
+  stays one in the Lisp surface.  The traces are spans: a `where` puts its
+  expression before its bindings, the `open` of a local open covers its body,
+  and the lambda of a `cond` has the span of the whole `cond`.  When formatting,
+  an `if` chain, `|` clauses or a `where` written across lines stay across
+  lines, and a `where` written on the line of its expression stays there.
 - **Comments come from the source, not from trivia.** The printers read the
   comments between the items they print, with the comment markers in effect at
   each point, and write them with the target surface's marker.  A comment on a
@@ -288,14 +295,18 @@ sets how many.
   In the Lisp surface, an operator is written by its first part, such as `+`,
   unless that spelling means something else where it is used; a program that
   defines its own `pair` gets `_,_` for the pair operator.
-- **Names follow their meaning.** An alias that only the source surface has,
-  such as the Lisp layer's `pair`, `negate`, `-` and `otherwise`, is printed as
-  the operator or constructor it stands for.  An operator without a fixity is
-  printed as a function, as in `_<=>_ a b`.
+- **Names follow their meaning.** In a conversion, an alias that only the
+  source surface has, such as the Lisp layer's `pair`, `negate`, `-` and
+  `otherwise`, is printed as the operator or constructor it stands for.
+  Formatting keeps each name as written, since the aliases it was written with
+  are in scope there.  An operator without a fixity is printed as a function, as
+  in `_<=>_ a b`.
 - **Line breaking is minimal.** Long `if` chains put each `else` on its own
   line, a long application that ends in `|` clauses puts each clause on its own
-  line, and long data declarations put each constructor on its own line.  Other
-  long lines stay long.
+  line, long data declarations put each constructor on its own line, a `where`
+  too long for the line of its expression goes on the next line, and a long Lisp
+  `cond` or `match-lambda` puts each clause on its own line.  Other long lines
+  stay long.
 - **One surface per output.** The output is meant for a project whose prelude
   reads the target surface.  Opening `lisp/notation` in a standard-surface file
   is dropped from the output, so a mixed file converts to one surface.
