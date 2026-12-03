@@ -9,7 +9,6 @@
 # this file.
 
 library/standard/syntax.mlisp: skipped: syntax trees
-tests/kernel/records.mlisp: skipped: records with a row variable
 tests/macros/debug/debugging.mlisp: skipped: syntax trees
 tests/macros/hygiene/logic.mlisp: skipped: syntax trees
 tests/macros/runaway-steps/main.mlisp: rejected by mlisp
@@ -26,4 +25,3 @@ tests/standard/missing-then.mlisp: rejected by mlisp
 tests/standard/mixed-associativity.mlisp: rejected by mlisp
 tests/types/equality-on-functions.mlisp: rejected by mlisp
 tests/types/recursive-value.mlisp: rejected by mlisp
-tests/types/rows.mlisp: skipped: records with a row variable
