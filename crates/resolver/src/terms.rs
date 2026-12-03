@@ -12,8 +12,9 @@ use meta_lisp_kernel::{
     Primitive, TypeSyntax, VariableId,
 };
 use meta_lisp_tree::{Symbol, Syntax};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Term {
     Variable {
         id: VariableId,
@@ -87,14 +88,14 @@ impl Term {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Lambda {
     pub arity: usize,
     pub clauses: Arc<[Clause]>,
     pub span: Option<Span>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Clause {
     pub patterns: Arc<[Pattern]>,
     pub guard: Option<Guard>,
@@ -102,13 +103,13 @@ pub struct Clause {
     pub span: Option<Span>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Guard {
     pub expression: Term,
     pub pattern: Pattern,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Pattern {
     Variable {
         id: VariableId,
@@ -170,7 +171,7 @@ impl Pattern {
 }
 
 /// A definition of a recursive group.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Definition {
     pub id: VariableId,
     pub name: Symbol,
@@ -178,7 +179,7 @@ pub struct Definition {
     pub span: Option<Span>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Signature {
     pub id: VariableId,
     pub name: Symbol,
@@ -188,7 +189,7 @@ pub struct Signature {
 
 /// A recursive group: its functions, which may call each other, and its other values in the
 /// order they must be computed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Group {
     pub functions: Vec<Definition>,
     pub values: Vec<Definition>,
