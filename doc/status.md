@@ -547,8 +547,10 @@ constructed values.
   erasure forgets types, the one value that a definition computes is a value of
   each instance, and a function of a group runs, at each instance, clauses that
   erase to the ones the group keeps.  The build fails if a proof uses anything
-  beyond Lean's standard axioms.  Floats as values, the functions on syntax
-  trees and modules as values of their own are not in the core yet.
+  beyond Lean's standard axioms.  Syntax trees are values of the kernel's data
+  type `%tree`, and a quotation is a term that builds one, so the core needs
+  no form of its own for them (see certificate checking below).  Floats as
+  values and modules as values of their own are not in the core yet.
 - **Records with a row variable.** A record type that ends in a row variable,
   `(%record (label type) ... rest)`, is a type of its own beside the closed
   record type, and field access and update through it see the fields it names.
@@ -604,15 +606,14 @@ constructed values.
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
   `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 57
-  modules, 40 check, the standard prelude among them; `mlisp` rejects 13, the
-  corpus's error tests; and 4 use something outside the typed core and are
-  skipped with the reason.  `model/certificates.expected` lists the modules that
-  are not checked, and the check fails when the list changes, so coverage
-  changes in review.
-  - A module that uses the functions on syntax trees or quotations, float
-    patterns, or-patterns whose alternatives bind names, or a recursive group
-    with a value that is not a function, is skipped.  The skipped modules are
-    `library/standard/syntax` and three macro tests, all for syntax trees.
+  modules, 44 check, every library module among them; `mlisp` rejects 13, the
+  corpus's error tests; and none is skipped.
+  `model/certificates.expected` lists the modules that are not checked, and the
+  check fails when the list changes, so coverage changes in review.
+  - A module that uses float patterns, a quotation of a block of bindings,
+    or-patterns whose alternatives bind names, or a recursive group with a value
+    that is not a function, is skipped with the reason.  No module of the corpus
+    does.
   - A use of a function on records with a row variable is printed with the row
     that the variable stands for there:
     `(%at birthday (%record (name %string)))` in `tests/kernel/records`, where
@@ -630,21 +631,50 @@ constructed values.
     variables admit equality.
   - Syntax trees are the data type `%tree` of the kernel's five constructors,
     and floats the data type `%float` without constructors; the reader declares
-    both, and lists, when a certificate does not.  Floats are opaque: the reader
-    reads a float literal as `%abort` at `%float` and a float primitive as a
-    function of its type that aborts, so the checker checks every float against
-    the primitives' types, and type safety holds of the module with its float
-    computations replaced by aborts.
+    both, and lists, when a certificate does not, and adds the kernel's
+    constructors that a certificate's declaration of one of them leaves out, as
+    a certificate declares only the constructors its module uses.  Floats are
+    opaque: the reader reads a float literal as `%abort` at `%float` and a float
+    primitive as a function of its type that aborts, so the checker checks every
+    float against the primitives' types, and type safety holds of the module
+    with its float computations replaced by aborts.
+  - A quotation is printed as `(%quote "template" splice ...)`, its template
+    written as a string with a placeholder `(%splice n)` for the tree of each
+    splice.  The reader reads it as the term that `Model/Typed/Quotation.lean`
+    builds: a function whose parameters receive the splices' trees, applied to
+    the splices, so that they are evaluated first, in order and once each, as in
+    the interpreter, with a body that builds the template's tree by applications
+    of the tree and list constructors.  The checker checks that term like any
+    other, so a splice that is not a tree fails, even one that no placeholder
+    refers to, and type safety covers it with no new case.  `HasType.quotation`
+    proves the typing rule this gives: where the tree and list constructors have
+    their kernel types, as the reader declares them, a quotation has the type
+    `%tree` when every splice does.
+  - The model's trees leave out the hygiene scopes that the interpreter keeps on
+    names, so a tree of the model is the interpreter's tree without its scopes.
+    `%introduce`, which only changes scopes, is read as the function that gives
+    its tree as it is, and `%render`, which writes a tree as standard-surface
+    text, is opaque like the float primitives, a function of its type that
+    aborts.  Type safety then holds of the module with its trees without scopes
+    and its renderings replaced by aborts.  The interpreter compares and shows a
+    tree by its printed text, and the model a constructed value by its
+    constructors, so `%equal`, `%compare` and `%show` on trees may give other
+    results in the model; type safety does not depend on which.  A template that
+    holds a block of bindings, which the certificate shows only by its position
+    in the source, is skipped, since the model's trees have no blocks.
   - `mlisp expand --typed` prints a field of an earlier module's record, such as
     `Stack.push`, as an assumed name, and a module's record used as a value, as
     the prelude re-exports `Syntax`, as a record of such fields, each at its
     instantiation.
   - What is taken on trust: the schemes of values and module fields from earlier
     modules are assumed, as `(%assume name scheme)`, and checked only where the
-    defining module's certificate is checked.  The prelude checks now, so the
-    schemes of its values, which most modules use, are checked where they are
-    defined; the schemes of `standard/syntax`, which the prelude re-exports, are
-    not, since that module is skipped.  Data types are declared with the
+    defining module's certificate is checked.  Every library module checks now,
+    so the schemes of the prelude's values, which most modules use, and those of
+    `standard/syntax`, which the prelude re-exports, are checked where they are
+    defined; that an assumption repeats the scheme its definition was checked
+    at is not checked, since each certificate is checked alone.  The reader,
+    which turns a quotation's template into the term that builds its tree, is
+    trusted like the rest of the reader.  Data types are declared with the
     constructors the module uses, as inference read their declarations, and are
     checked to be well formed but not against the source, so whether a data type
     admits equality is decided from the constructors the certificate declares.
@@ -662,7 +692,6 @@ constructed values.
 
 ## Not started
 
-The language server and effects.  Certificate checking covers 36 of the 53
+The language server and effects.  Certificate checking covers 44 of the 57
 modules under `tests/` and `library/`; the 13 that `mlisp` rejects are error
-tests, and widening the typed core to the functions on syntax trees would cover
-the other 4.
+tests.
