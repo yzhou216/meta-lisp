@@ -107,6 +107,59 @@ def capturing : Term :=
 
 -- Data types whose constructors mention only their parameters are well formed
 #guard dataWellFormed [option]
+
+/-- The option type marked as admitting equality, which its fields allow. -/
+def equatableOption : DataType := { option with equality := true }
+
+/-- Comparing two options of integers, which gives 0 since they differ. -/
+def sameOptions : Term :=
+  .apply (.primitive "%equal" [.data "Option" (.cons .integer .nil)])
+    [.apply (.constructor "Some" [.integer]) [.integer 1], .constructor "None" [.integer]]
+
+#guard dataWellFormed [equatableOption]
+#guard infer (empty [equatableOption]) sameOptions == some .integer
+#guard match run [equatableOption] sameOptions with
+  | .ok (.integer 0) => true
+  | _ => false
+
+-- Without the mark, the option type does not admit equality
+#guard infer (empty [option]) sameOptions == none
+
+-- A data type with a function field cannot claim equality
+def functionBox : DataType :=
+  { name := "Box", parameters := [], constructors := [("Box", [arrows [.integer] .integer])],
+    equality := true }
+
+#guard !dataWellFormed [functionBox]
+
+-- Functions cannot be compared
+#guard infer (empty []) (.primitive "%compare" [arrows [.integer] .integer]) == none
+
+/-- A comparison at a type variable that the scheme marks. -/
+def same : Term :=
+  .block
+    [.value (.mk "same"
+      { variables := ["a"], body := arrows [.variable "a", .variable "a"] .integer,
+        equatable := [true] }
+      (.lambda [.variable "a", .variable "a"] .integer
+        [.plain [.variable "x", .variable "y"]
+          (.apply (.primitive "%equal" [.variable "a"]) [.variable "x" [], .variable "y" []])]))]
+    (.apply (.variable "same" [.string]) [.text "x", .text "x"])
+
+#guard infer (empty []) same == some .integer
+#guard match run [] same with
+  | .ok (.integer 1) => true
+  | _ => false
+
+-- The same definition used at a function type does not check
+#guard infer (empty [])
+  (.block [.value (.mk "same"
+      { variables := ["a"], body := arrows [.variable "a", .variable "a"] .integer,
+        equatable := [true] }
+      (.lambda [.variable "a", .variable "a"] .integer
+        [.plain [.variable "x", .variable "y"]
+          (.apply (.primitive "%equal" [.variable "a"]) [.variable "x" [], .variable "y" []])]))]
+    (.variable "same" [arrows [.integer] .integer])) == none
 #guard !dataWellFormed [{ name := "Box", parameters := [], constructors := [("Box", [.variable "d"])] }]
 
 end Model.Typed.Examples
