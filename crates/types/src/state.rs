@@ -51,6 +51,24 @@ pub(crate) fn mismatch(expected: &Type, found: &Type, span: Option<&Span>) -> Bo
     )
 }
 
+/// Why a lazy type cannot meet a type variable or a type that is not lazy, for an error where
+/// one does.
+const LAZY_NOTES: [&str; 2] = [
+    "lazy parameters are part of a function's type, so a function with lazy parameters and one that takes its arguments evaluated cannot stand for each other",
+    "a call delays an argument only where it knows the function's type, so a function that its own recursive group calls before its type is known needs a signature to take lazy parameters",
+];
+
+fn with_lazy_notes(diagnostic: Diagnostic) -> Box<Diagnostic> {
+    Box::new(
+        LAZY_NOTES
+            .iter()
+            .fold(diagnostic, |diagnostic, note| diagnostic.with_note(*note))
+            .with_hint(
+                "pass a lambda that calls the function, since a lambda takes its parameters as the type expected of it gives them",
+            ),
+    )
+}
+
 impl State {
     pub(crate) fn fresh(self, level: u32) -> (Type, State) {
         let (variable, state) = self.fresh_variable(level);
@@ -261,6 +279,20 @@ impl State {
         admission: &Admission,
         span: Option<&Span>,
     ) -> Result<State, Box<Diagnostic>> {
+        // A type variable never stands for a lazy type, so code that is polymorphic in a type
+        // never receives a thunk where it expects a value
+        if let Type::Lazy(_) = type_ {
+            return Err(with_lazy_notes(
+                Diagnostic::error(
+                    "lazy-type-variable",
+                    format!(
+                        "a type variable cannot stand for the lazy type {}",
+                        self.resolve(type_)
+                    ),
+                )
+                .at_optional(span.cloned()),
+            ));
+        }
         if self.occurs(variable, type_) {
             return Err(Box::new(
                 Diagnostic::error(
@@ -357,6 +389,7 @@ impl State {
                 let (first, second) = (self.row(first), self.row(second));
                 self.unify_rows(&first, &second, admission, span)
             }
+            (Type::Lazy(_), _) | (_, Type::Lazy(_)) => Err(with_lazy_notes(*fail(&self))),
             _ => Err(fail(&self)),
         }
     }

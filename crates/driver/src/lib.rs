@@ -33,7 +33,7 @@ use meta_lisp_expander::{
 use meta_lisp_kernel::ModuleId;
 use meta_lisp_patterns::{Universe, check_module, module_data};
 use meta_lisp_printer::{convert, format};
-use meta_lisp_resolver::{Group, LazyTable, ResolvedModule, Term, resolve_module};
+use meta_lisp_resolver::{Group, ResolvedModule, Term, resolve_module};
 use meta_lisp_tree::Symbol;
 use meta_lisp_types::{
     Environment as TypeEnvironment, ModuleTypes, check_module as check_types, kernel_environment,
@@ -198,7 +198,6 @@ impl LoadedModule {
             groups: self.code.groups.clone(),
             body: self.code.body.clone(),
             bindings: self.interface.exports.bindings.clone(),
-            lazy: self.interface.lazy.clone(),
         }
     }
 }
@@ -221,8 +220,6 @@ pub struct Session<'sources> {
     modules: Mutex<Modules>,
     finished: Condvar,
     runtime: Mutex<Context>,
-    /// Lazy parameters of every function compiled so far
-    lazy: Mutex<LazyTable>,
     /// Constructors of every data type compiled so far
     universe: Mutex<Universe>,
     /// Types of everything compiled so far
@@ -272,7 +269,6 @@ impl<'sources> Session<'sources> {
             modules: Mutex::new(Modules::default()),
             finished: Condvar::new(),
             runtime: Mutex::new(Context::default()),
-            lazy: Mutex::new(LazyTable::new()),
             universe: Mutex::new(Universe::kernel()),
             types: Mutex::new(kernel_environment()),
             warnings: Mutex::new(Vec::new()),
@@ -754,7 +750,6 @@ impl<'sources> Session<'sources> {
         let interface = Interface {
             exports: exports.clone(),
             imports: expanded.imports.clone(),
-            lazy: resolved.lazy.clone(),
             types: added_types,
             record: types.record.clone(),
             warnings,
@@ -795,19 +790,11 @@ impl<'sources> Session<'sources> {
         starting: &Starting,
     ) -> Outcome<Checked> {
         let expanded = expand_module(id.clone(), source, starting, self)?;
-        let known_lazy = lock(&self.lazy).clone();
-        let resolved = resolve_module(
-            id.clone(),
-            &expanded.body,
-            &expanded.exports.bindings,
-            &known_lazy,
-        )?;
-        {
-            let mut lazy = lock(&self.lazy);
-            *lazy = lazy.clone().union(resolved.lazy.clone());
-        }
+        let resolved = resolve_module(id.clone(), &expanded.body, &expanded.exports.bindings)?;
         let known_types = lock(&self.types).clone();
-        let types = check_types(&resolved, &expanded.exports.values, &known_types)?;
+        // The checked terms carry the delays and forces of laziness, which every later stage
+        // reads
+        let (types, resolved) = check_types(&resolved, &expanded.exports.values, &known_types)?;
         let added_types = added_types(&types.environment, &known_types);
         {
             let mut environment = lock(&self.types);

@@ -10,9 +10,9 @@
 //! the `blake3` hash of the rest, then a `postcard` encoding of a `serde` struct.  The
 //! interface holds the cache key, the hash of the code file, and what importers need: the
 //! exports with the module's notation, macros and binding table, its type schemes and the
-//! types it adds, its lazy parameters, the modules it imports and its warnings.  The code
-//! file holds the resolved terms, which the evaluator runs when the module is loaded, so its
-//! macros can run in importers, and which `mlisp build` lowers.
+//! types it adds, the modules it imports and its warnings.  The code file holds the resolved
+//! terms with the delays and forces that type checking inserts, which the evaluator runs when
+//! the module is loaded, so its macros can run in importers, and which `mlisp build` lowers.
 //!
 //! Spans refer to whole source files, so both files encode a span as a position in a table of
 //! source files, each named by its path and the hash of its text, and decoding finds the files
@@ -30,8 +30,8 @@ use meta_lisp_diagnostics::{Diagnostic, SourceFile, decode_with_sources, encode_
 use meta_lisp_expander::{ModuleExports, Starting};
 use meta_lisp_kernel::ModuleId;
 use meta_lisp_patterns::module_data;
-use meta_lisp_resolver::{Group, LazyTable, ResolvedModule, Term};
-use meta_lisp_tree::{Symbol, serialization::sorted_map};
+use meta_lisp_resolver::{Group, ResolvedModule, Term};
+use meta_lisp_tree::Symbol;
 use meta_lisp_types::{Environment as TypeEnvironment, Scheme};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
@@ -60,7 +60,7 @@ pub struct CacheReport {
 }
 
 /// The version of the file format, which changes whenever the encoded structs change.
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 
 /// The compiler that wrote a file: its version and a hash of the sources it was built from,
 /// so that a compiler built from other sources never reads a file that it would read
@@ -97,9 +97,6 @@ pub(crate) struct Interface {
     /// The modules its expansion imported, the starting scope first, which the program
     /// initializes before it
     pub(crate) imports: Vec<ModuleId>,
-    /// Lazy parameters of the module's own functions
-    #[serde(with = "sorted_map")]
-    pub(crate) lazy: LazyTable,
     /// What the module adds to the type environment
     pub(crate) types: TypeEnvironment,
     /// The type scheme of each field of the module's record
@@ -466,18 +463,14 @@ impl Session<'_> {
     }
 
     /// A module read back from the cache, added to the session as a module compiled from
-    /// source would be: its lazy parameters, types, data types and warnings are recorded and
-    /// its code runs, which defines its macros' functions for its importers.
+    /// source would be: its types, data types and warnings are recorded and its code runs,
+    /// which defines its macros' functions for its importers.
     pub(crate) fn install(&self, id: &ModuleId, cached: Cached) -> Loaded {
         let Cached {
             interface,
             code,
             digest,
         } = cached;
-        {
-            let mut lazy = lock(&self.lazy);
-            *lazy = lazy.clone().union(interface.lazy.clone());
-        }
         {
             let mut environment = lock(&self.types);
             *environment = environment

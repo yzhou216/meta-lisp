@@ -8,12 +8,9 @@
 //! arity; and each block becomes a sequence of recursive groups, with the group's non-function
 //! values in dependency order.
 //!
-//! Laziness is elaborated here too.  A function whose signature gives a parameter the type
-//! `Lazy t` receives that argument as a thunk at every call that names the function directly,
-//! and its body forces the parameter where it uses it.  Inferred types never introduce `Lazy`,
-//! so the signatures are all the resolver needs.
+//! Laziness is left to the type checker, which knows the types that decide it: the resolved
+//! terms have no delays or forces until it inserts them.
 
-mod laziness;
 mod patterns;
 mod terms;
 
@@ -22,7 +19,6 @@ use std::{
     sync::Arc,
 };
 
-use imbl::{HashMap, HashSet};
 use meta_lisp_diagnostics::{Diagnostic, Outcome, Span};
 use meta_lisp_kernel::{
     Binding, BindingTable, Expression, Fragment, Identifier, ModuleId, Resolution, Target,
@@ -35,9 +31,6 @@ pub use terms::{
 };
 
 use crate::patterns::{single_pattern, split_patterns};
-
-/// Which parameters of a function are lazy, for every function that has one.
-pub type LazyTable = HashMap<VariableId, Arc<[bool]>>;
 
 fn error(code: &'static str, message: impl Into<String>, span: Option<&Span>) -> Box<Diagnostic> {
     Box::new(Diagnostic::error(code, message).at_optional(span.cloned()))
@@ -53,13 +46,11 @@ impl BoxedNote for Box<Diagnostic> {
     }
 }
 
-/// Resolves a module's body against the bindings the expander collected.  `known_lazy` holds
-/// the lazy parameters of functions in modules compiled before this one.
+/// Resolves a module's body against the bindings the expander collected.
 pub fn resolve_module(
     id: ModuleId,
     body: &Expression,
     bindings: &BindingTable,
-    known_lazy: &LazyTable,
 ) -> Outcome<ResolvedModule> {
     let (fragments, body) = match body {
         Expression::Let {
@@ -67,11 +58,8 @@ pub fn resolve_module(
         } => (fragments.to_vec(), (**body).clone()),
         other => (Vec::new(), other.clone()),
     };
-    let module_lazy = laziness::lazy_functions(&fragments, bindings);
     let context = Context {
         bindings: bindings.clone(),
-        lazy_functions: known_lazy.clone().union(module_lazy.clone()),
-        lazy_variables: HashSet::new(),
     };
     let groups = context.groups(&fragments)?;
     let body = context.resolve(&body)?;
@@ -80,7 +68,6 @@ pub fn resolve_module(
         groups: groups.into(),
         body,
         bindings: bindings.clone(),
-        lazy: module_lazy,
     })
 }
 
@@ -88,19 +75,9 @@ pub fn resolve_module(
 #[derive(Clone)]
 struct Context {
     bindings: BindingTable,
-    lazy_functions: LazyTable,
-    /// Parameters that hold thunks, which a use forces
-    lazy_variables: HashSet<VariableId>,
 }
 
 impl Context {
-    fn with_lazy(&self, lazy: &LazyTable) -> Self {
-        Self {
-            lazy_functions: self.lazy_functions.clone().union(lazy.clone()),
-            ..self.clone()
-        }
-    }
-
     /// The variable a definition binds, read back from the table the expander filled in.
     fn defined_variable(&self, name: &Identifier) -> Outcome<VariableId> {
         match self.bindings.resolve(name) {
@@ -117,11 +94,10 @@ impl Context {
     }
 
     fn groups(&self, fragments: &[Fragment]) -> Outcome<Vec<Group>> {
-        let context = self.with_lazy(&laziness::lazy_functions(fragments, &self.bindings));
         fragments
             .chunk_by(|first, second| first.is_value() && second.is_value())
             .filter(|chunk| chunk.iter().all(Fragment::is_value))
-            .map(|chunk| context.group(chunk))
+            .map(|chunk| self.group(chunk))
             .collect()
     }
 
@@ -133,17 +109,10 @@ impl Context {
                 _ => None,
             })
             .map(|(name, value, span)| {
-                let id = self.defined_variable(name)?;
-                let value = match (value, self.lazy_functions.get(&id)) {
-                    (Expression::Lambda { clauses, span }, Some(lazy)) => {
-                        self.lambda(clauses, span, Some(lazy))?
-                    }
-                    (value, _) => self.resolve(value)?,
-                };
                 Ok(Definition {
-                    id,
+                    id: self.defined_variable(name)?,
                     name: name.name.clone(),
-                    value,
+                    value: self.resolve(value)?,
                     span: span.clone(),
                 })
             })
@@ -216,18 +185,11 @@ impl Context {
         };
         match resolution {
             Resolution::Found(binding) => match &binding.target {
-                Target::Variable(id) => {
-                    let variable = Term::Variable {
-                        id: *id,
-                        name: name.name.clone(),
-                        span,
-                    };
-                    Ok(if self.lazy_variables.contains(id) {
-                        Term::Force(Arc::new(variable))
-                    } else {
-                        variable
-                    })
-                }
+                Target::Variable(id) => Ok(Term::Variable {
+                    id: *id,
+                    name: name.name.clone(),
+                    span,
+                }),
                 Target::Constructor(info) => Ok(Term::Constructor(info.clone(), span)),
                 Target::Primitive(primitive) => Ok(Term::Primitive(*primitive, span)),
                 Target::PrimitiveRecord(record) => Ok(Term::PrimitiveRecord(*record)),
@@ -273,14 +235,6 @@ impl Context {
         }
     }
 
-    /// The lazy parameters of a function that a call names directly.
-    fn lazy_parameters_of(&self, function: &Term) -> Option<Arc<[bool]>> {
-        match function {
-            Term::Variable { id, .. } => self.lazy_functions.get(id).cloned(),
-            _ => None,
-        }
-    }
-
     fn resolve(&self, expression: &Expression) -> Outcome<Term> {
         match expression {
             Expression::Name(name) => self.reference(name),
@@ -289,40 +243,21 @@ impl Context {
                 function,
                 arguments,
                 span,
-            } => {
-                let function = self.resolve(function)?;
-                let lazy = self.lazy_parameters_of(&function);
-                let arguments = arguments
+            } => Ok(Term::Apply {
+                function: Arc::new(self.resolve(function)?),
+                arguments: arguments
                     .iter()
-                    .enumerate()
-                    .map(|(index, argument)| {
-                        let argument = self.resolve(argument)?;
-                        let delayed = lazy
-                            .as_ref()
-                            .is_some_and(|lazy| lazy.get(index).copied().unwrap_or(false));
-                        Ok(if delayed {
-                            Term::Delay(Arc::new(argument))
-                        } else {
-                            argument
-                        })
-                    })
-                    .collect::<Outcome<_>>()?;
-                Ok(Term::Apply {
-                    function: Arc::new(function),
-                    arguments,
-                    span: span.clone(),
-                })
-            }
-            Expression::Lambda { clauses, span } => self.lambda(clauses, span, None),
+                    .map(|argument| self.resolve(argument))
+                    .collect::<Outcome<_>>()?,
+                span: span.clone(),
+            }),
+            Expression::Lambda { clauses, span } => self.lambda(clauses, span),
             Expression::Let {
                 fragments, body, ..
-            } => {
-                let context = self.with_lazy(&laziness::lazy_functions(fragments, &self.bindings));
-                Ok(Term::Let {
-                    groups: context.groups(fragments)?.into(),
-                    body: Arc::new(context.resolve(body)?),
-                })
-            }
+            } => Ok(Term::Let {
+                groups: self.groups(fragments)?.into(),
+                body: Arc::new(self.resolve(body)?),
+            }),
             Expression::Record { fields, span } => Ok(Term::Record {
                 fields: self.fields(fields)?,
                 span: span.clone(),
@@ -380,16 +315,10 @@ impl Context {
             .collect()
     }
 
-    /// A lambda; `lazy` marks the parameters that a signature declares lazy.
-    fn lambda(
-        &self,
-        clauses: &[meta_lisp_kernel::Clause],
-        span: &Option<Span>,
-        lazy: Option<&Arc<[bool]>>,
-    ) -> Outcome<Term> {
+    fn lambda(&self, clauses: &[meta_lisp_kernel::Clause], span: &Option<Span>) -> Outcome<Term> {
         let clauses: Vec<Clause> = clauses
             .iter()
-            .map(|clause| self.clause(clause, lazy))
+            .map(|clause| self.clause(clause))
             .collect::<Outcome<_>>()?;
         let arity = clauses[0].patterns.len();
         if let Some(odd) = clauses.iter().find(|clause| clause.patterns.len() != arity) {
@@ -409,50 +338,26 @@ impl Context {
         })))
     }
 
-    /// The context with variables bound, and with the lazy ones marked.
-    fn with_variables(&self, variables: &[(Identifier, VariableId)], lazy: &[VariableId]) -> Self {
-        let bindings = variables
-            .iter()
-            .fold(self.bindings.clone(), |table, (name, id)| {
-                table.bind(
-                    &name.name,
-                    Binding {
-                        scopes: name.scopes.clone(),
-                        target: Target::Variable(*id),
-                        span: name.span.clone(),
-                    },
-                )
-            });
+    /// The context with variables bound.
+    fn with_variables(&self, variables: &[(Identifier, VariableId)]) -> Self {
         Self {
-            bindings,
-            lazy_variables: lazy
+            bindings: variables
                 .iter()
-                .fold(self.lazy_variables.clone(), |set, id| set.update(*id)),
-            ..self.clone()
+                .fold(self.bindings.clone(), |table, (name, id)| {
+                    table.bind(
+                        &name.name,
+                        Binding {
+                            scopes: name.scopes.clone(),
+                            target: Target::Variable(*id),
+                            span: name.span.clone(),
+                        },
+                    )
+                }),
         }
     }
 
-    fn clause(
-        &self,
-        clause: &meta_lisp_kernel::Clause,
-        lazy: Option<&Arc<[bool]>>,
-    ) -> Outcome<Clause> {
+    fn clause(&self, clause: &meta_lisp_kernel::Clause) -> Outcome<Clause> {
         let patterns = split_patterns(&clause.patterns, &self.bindings)?;
-        let lazy_variables: Vec<VariableId> = patterns
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| lazy.is_some_and(|lazy| lazy.get(*index).copied().unwrap_or(false)))
-            .map(|(_, pattern)| match pattern {
-                Pattern::Variable { id, .. } => Ok(Some(*id)),
-                Pattern::Wildcard(_) => Ok(None),
-                other => Err(error(
-                    "lazy-pattern",
-                    "a lazy parameter can only be matched by a variable or `_`, since matching would force it",
-                    other.span(),
-                )),
-            })
-            .filter_map(Result::transpose)
-            .collect::<Outcome<_>>()?;
         let guard_pattern = clause
             .guard
             .as_ref()
@@ -486,14 +391,14 @@ impl Context {
             .as_ref()
             .zip(guard_pattern)
             .map(|(guard, pattern)| {
-                let context = self.with_variables(&pattern_variables, &lazy_variables);
+                let context = self.with_variables(&pattern_variables);
                 Ok::<_, Box<Diagnostic>>(Guard {
                     expression: context.resolve(&guard.expression)?,
                     pattern,
                 })
             })
             .transpose()?;
-        let body_context = self.with_variables(&variables, &lazy_variables);
+        let body_context = self.with_variables(&variables);
         Ok(Clause {
             patterns: patterns.into(),
             guard,
@@ -552,19 +457,20 @@ fn dependency_order(values: Vec<Definition>) -> Outcome<Vec<Definition>> {
     }
 }
 
-/// Variables a term uses without going through a lambda or a delayed argument.
+/// Variables a term uses without going through a lambda.  A delayed argument still counts,
+/// though the resolver's terms have none, since a value that refers to itself through a lazy
+/// field or parameter has no value either.
 fn direct_references(term: &Term) -> Vec<VariableId> {
     match term {
         Term::Variable { id, .. } => vec![*id],
         Term::Lambda(_)
-        | Term::Delay(_)
         | Term::Constructor(..)
         | Term::Primitive(..)
         | Term::PrimitiveRecord(_)
         | Term::Module(_)
         | Term::Literal(..) => Vec::new(),
         Term::Quote { splices, .. } => splices.iter().flat_map(direct_references).collect(),
-        Term::Force(inner) => direct_references(inner),
+        Term::Delay(inner) | Term::Force(inner) => direct_references(inner),
         Term::Apply {
             function,
             arguments,

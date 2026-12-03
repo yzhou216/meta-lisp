@@ -12,7 +12,6 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-imbl.workspace = true
 meta-lisp-diagnostics.workspace = true
 meta-lisp-kernel.workspace = true
 meta-lisp-tree.workspace = true

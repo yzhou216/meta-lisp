@@ -410,6 +410,94 @@ main = (safeDivide 10 2, safeDivide 1 0)";
 }
 
 #[test]
+fn a_lazy_field_delays_its_argument_even_through_a_partial_application() {
+    let program = "type Halves a = | Halves a (Lazy a)
+firstHalf = Halves 1
+main = match (firstHalf (abort \"never\")) | Halves first _ => first";
+    assert_eq!(standard(program), "1");
+    let forced = "type Later a = | Later (Lazy a)
+main = match (Later (abort \"forced\")) | Later value => value";
+    assert_eq!(standard_error(forced), "abort");
+    let matched = "type Later a = | Later (Lazy a)
+inner (Later (Some value)) = value
+main = 1";
+    assert_eq!(standard_error(matched), "lazy-pattern");
+    let cyclic = "type Stream a = | End | More a (Lazy (Stream a))
+ones = More 1 ones
+main = 1";
+    assert_eq!(standard_error(cyclic), "recursive-value");
+}
+
+#[test]
+fn a_lambda_takes_the_lazy_parameters_that_its_expected_type_gives() {
+    let nested = "choose : Boolean -> Lazy String -> Lazy String -> String
+choose = condition => whenTrue => whenFalse => if condition then whenTrue else whenFalse
+main = choose False (abort \"never\") \"no\"";
+    assert_eq!(standard(nested), "\"no\"");
+    let argument = "firstOf : (Lazy String -> Lazy String -> String) -> String
+firstOf choice = choice \"first\" (abort \"never\")
+main = firstOf (whenTrue _ => whenTrue)";
+    assert_eq!(standard(argument), "\"first\"");
+    let annotated = "main = (whenTrue _ => whenTrue : Lazy String -> Lazy String -> String) \"first\" (abort \"never\")";
+    assert_eq!(standard(annotated), "\"first\"");
+}
+
+#[test]
+fn a_partial_application_keeps_its_lazy_parameters() {
+    let program = "pick : Boolean -> Lazy String -> Lazy String -> String
+pick condition whenTrue whenFalse = if condition then whenTrue else whenFalse
+alsoPick = pick
+pickFirst = alsoPick True
+choices = { first = pickFirst }
+main = (pickFirst \"one\" (abort \"never\"), choices.first \"two\" (abort \"never\"))";
+    assert_eq!(standard(program), "(\"one\", \"two\")");
+}
+
+#[test]
+fn laziness_that_the_types_do_not_carry_is_rejected() {
+    // A function with lazy parameters where one that takes its arguments evaluated is
+    // expected, and the other way around
+    assert_eq!(
+        standard_error("all list = foldLeft _&&_ True list\nmain = all [True]"),
+        "lazy-type-variable"
+    );
+    assert_eq!(
+        standard_error("type Later a = | Later (Lazy a)\nmain = map Later [1, 2]"),
+        "lazy-type-variable"
+    );
+    assert_eq!(
+        standard_error(
+            "firstOf : (Lazy String -> String) -> String
+firstOf choice = choice \"first\"
+same x = x
+main = firstOf same"
+        ),
+        "lazy-type-variable"
+    );
+    // A call of a function that its recursive group defines later, without a signature
+    assert_eq!(
+        error_code(
+            "(%signature pick (%arrow %integer (%arrow (%lazy %string) %string)))
+(%define pick (%lambda (%clause (_ text) text)))
+(%define caller (%lambda (%clause (n) (later n (%abort \"never\")))))
+(%define later (%lambda (%clause (n) (%let ((%define again caller)) (pick n)))))
+(%define main (caller 1))"
+        ),
+        "lazy-type-variable"
+    );
+    // `Lazy` written where no value can be lazy
+    assert_eq!(
+        standard_error("result : Integer -> Lazy Integer\nresult x = x\nmain = 1"),
+        "lazy-position"
+    );
+    assert_eq!(
+        standard_error("type Box = | Box (List (Lazy Integer))\nmain = 1"),
+        "lazy-position"
+    );
+    assert_eq!(standard_error("main = (1 : Lazy Integer)"), "lazy-position");
+}
+
+#[test]
 fn opening_float_shadows_the_operators() {
     let program = "circleArea radius =
   open Float

@@ -44,27 +44,44 @@ pub fn kernel_environment() -> Environment {
     }
 }
 
-/// Checks a module's types against what earlier modules established.
+/// Checks a module's types against what earlier modules established.  Besides the types, it
+/// gives the module's terms with the delays and forces that `Lazy` types call for, which the
+/// evaluator runs and lowering reads: an argument passed to a lazy parameter or field is
+/// delayed, and a lazy value used anywhere else is forced.
 pub fn check_module(
     module: &ResolvedModule,
     exports: &[(Symbol, Target)],
     environment: &Environment,
-) -> Outcome<ModuleTypes> {
+) -> Outcome<(ModuleTypes, ResolvedModule)> {
     let checker = Checker {
         bindings: &module.bindings,
     };
-    let (inner, groups, state) = module.groups.iter().try_fold(
-        (environment.clone(), Vec::new(), State::default()),
-        |(inner, groups, state), group| {
-            let (inner, typed, state) = checker.group(group, &inner, 0, state)?;
+    let (inner, groups, elaborated_groups, state) = module.groups.iter().try_fold(
+        (
+            environment.clone(),
+            Vec::new(),
+            Vec::new(),
+            State::default(),
+        ),
+        |(inner, groups, elaborated_groups, state), group| {
+            let (inner, typed, elaborated, state) = checker.group(group, &inner, 0, state)?;
             Ok::<_, Box<meta_lisp_diagnostics::Diagnostic>>((
                 inner,
                 groups.into_iter().chain([typed]).collect::<Vec<_>>(),
+                elaborated_groups
+                    .into_iter()
+                    .chain([elaborated])
+                    .collect::<Vec<_>>(),
                 state,
             ))
         },
     )?;
-    let (_, body, state) = checker.infer(&module.body, &inner, 0, state)?;
+    let (_, body, elaborated_body, state) = checker.infer(&module.body, &inner, 0, state)?;
+    let elaborated = ResolvedModule {
+        groups: elaborated_groups.into(),
+        body: elaborated_body,
+        ..module.clone()
+    };
     let elaboration = Elaboration {
         groups: groups.into(),
         body: body.into(),
@@ -93,9 +110,12 @@ pub fn check_module(
             scheme.map(|scheme| (name.clone(), scheme))
         })
         .collect();
-    Ok(ModuleTypes {
-        environment,
-        record,
-        elaboration,
-    })
+    Ok((
+        ModuleTypes {
+            environment,
+            record,
+            elaboration,
+        },
+        elaborated,
+    ))
 }

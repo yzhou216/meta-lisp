@@ -803,7 +803,6 @@ dependencies = [
 name = "meta-lisp-resolver"
 version = "0.1.0"
 dependencies = [
- "imbl",
  "meta-lisp-diagnostics",
  "meta-lisp-kernel",
  "meta-lisp-tree",

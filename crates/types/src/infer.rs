@@ -12,12 +12,12 @@ use meta_lisp_kernel::{
     BindingTable, ConstructorId, DataDeclaration, KernelType, Literal, ModuleId, Primitive,
     Resolution, TypeId, TypeTarget, VariableId,
 };
-use meta_lisp_resolver::{Clause, Group, Lambda, Pattern, Term};
+use meta_lisp_resolver::{Clause, Definition, Group, Guard, Lambda, Pattern, Term};
 use meta_lisp_tree::{Symbol, serialization::sorted_map};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    convert::{Conversion, Names, Unbound},
+    convert::{Conversion, Names, Unbound, lazy_in_place, misplaced_lazy},
     elaboration::{Typed, TypedClause, TypedDefinition, TypedGroup, TypedLambda},
     primitives::primitive_scheme,
     state::{Admission, Inferred, State},
@@ -105,7 +105,8 @@ impl Checker<'_> {
         }
     }
 
-    /// A type written in an annotation, whose free names are ordinary type variables.
+    /// A type written in an annotation, whose free names are ordinary type variables.  It may
+    /// have `Lazy` only as the type of a function's parameter.
     fn annotation(
         &self,
         syntax: &meta_lisp_kernel::TypeSyntax,
@@ -117,7 +118,11 @@ impl Checker<'_> {
         let (type_, state, _) = self
             .conversion(environment, &parameters, Unbound::Variable, level)
             .convert(syntax, state, Names::new())?;
-        Ok((type_, state))
+        if lazy_in_place(&type_, false) {
+            Ok((type_, state))
+        } else {
+            Err(misplaced_lazy(syntax.span()))
+        }
     }
 
     fn unify(
@@ -131,7 +136,36 @@ impl Checker<'_> {
         state.unify(expected, found, &environment.admission, span)
     }
 
-    /// A term's type and its elaboration.
+    /// A variable's type at one of its uses, before a lazy value is forced.
+    fn variable(
+        &self,
+        id: VariableId,
+        name: &Symbol,
+        span: Option<&Span>,
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Result<(Type, Typed, State), Box<Diagnostic>> {
+        match environment.values.get(&id) {
+            Some(scheme) => {
+                let (type_, instantiation, state) = state.instantiation(scheme, level);
+                Ok((
+                    type_,
+                    Typed::Variable {
+                        id,
+                        name: name.clone(),
+                        instantiation,
+                    },
+                    state,
+                ))
+            }
+            None => Err(error("internal", format!("`{name}` has no type"), span)),
+        }
+    }
+
+    /// A term's type, its typed elaboration, and the term with the delays and forces that
+    /// laziness needs.  A term inferred without an expected type is used as a value, so a
+    /// variable of type `Lazy t` is forced there and has type `t`.
     pub(crate) fn infer(
         &self,
         term: &Term,
@@ -140,25 +174,19 @@ impl Checker<'_> {
         state: State,
     ) -> Elaborated {
         match term {
-            Term::Variable { id, name, span } => match environment.values.get(id) {
-                Some(scheme) => {
-                    let (type_, instantiation, state) = state.instantiation(scheme, level);
-                    Ok((
-                        type_,
-                        Typed::Variable {
-                            id: *id,
-                            name: name.clone(),
-                            instantiation,
-                        },
+            Term::Variable { id, name, span } => {
+                let (type_, typed, state) =
+                    self.variable(*id, name, span.as_ref(), environment, level, state)?;
+                Ok(match state.shallow(&type_) {
+                    Type::Lazy(value) => (
+                        (*value).clone(),
+                        Typed::Force(Arc::new(typed)),
+                        Term::Force(Arc::new(term.clone())),
                         state,
-                    ))
-                }
-                None => Err(error(
-                    "internal",
-                    format!("`{name}` has no type"),
-                    span.as_ref(),
-                )),
-            },
+                    ),
+                    _ => (type_, typed, term.clone(), state),
+                })
+            }
             Term::Constructor(info, span) => match environment.constructors.get(&info.id) {
                 Some(scheme) => {
                     let (type_, instantiation, state) = state.instantiation(scheme, level);
@@ -168,6 +196,7 @@ impl Checker<'_> {
                             info: info.clone(),
                             instantiation,
                         },
+                        term.clone(),
                         state,
                     ))
                 }
@@ -177,8 +206,14 @@ impl Checker<'_> {
                     span.as_ref(),
                 )),
             },
-            Term::Primitive(primitive, _) => Ok(self.primitive(*primitive, level, state)),
-            Term::PrimitiveRecord(record) => Ok(self.primitive_record(*record, level, state)),
+            Term::Primitive(primitive, _) => {
+                let (type_, typed, state) = self.primitive(*primitive, level, state);
+                Ok((type_, typed, term.clone(), state))
+            }
+            Term::PrimitiveRecord(record) => {
+                let (type_, typed, state) = self.primitive_record(*record, level, state);
+                Ok((type_, typed, term.clone(), state))
+            }
             Term::Module(id) => {
                 let fields = environment.modules.get(id).cloned().unwrap_or_default();
                 let (fields, state) = fields.iter().fold(
@@ -207,85 +242,31 @@ impl Checker<'_> {
                         .map(|(label, _, instantiation)| (label, instantiation))
                         .collect(),
                 };
-                Ok((type_, typed, state))
+                Ok((type_, typed, term.clone(), state))
             }
             Term::Literal(literal, _) => Ok((
                 literal_type(literal),
                 Typed::Literal(literal.clone()),
+                term.clone(),
                 state,
             )),
             Term::Apply {
                 function,
                 arguments,
-                ..
-            } => {
-                let (function_type, typed_function, state) =
-                    self.infer(function, environment, level, state)?;
-                let (result, typed_arguments, state) = arguments
-                    .iter()
-                    .try_fold((function_type, Vec::new(), state), |(function_type, typed_arguments, state), argument| {
-                        let (argument_type, typed_argument, state) = self.infer(argument, environment, level, state)?;
-                        let typed_arguments = typed_arguments.into_iter().chain([typed_argument]).collect::<Vec<_>>();
-                        match state.shallow(&function_type) {
-                            Type::Arrow(parameter, result) => {
-                                let state = self.unify(&parameter, &argument_type, environment, argument.span(), state)?;
-                                Ok(((*result).clone(), typed_arguments, state))
-                            }
-                            Type::Variable(_) => {
-                                let (result, state) = state.fresh(level);
-                                let expected = Type::arrow(argument_type.clone(), result.clone());
-                                let state = self.unify(&expected, &function_type, environment, function.span(), state)?;
-                                Ok((result, typed_arguments, state))
-                            }
-                            other => Err(error(
-                                "not-a-function",
-                                format!("this is applied to an argument, but its type {} is not a function type", state.resolve(&other)),
-                                function.span(),
-                            )),
-                        }
-                    })?;
-                Ok((
-                    result,
-                    Typed::Apply {
-                        function: Arc::new(typed_function),
-                        arguments: typed_arguments.into(),
-                    },
-                    state,
-                ))
-            }
-            Term::Lambda(lambda) => self.lambda(lambda, environment, level, state),
-            Term::Let { groups, body } => {
-                let (environment, typed_groups, state) = groups.iter().try_fold(
-                    (environment.clone(), Vec::new(), state),
-                    |(environment, typed_groups, state), group| {
-                        let (environment, typed_group, state) =
-                            self.group(group, &environment, level, state)?;
-                        Ok::<_, Box<Diagnostic>>((
-                            environment,
-                            typed_groups
-                                .into_iter()
-                                .chain([typed_group])
-                                .collect::<Vec<_>>(),
-                            state,
-                        ))
-                    },
-                )?;
-                let (type_, typed_body, state) = self.infer(body, &environment, level, state)?;
-                Ok((
-                    type_,
-                    Typed::Let {
-                        groups: typed_groups.into(),
-                        body: Arc::new(typed_body),
-                    },
-                    state,
-                ))
-            }
-            Term::Record { fields, .. } => {
-                let (fields, typed_fields, state) =
+                span,
+            } => self.application(function, arguments, span, environment, level, state),
+            Term::Lambda(lambda) => self.lambda(lambda, None, environment, level, state),
+            Term::Let { groups, body } => self.block(groups, body, None, environment, level, state),
+            Term::Record { fields, span } => {
+                let (fields, typed_fields, elaborated_fields, state) =
                     self.labeled(fields, environment, level, state)?;
                 Ok((
                     Type::record(fields, None),
                     Typed::Record(typed_fields.into()),
+                    Term::Record {
+                        fields: elaborated_fields.into(),
+                        span: span.clone(),
+                    },
                     state,
                 ))
             }
@@ -293,15 +274,15 @@ impl Checker<'_> {
                 record,
                 label,
                 span,
-            } => self.field(record, label, span.as_ref(), environment, level, state),
+            } => self.field(record, label, span, environment, level, state),
             Term::Update {
                 record,
                 fields,
                 span,
             } => {
-                let (record_type, typed_record, state) =
+                let (record_type, typed_record, elaborated_record, state) =
                     self.infer(record, environment, level, state)?;
-                let (fields, typed_fields, state) =
+                let (fields, typed_fields, elaborated_fields, state) =
                     self.labeled(fields, environment, level, state)?;
                 let (rest, state) = state.fresh_variable(level);
                 let expected = Type::record(fields, Some(rest));
@@ -313,27 +294,45 @@ impl Checker<'_> {
                         record: Arc::new(typed_record),
                         fields: typed_fields.into(),
                     },
+                    Term::Update {
+                        record: Arc::new(elaborated_record),
+                        fields: elaborated_fields.into(),
+                        span: span.clone(),
+                    },
                     state,
                 ))
             }
-            // The annotation only constrains the type, which the elaboration carries anyway
+            // The annotation is the type expected of the term, which guides its laziness; the
+            // typed elaboration carries the type anyway
             Term::Annotate {
-                term,
+                term: annotated,
                 annotation,
                 span,
             } => {
-                let (found, typed, state) = self.infer(term, environment, level, state)?;
                 let (expected, state) = self.annotation(annotation, environment, level, state)?;
+                let (found, typed, elaborated, state) =
+                    self.infer_expecting(annotated, &expected, environment, level, state)?;
                 let state = self.unify(&expected, &found, environment, span.as_ref(), state)?;
-                Ok((expected, typed, state))
+                Ok((
+                    expected,
+                    typed,
+                    Term::Annotate {
+                        term: Arc::new(elaborated),
+                        annotation: annotation.clone(),
+                        span: span.clone(),
+                    },
+                    state,
+                ))
             }
             Term::Quote {
-                template, splices, ..
+                template,
+                splices,
+                span,
             } => {
-                let (typed_splices, state) = splices.iter().try_fold(
-                    (Vec::new(), state),
-                    |(typed_splices, state), splice| {
-                        let (found, typed_splice, state) =
+                let (typed_splices, elaborated_splices, state) = splices.iter().try_fold(
+                    (Vec::new(), Vec::new(), state),
+                    |(typed_splices, elaborated_splices, state), splice| {
+                        let (found, typed_splice, elaborated_splice, state) =
                             self.infer(splice, environment, level, state)?;
                         let state =
                             self.unify(&Type::tree(), &found, environment, splice.span(), state)?;
@@ -341,6 +340,10 @@ impl Checker<'_> {
                             typed_splices
                                 .into_iter()
                                 .chain([typed_splice])
+                                .collect::<Vec<_>>(),
+                            elaborated_splices
+                                .into_iter()
+                                .chain([elaborated_splice])
                                 .collect::<Vec<_>>(),
                             state,
                         ))
@@ -352,30 +355,225 @@ impl Checker<'_> {
                         template: template.clone(),
                         splices: typed_splices.into(),
                     },
+                    Term::Quote {
+                        template: template.clone(),
+                        splices: elaborated_splices.into(),
+                        span: span.clone(),
+                    },
                     state,
                 ))
             }
-            Term::Delay(inner) => {
-                let (inner, typed, state) = self.infer(inner, environment, level, state)?;
+            Term::Delay(_) | Term::Force(_) => Err(error(
+                "internal",
+                "the type checker inserts delays and forces, so the terms it checks have none",
+                term.span(),
+            )),
+        }
+    }
+
+    /// A term's type and elaboration where its context expects a type, which decides its
+    /// laziness.  A term expected at `Lazy t` is delayed, unless it is a variable that already
+    /// holds a thunk, and a lambda expected at a function type takes its parameters at the
+    /// parameter types, lazy ones included.  The caller still unifies the expected type with
+    /// the type found, so that a mismatch is reported where the caller reports it.
+    fn infer_expecting(
+        &self,
+        term: &Term,
+        expected: &Type,
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Elaborated {
+        match (state.shallow(expected), term) {
+            (Type::Lazy(value), _) => self.delayed(term, &value, environment, level, state),
+            (arrow @ Type::Arrow(..), Term::Lambda(lambda)) => {
+                self.lambda(lambda, Some(&arrow), environment, level, state)
+            }
+            (_, Term::Let { groups, body }) => {
+                self.block(groups, body, Some(expected), environment, level, state)
+            }
+            _ => self.infer(term, environment, level, state),
+        }
+    }
+
+    /// A term where a lazy value of type `Lazy value` is expected.  A variable that holds a
+    /// thunk passes it on unchanged, and any other term is checked against `value` and
+    /// delayed.
+    fn delayed(
+        &self,
+        term: &Term,
+        value: &Type,
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Elaborated {
+        match term {
+            Term::Variable { id, name, span } => {
+                let (type_, typed, state) =
+                    self.variable(*id, name, span.as_ref(), environment, level, state)?;
+                match state.shallow(&type_) {
+                    Type::Lazy(held) => {
+                        let state = self.unify(value, &held, environment, term.span(), state)?;
+                        Ok((Type::Lazy(held), typed, term.clone(), state))
+                    }
+                    _ => {
+                        let state = self.unify(value, &type_, environment, term.span(), state)?;
+                        Ok((
+                            Type::Lazy(Arc::new(type_)),
+                            Typed::Delay(Arc::new(typed)),
+                            Term::Delay(Arc::new(term.clone())),
+                            state,
+                        ))
+                    }
+                }
+            }
+            _ => {
+                let (found, typed, elaborated, state) =
+                    self.infer_expecting(term, value, environment, level, state)?;
+                let state = self.unify(value, &found, environment, term.span(), state)?;
                 Ok((
-                    Type::Lazy(Arc::new(inner)),
+                    Type::Lazy(Arc::new(found)),
                     Typed::Delay(Arc::new(typed)),
+                    Term::Delay(Arc::new(elaborated)),
                     state,
                 ))
-            }
-            Term::Force(inner) => {
-                let (found, typed, state) = self.infer(inner, environment, level, state)?;
-                let (value, state) = state.fresh(level);
-                let state = self.unify(
-                    &Type::Lazy(Arc::new(value.clone())),
-                    &found,
-                    environment,
-                    inner.span(),
-                    state,
-                )?;
-                Ok((value, Typed::Force(Arc::new(typed)), state))
             }
         }
+    }
+
+    /// An application.  The function's type comes first, and each argument is then checked
+    /// against its parameter's type, which delays the arguments of lazy parameters.  A
+    /// function whose type is not known to be a function type there has no lazy parameters at
+    /// this call, and since a type variable never stands for a lazy type, such a function
+    /// that turns out to have one is a type error.
+    fn application(
+        &self,
+        function: &Term,
+        arguments: &[Term],
+        span: &Option<Span>,
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Elaborated {
+        let (function_type, typed_function, elaborated_function, state) =
+            self.infer(function, environment, level, state)?;
+        let (result, typed_arguments, elaborated_arguments, state) = arguments.iter().try_fold(
+            (function_type, Vec::new(), Vec::new(), state),
+            |(function_type, typed_arguments, elaborated_arguments, state), argument| {
+                let (result, typed_argument, elaborated_argument, state) =
+                    match state.shallow(&function_type) {
+                        Type::Arrow(parameter, result) => {
+                            let (argument_type, typed_argument, elaborated_argument, state) = self
+                                .infer_expecting(argument, &parameter, environment, level, state)?;
+                            let state = self.unify(
+                                &parameter,
+                                &argument_type,
+                                environment,
+                                argument.span(),
+                                state,
+                            )?;
+                            ((*result).clone(), typed_argument, elaborated_argument, state)
+                        }
+                        Type::Variable(_) => {
+                            let (argument_type, typed_argument, elaborated_argument, state) =
+                                self.infer(argument, environment, level, state)?;
+                            let (result, state) = state.fresh(level);
+                            let expected = Type::arrow(argument_type, result.clone());
+                            let state = self.unify(
+                                &expected,
+                                &function_type,
+                                environment,
+                                function.span(),
+                                state,
+                            )?;
+                            (result, typed_argument, elaborated_argument, state)
+                        }
+                        other => {
+                            return Err(error(
+                                "not-a-function",
+                                format!(
+                                    "this is applied to an argument, but its type {} is not a function type",
+                                    state.resolve(&other)
+                                ),
+                                function.span(),
+                            ));
+                        }
+                    };
+                Ok::<_, Box<Diagnostic>>((
+                    result,
+                    typed_arguments
+                        .into_iter()
+                        .chain([typed_argument])
+                        .collect::<Vec<_>>(),
+                    elaborated_arguments
+                        .into_iter()
+                        .chain([elaborated_argument])
+                        .collect::<Vec<_>>(),
+                    state,
+                ))
+            },
+        )?;
+        Ok((
+            result,
+            Typed::Apply {
+                function: Arc::new(typed_function),
+                arguments: typed_arguments.into(),
+            },
+            Term::Apply {
+                function: Arc::new(elaborated_function),
+                arguments: elaborated_arguments.into(),
+                span: span.clone(),
+            },
+            state,
+        ))
+    }
+
+    /// A block: its groups one after another, then its body, which takes the type expected of
+    /// the block as its own.
+    fn block(
+        &self,
+        groups: &[Group],
+        body: &Term,
+        expected: Option<&Type>,
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Elaborated {
+        let (environment, typed_groups, elaborated_groups, state) = groups.iter().try_fold(
+            (environment.clone(), Vec::new(), Vec::new(), state),
+            |(environment, typed_groups, elaborated_groups, state), group| {
+                let (environment, typed_group, elaborated_group, state) =
+                    self.group(group, &environment, level, state)?;
+                Ok::<_, Box<Diagnostic>>((
+                    environment,
+                    typed_groups
+                        .into_iter()
+                        .chain([typed_group])
+                        .collect::<Vec<_>>(),
+                    elaborated_groups
+                        .into_iter()
+                        .chain([elaborated_group])
+                        .collect::<Vec<_>>(),
+                    state,
+                ))
+            },
+        )?;
+        let (type_, typed_body, elaborated_body, state) = match expected {
+            Some(expected) => self.infer_expecting(body, expected, &environment, level, state),
+            None => self.infer(body, &environment, level, state),
+        }?;
+        Ok((
+            type_,
+            Typed::Let {
+                groups: typed_groups.into(),
+                body: Arc::new(typed_body),
+            },
+            Term::Let {
+                groups: elaborated_groups.into(),
+                body: Arc::new(elaborated_body),
+            },
+            state,
+        ))
     }
 
     /// The types and elaborations of labeled terms, as a record or an update holds them.
@@ -387,14 +585,19 @@ impl Checker<'_> {
         state: State,
     ) -> Result<LabeledTypes, Box<Diagnostic>> {
         fields.iter().try_fold(
-            (Vec::new(), Vec::new(), state),
-            |(types, typed, state), (label, value)| {
-                let (field, typed_field, state) = self.infer(value, environment, level, state)?;
+            (Vec::new(), Vec::new(), Vec::new(), state),
+            |(types, typed, elaborated, state), (label, value)| {
+                let (field, typed_field, elaborated_field, state) =
+                    self.infer(value, environment, level, state)?;
                 Ok((
                     types.into_iter().chain([(label.clone(), field)]).collect(),
                     typed
                         .into_iter()
                         .chain([(label.clone(), typed_field)])
+                        .collect(),
+                    elaborated
+                        .into_iter()
+                        .chain([(label.clone(), elaborated_field)])
                         .collect(),
                     state,
                 ))
@@ -451,7 +654,7 @@ impl Checker<'_> {
         &self,
         record: &Term,
         label: &Symbol,
-        span: Option<&Span>,
+        span: &Option<Span>,
         environment: &Environment,
         level: u32,
         state: State,
@@ -460,8 +663,13 @@ impl Checker<'_> {
             error(
                 "missing-field",
                 format!("{owner} has no field `{label}`"),
-                span,
+                span.as_ref(),
             )
+        };
+        let field_term = |elaborated: Term| Term::Field {
+            record: Arc::new(elaborated),
+            label: label.clone(),
+            span: span.clone(),
         };
         match record {
             // A module's fields keep their polymorphic types
@@ -478,42 +686,57 @@ impl Checker<'_> {
                             label: label.clone(),
                             instantiation,
                         },
+                        field_term(record.clone()),
                         state,
                     )
                 })
                 .ok_or_else(|| missing(&format!("the module `{module}`"))),
             Term::PrimitiveRecord(kernel) => Primitive::of_record(*kernel)
                 .find(|(_, field)| *field == &**label)
-                .map(|(primitive, _)| self.primitive(primitive, level, state.clone()))
+                .map(|(primitive, _)| {
+                    let (type_, typed, state) = self.primitive(primitive, level, state.clone());
+                    (type_, typed, field_term(record.clone()), state)
+                })
                 .ok_or_else(|| missing(kernel.name())),
             _ => {
-                let (record_type, typed_record, state) =
+                let (record_type, typed_record, elaborated_record, state) =
                     self.infer(record, environment, level, state)?;
                 let (field, state) = state.fresh(level);
                 let (rest, state) = state.fresh_variable(level);
                 let expected = Type::record([(label.clone(), field.clone())], Some(rest));
-                let state = self.unify(&expected, &record_type, environment, span, state)?;
+                let state =
+                    self.unify(&expected, &record_type, environment, span.as_ref(), state)?;
                 Ok((
                     field,
                     Typed::Field {
                         record: Arc::new(typed_record),
                         label: label.clone(),
                     },
+                    field_term(elaborated_record),
                     state,
                 ))
             }
         }
     }
 
+    /// A lambda.  An expected function type gives its parameters their types, lazy ones
+    /// included, as far as it is known to be a function type, and the other parameters get
+    /// fresh types.  The result always gets a fresh type, which the caller unifies with the
+    /// expected one; the expected result only guides the clauses' bodies, so that a lambda
+    /// that a body returns takes the lazy parameters that follow.
     fn lambda(
         &self,
         lambda: &Lambda,
+        expected: Option<&Type>,
         environment: &Environment,
         level: u32,
         state: State,
     ) -> Elaborated {
+        let (known, expected_result) = expected.map_or((Vec::new(), None), |expected| {
+            expected_parameters(&state, expected, lambda.arity)
+        });
         let (parameters, state) =
-            (0..lambda.arity).fold((Vec::new(), state), |(parameters, state), _| {
+            (known.len()..lambda.arity).fold((known, state), |(parameters, state), _| {
                 let (parameter, state) = state.fresh(level);
                 (
                     parameters
@@ -524,18 +747,28 @@ impl Checker<'_> {
                 )
             });
         let (result, state) = state.fresh(level);
-        let (clauses, state) =
-            lambda
-                .clauses
-                .iter()
-                .try_fold((Vec::new(), state), |(clauses, state), clause| {
-                    let (typed, state) =
-                        self.clause(clause, &parameters, &result, environment, level, state)?;
-                    Ok::<_, Box<Diagnostic>>((
-                        clauses.into_iter().chain([typed]).collect::<Vec<_>>(),
-                        state,
-                    ))
-                })?;
+        let (clauses, elaborated_clauses, state) = lambda.clauses.iter().try_fold(
+            (Vec::new(), Vec::new(), state),
+            |(clauses, elaborated_clauses, state), clause| {
+                let (typed, elaborated, state) = self.clause(
+                    clause,
+                    &parameters,
+                    &result,
+                    expected_result.as_ref(),
+                    environment,
+                    level,
+                    state,
+                )?;
+                Ok::<_, Box<Diagnostic>>((
+                    clauses.into_iter().chain([typed]).collect::<Vec<_>>(),
+                    elaborated_clauses
+                        .into_iter()
+                        .chain([elaborated])
+                        .collect::<Vec<_>>(),
+                    state,
+                ))
+            },
+        )?;
         Ok((
             Type::function(parameters.clone(), result.clone()),
             Typed::Lambda(Arc::new(TypedLambda {
@@ -543,26 +776,31 @@ impl Checker<'_> {
                 result,
                 clauses,
             })),
+            Term::Lambda(Arc::new(Lambda {
+                arity: lambda.arity,
+                clauses: elaborated_clauses.into(),
+                span: lambda.span.clone(),
+            })),
             state,
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn clause(
         &self,
         clause: &Clause,
         parameters: &[Type],
         result: &Type,
+        expected_result: Option<&Type>,
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Inferred<TypedClause> {
+    ) -> Result<(TypedClause, Clause, State), Box<Diagnostic>> {
         let (variables, state) = clause.patterns.iter().zip(parameters).try_fold(
             (Vec::new(), state),
             |(variables, state), (pattern, parameter)| {
-                let (pattern_type, bound, state) =
-                    self.pattern(pattern, environment, level, state)?;
-                let state =
-                    self.unify(parameter, &pattern_type, environment, pattern.span(), state)?;
+                let (bound, state) =
+                    self.check_pattern(pattern, parameter, environment, level, state)?;
                 Ok::<_, Box<Diagnostic>>((
                     variables.into_iter().chain(bound).collect::<Vec<_>>(),
                     state,
@@ -573,34 +811,77 @@ impl Checker<'_> {
         let (inner, guard, state) = match &clause.guard {
             None => (inner, None, state),
             Some(guard) => {
-                let (guard_type, typed_guard, state) =
+                let (guard_type, typed_guard, elaborated_guard, state) =
                     self.infer(&guard.expression, &inner, level, state)?;
-                let (pattern_type, bound, state) =
-                    self.pattern(&guard.pattern, environment, level, state)?;
-                let state = self.unify(
-                    &pattern_type,
-                    &guard_type,
-                    environment,
-                    guard.expression.span(),
-                    state,
-                )?;
+                let (bound, state) =
+                    self.check_pattern(&guard.pattern, &guard_type, environment, level, state)?;
                 (
                     inner.with_variables(&bound),
-                    Some((typed_guard, guard.pattern.clone())),
+                    Some((typed_guard, elaborated_guard, guard.pattern.clone())),
                     state,
                 )
             }
         };
-        let (body, typed_body, state) = self.infer(&clause.body, &inner, level, state)?;
+        let (body, typed_body, elaborated_body, state) = match expected_result {
+            Some(expected) => self.infer_expecting(&clause.body, expected, &inner, level, state),
+            None => self.infer(&clause.body, &inner, level, state),
+        }?;
         let state = self.unify(result, &body, environment, clause.body.span(), state)?;
+        let (typed_guard, elaborated_guard) = guard
+            .map(|(typed, elaborated, pattern)| {
+                (
+                    (typed, pattern.clone()),
+                    Guard {
+                        expression: elaborated,
+                        pattern,
+                    },
+                )
+            })
+            .unzip();
         Ok((
             TypedClause {
                 patterns: clause.patterns.clone(),
-                guard,
+                guard: typed_guard,
                 body: typed_body,
+            },
+            Clause {
+                patterns: clause.patterns.clone(),
+                guard: elaborated_guard,
+                body: Arc::new(elaborated_body),
+                span: clause.span.clone(),
             },
             state,
         ))
+    }
+
+    /// The variables a pattern binds where a value of the expected type is matched.  A
+    /// variable takes the expected type itself, which may be lazy, and since matching any
+    /// other pattern would force a lazy value, only a variable or `_` can match one.
+    fn check_pattern(
+        &self,
+        pattern: &Pattern,
+        expected: &Type,
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Inferred<Vec<(VariableId, Type)>> {
+        match pattern {
+            Pattern::Variable { id, .. } => Ok((vec![(*id, expected.clone())], state)),
+            Pattern::Wildcard(_) => Ok((Vec::new(), state)),
+            _ if matches!(state.shallow(expected), Type::Lazy(_)) => Err(Box::new(
+                Diagnostic::error(
+                    "lazy-pattern",
+                    "a lazy value can only be matched by a variable or `_`, since matching it would force it",
+                )
+                .at_optional(pattern.span().cloned())
+                .with_hint("bind the value to a name and match on the name, which forces it"),
+            )),
+            _ => {
+                let (found, bound, state) = self.pattern(pattern, environment, level, state)?;
+                let state = self.unify(expected, &found, environment, pattern.span(), state)?;
+                Ok((bound, state))
+            }
+        }
     }
 
     /// A pattern's type and the variables it binds.
@@ -634,32 +915,32 @@ impl Checker<'_> {
                     )
                 })?;
                 let (constructor_type, state) = state.instantiate(scheme, level);
+                // Each field's pattern is checked against the field's type, so that a lazy
+                // field binds its thunk
                 arguments.iter().try_fold(
                     (constructor_type, Vec::new(), state),
-                    |(constructor_type, variables, state), argument| {
-                        let (argument_type, bound, state) =
-                            self.pattern(argument, environment, level, state)?;
-                        match state.shallow(&constructor_type) {
-                            Type::Arrow(parameter, result) => {
-                                let state = self.unify(
-                                    &parameter,
-                                    &argument_type,
-                                    environment,
-                                    argument.span(),
-                                    state,
-                                )?;
-                                Ok((
-                                    (*result).clone(),
-                                    variables.into_iter().chain(bound).collect(),
-                                    state,
-                                ))
-                            }
-                            _ => Err(error(
-                                "constructor-arity",
-                                format!("the constructor `{}` takes fewer patterns", info.name),
-                                span.as_ref(),
-                            )),
+                    |(constructor_type, variables, state), argument| match state
+                        .shallow(&constructor_type)
+                    {
+                        Type::Arrow(parameter, result) => {
+                            let (bound, state) = self.check_pattern(
+                                argument,
+                                &parameter,
+                                environment,
+                                level,
+                                state,
+                            )?;
+                            Ok((
+                                (*result).clone(),
+                                variables.into_iter().chain(bound).collect(),
+                                state,
+                            ))
                         }
+                        _ => Err(error(
+                            "constructor-arity",
+                            format!("the constructor `{}` takes fewer patterns", info.name),
+                            span.as_ref(),
+                        )),
                     },
                 )
             }
@@ -770,9 +1051,12 @@ impl Checker<'_> {
                     |(fields_by_type, constructors, state), constructor| {
                         let (fields, state) = constructor.fields.iter().try_fold(
                             (Vec::new(), state),
-                            |(fields, state), field| {
+                            |(fields, state), written| {
                                 let (field, state, _) =
-                                    conversion.convert(field, state, Names::new())?;
+                                    conversion.convert(written, state, Names::new())?;
+                                if !lazy_in_place(&field, true) {
+                                    return Err(misplaced_lazy(written.span()));
+                                }
                                 Ok::<_, Box<Diagnostic>>((
                                     fields.into_iter().chain([field]).collect::<Vec<_>>(),
                                     state,
@@ -832,15 +1116,16 @@ impl Checker<'_> {
     }
 
     /// Infers a recursive group and adds its definitions to the environment, generalized.
-    /// The elaborated group holds the constructors it declares and its definitions in the
-    /// order of their dependencies.
+    /// The typed group holds the constructors it declares and its definitions in the order of
+    /// their dependencies, and the elaborated group is the group with its delays and forces,
+    /// its definitions in their places.
     pub(crate) fn group(
         &self,
         group: &Group,
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Result<(Environment, TypedGroup, State), Box<Diagnostic>> {
+    ) -> Result<(Environment, TypedGroup, Group, State), Box<Diagnostic>> {
         let (environment, state) = self.data(&group.data, environment, state)?;
         let constructors = group
             .data
@@ -861,6 +1146,9 @@ impl Checker<'_> {
                 let (type_, state, names) = self
                     .conversion(&environment, &parameters, Unbound::Variable, inner)
                     .convert(&signature.annotation, state, Names::new())?;
+                if !lazy_in_place(&type_, false) {
+                    return Err(misplaced_lazy(signature.annotation.span()));
+                }
                 let scheme = state.generalize(&type_, level);
                 let ordered_names: Vec<Symbol> = scheme
                     .quantified
@@ -881,7 +1169,7 @@ impl Checker<'_> {
                 Ok::<_, Box<Diagnostic>>((signatures, state))
             },
         )?;
-        let definitions: Vec<&meta_lisp_resolver::Definition> =
+        let definitions: Vec<&Definition> =
             group.functions.iter().chain(group.values.iter()).collect();
         // Every definition can use the ones with signatures at their declared types
         let environment = signatures
@@ -889,43 +1177,69 @@ impl Checker<'_> {
             .fold(environment, |environment, (id, (scheme, _, _))| {
                 environment.with_value(*id, scheme.clone())
             });
-        let (environment, typed_definitions, state) =
-            dependency_components(&definitions, &signatures)
+        let (environment, checked, state) = dependency_components(&definitions, &signatures)
+            .iter()
+            .try_fold(
+                (environment, Vec::new(), state),
+                |(environment, checked, state), component| {
+                    let (environment, typed, state) =
+                        self.component(component, &signatures, &environment, level, state)?;
+                    Ok::<_, Box<Diagnostic>>((
+                        environment,
+                        checked.into_iter().chain(typed).collect::<Vec<_>>(),
+                        state,
+                    ))
+                },
+            )?;
+        let elaborated = |definitions: &[Definition]| {
+            definitions
                 .iter()
-                .try_fold(
-                    (environment, Vec::new(), state),
-                    |(environment, typed_definitions, state), component| {
-                        let (environment, typed, state) =
-                            self.component(component, &signatures, &environment, level, state)?;
-                        Ok::<_, Box<Diagnostic>>((
-                            environment,
-                            typed_definitions
-                                .into_iter()
-                                .chain(typed)
-                                .collect::<Vec<_>>(),
-                            state,
-                        ))
-                    },
-                )?;
+                .map(|definition| {
+                    checked
+                        .iter()
+                        .find(|(typed, _)| typed.id == definition.id)
+                        .map(|(_, value)| Definition {
+                            value: value.clone(),
+                            ..definition.clone()
+                        })
+                        .ok_or_else(|| {
+                            error(
+                                "internal",
+                                format!("the definition of `{}` has no type", definition.name),
+                                definition.span.as_ref(),
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let elaborated_group = Group {
+            functions: elaborated(&group.functions)?,
+            values: elaborated(&group.values)?,
+            data: group.data.clone(),
+            signatures: group.signatures.clone(),
+        };
         Ok((
             environment,
             TypedGroup {
                 constructors,
-                definitions: typed_definitions,
+                definitions: checked.into_iter().map(|(typed, _)| typed).collect(),
             },
+            elaborated_group,
             state,
         ))
     }
 
-    /// Infers definitions that depend on each other, and generalizes them together.
+    /// Infers definitions that depend on each other, and generalizes them together.  A
+    /// definition with a signature is checked against it, which gives a lambda its lazy
+    /// parameters.  Each definition comes back typed and with its elaborated value.
     fn component(
         &self,
-        definitions: &[&meta_lisp_resolver::Definition],
+        definitions: &[&Definition],
         signatures: &Signatures,
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Result<(Environment, Vec<TypedDefinition>, State), Box<Diagnostic>> {
+    ) -> Result<(Environment, Vec<CheckedDefinition>, State), Box<Diagnostic>> {
         let environment = environment.clone();
         let inner = level + 1;
         let (assumed, state) = definitions.iter().fold(
@@ -956,11 +1270,11 @@ impl Checker<'_> {
                     }
                 });
         let (state, rigid_checks, values) = definitions.iter().try_fold((state, Vec::new(), Vec::new()), |(state, rigid_checks, values), definition| {
-            let (found, typed, state) = self.infer(&definition.value, &recursive, inner, state)?;
-            let values = values.into_iter().chain([typed]).collect::<Vec<_>>();
             match (signatures.get(&definition.id), assumed.get(&definition.id)) {
                 (Some((scheme, names, span)), _) => {
                     let (expected, rigids, state) = state.skolemize(scheme, names);
+                    let (found, typed, elaborated, state) =
+                        self.infer_expecting(&definition.value, &expected, &recursive, inner, state)?;
                     let state = self
                         .unify(&expected, &found, &environment, definition.span.as_ref().or(span.as_ref()), state)
                         .map_err(|problem| {
@@ -969,13 +1283,21 @@ impl Checker<'_> {
                                 definition.name
                             )))
                         })?;
-                    Ok::<_, Box<Diagnostic>>((state, rigid_checks.into_iter().chain([(definition.id, rigids)]).collect::<Vec<_>>(), values))
+                    Ok::<_, Box<Diagnostic>>((
+                        state,
+                        rigid_checks.into_iter().chain([(definition.id, rigids)]).collect::<Vec<_>>(),
+                        values.into_iter().chain([(typed, elaborated)]).collect::<Vec<_>>(),
+                    ))
                 }
-                (None, Some(assumption)) => {
-                    let state = self.unify(assumption, &found, &environment, definition.span.as_ref(), state)?;
-                    Ok((state, rigid_checks, values))
+                (None, assumption) => {
+                    let (found, typed, elaborated, state) =
+                        self.infer(&definition.value, &recursive, inner, state)?;
+                    let state = match assumption {
+                        Some(assumption) => self.unify(assumption, &found, &environment, definition.span.as_ref(), state)?,
+                        None => state,
+                    };
+                    Ok((state, rigid_checks, values.into_iter().chain([(typed, elaborated)]).collect()))
                 }
-                (None, None) => Ok((state, rigid_checks, values)),
             }
         })?;
         let rigids_of = |id: VariableId| {
@@ -1019,28 +1341,64 @@ impl Checker<'_> {
         let typed = definitions
             .iter()
             .zip(values)
-            .filter_map(|(definition, value)| {
-                generalized
-                    .values
-                    .get(&definition.id)
-                    .map(|scheme| TypedDefinition {
-                        id: definition.id,
-                        name: definition.name.clone(),
-                        scheme: scheme.clone(),
-                        rigids: rigids_of(definition.id),
-                        value,
-                    })
+            .filter_map(|(definition, (value, elaborated))| {
+                generalized.values.get(&definition.id).map(|scheme| {
+                    (
+                        TypedDefinition {
+                            id: definition.id,
+                            name: definition.name.clone(),
+                            scheme: scheme.clone(),
+                            rigids: rigids_of(definition.id),
+                            value,
+                        },
+                        elaborated,
+                    )
+                })
             })
             .collect();
         Ok((generalized, typed, state))
     }
 }
 
-/// The types of labeled terms with their labels, their elaborations, and the state after them.
-type LabeledTypes = (Vec<(Symbol, Type)>, Vec<(Symbol, Typed)>, State);
+/// The types of labeled terms with their labels, their typed and elaborated terms, and the
+/// state after them.
+type LabeledTypes = (
+    Vec<(Symbol, Type)>,
+    Vec<(Symbol, Typed)>,
+    Vec<(Symbol, Term)>,
+    State,
+);
 
-/// A term's type, its elaboration, and the state after it.
-pub(crate) type Elaborated = Result<(Type, Typed, State), Box<Diagnostic>>;
+/// A term's type, its typed elaboration, the term with its delays and forces, and the state
+/// after it.
+pub(crate) type Elaborated = Result<(Type, Typed, Term, State), Box<Diagnostic>>;
+
+/// The parameter types that an expected type gives a lambda of `arity` parameters, as far as
+/// it is known to be a function type, and the type it expects of the lambda's result when it
+/// gives them all.
+fn expected_parameters(state: &State, expected: &Type, arity: usize) -> (Vec<Type>, Option<Type>) {
+    (0..arity)
+        .try_fold(
+            (Vec::new(), expected.clone()),
+            |(parameters, expected), _| match state.shallow(&expected) {
+                Type::Arrow(parameter, result) => Ok((
+                    parameters
+                        .into_iter()
+                        .chain([(*parameter).clone()])
+                        .collect::<Vec<_>>(),
+                    (*result).clone(),
+                )),
+                _ => Err(parameters),
+            },
+        )
+        .map_or_else(
+            |parameters| (parameters, None),
+            |(parameters, result)| (parameters, Some(result)),
+        )
+}
+
+/// A definition typed, and its value with its delays and forces.
+type CheckedDefinition = (TypedDefinition, Term);
 
 /// The scheme of each definition with a signature, the names of its variables, and where
 /// the signature is.
@@ -1103,9 +1461,9 @@ fn references(term: &Term) -> Vec<VariableId> {
 /// each after the components it depends on.  A use of a definition with a signature is not a
 /// dependency, since the signature already gives its type.
 fn dependency_components<'group>(
-    definitions: &[&'group meta_lisp_resolver::Definition],
+    definitions: &[&'group Definition],
     signatures: &Signatures,
-) -> Vec<Vec<&'group meta_lisp_resolver::Definition>> {
+) -> Vec<Vec<&'group Definition>> {
     use std::collections::BTreeSet;
     let ids: BTreeSet<VariableId> = definitions.iter().map(|definition| definition.id).collect();
     let edges: StandardMap<VariableId, BTreeSet<VariableId>> = definitions
@@ -1138,16 +1496,13 @@ fn dependency_components<'group>(
     let together = |first: VariableId, second: VariableId| {
         first == second || (reach[&first].contains(&second) && reach[&second].contains(&first))
     };
-    let components: Vec<Vec<&meta_lisp_resolver::Definition>> =
+    let components: Vec<Vec<&Definition>> =
         definitions
             .iter()
             .fold(Vec::new(), |components, definition| {
-                if components
-                    .iter()
-                    .any(|component: &Vec<&meta_lisp_resolver::Definition>| {
-                        component.iter().any(|member| member.id == definition.id)
-                    })
-                {
+                if components.iter().any(|component: &Vec<&Definition>| {
+                    component.iter().any(|member| member.id == definition.id)
+                }) {
                     components
                 } else {
                     let component = definitions
@@ -1162,11 +1517,7 @@ fn dependency_components<'group>(
     (0..components.len())
         .fold(
             (Vec::new(), BTreeSet::new()),
-            |(ordered, placed): (
-                Vec<Vec<&meta_lisp_resolver::Definition>>,
-                BTreeSet<VariableId>,
-            ),
-             _| {
+            |(ordered, placed): (Vec<Vec<&Definition>>, BTreeSet<VariableId>), _| {
                 let ready = components.iter().find(|component| {
                     component.iter().all(|member| !placed.contains(&member.id))
                         && component.iter().all(|member| {

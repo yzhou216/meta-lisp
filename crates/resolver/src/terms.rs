@@ -61,9 +61,10 @@ pub enum Term {
         splices: Arc<[Term]>,
         span: Option<Span>,
     },
-    /// An argument passed to a lazy parameter, evaluated when it is first forced
+    /// An argument passed to a lazy parameter or field, evaluated when it is first forced,
+    /// which the type checker inserts
     Delay(Arc<Term>),
-    /// A use of a lazy parameter
+    /// A use of a lazy value where a value is needed, which the type checker inserts
     Force(Arc<Term>),
 }
 
@@ -204,6 +205,4 @@ pub struct ResolvedModule {
     pub groups: Arc<[Group]>,
     pub body: Term,
     pub bindings: BindingTable,
-    /// Lazy parameters of the module's own functions
-    pub lazy: crate::LazyTable,
 }

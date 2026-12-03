@@ -49,6 +49,35 @@ fn error(code: &'static str, message: impl Into<String>, span: Option<&Span>) ->
 /// How deep alias expansion goes before giving up, which only a cyclic alias reaches.
 const ALIAS_DEPTH: usize = 64;
 
+/// Whether `Lazy` appears in a written type only where it may: as the type of a function's
+/// parameter, and as the whole type of a constructor's field, which `lazy_here` allows.  It
+/// is never the argument of a type constructor, a record field, a function's result, the
+/// type of a definition or the inner type of another `Lazy`.
+pub(crate) fn lazy_in_place(type_: &Type, lazy_here: bool) -> bool {
+    match type_ {
+        Type::Lazy(inner) => lazy_here && lazy_in_place(inner, false),
+        Type::Arrow(parameter, result) => {
+            lazy_in_place(parameter, true) && lazy_in_place(result, false)
+        }
+        Type::Constant(_, arguments) => arguments
+            .iter()
+            .all(|argument| lazy_in_place(argument, false)),
+        Type::Record(row) => row.fields.values().all(|field| lazy_in_place(field, false)),
+        Type::Variable(_) | Type::Rigid(_) => true,
+    }
+}
+
+/// The error for a written type with `Lazy` where it may not be.
+pub(crate) fn misplaced_lazy(span: Option<&Span>) -> Box<Diagnostic> {
+    Box::new(
+        Diagnostic::error(
+            "lazy-position",
+            "`Lazy` can only be the type of a function's parameter or of a constructor's field",
+        )
+        .at_optional(span.cloned()),
+    )
+}
+
 impl Conversion<'_> {
     pub(crate) fn convert(&self, syntax: &TypeSyntax, state: State, names: Names) -> Converted {
         self.convert_at(syntax, state, names, 0)
