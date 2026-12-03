@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "meta-lisp-generator"
+description = "Random well-typed kernel programs for differential testing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "generate-kernel-programs"
+path = "src/bin/generate-kernel-programs.rs"
+
+[dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

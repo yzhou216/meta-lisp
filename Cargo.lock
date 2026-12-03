@@ -553,6 +553,8 @@ dependencies = [
  "insta",
  "meta-lisp-diagnostics",
  "meta-lisp-driver",
+ "meta-lisp-generator",
+ "proptest",
 ]
 
 [[package]]
@@ -611,6 +613,13 @@ dependencies = [
  "meta-lisp-reader",
  "meta-lisp-tree",
  "serde",
+]
+
+[[package]]
+name = "meta-lisp-generator"
+version = "0.1.0"
+dependencies = [
+ "proptest",
 ]
 
 [[package]]

@@ -33,6 +33,7 @@ meta-lisp-diagnostics = { path = "crates/diagnostics" }
 meta-lisp-driver = { path = "crates/driver" }
 meta-lisp-evaluator = { path = "crates/evaluator" }
 meta-lisp-expander = { path = "crates/expander" }
+meta-lisp-generator = { path = "crates/generator" }
 meta-lisp-kernel = { path = "crates/kernel" }
 meta-lisp-lowering = { path = "crates/lowering" }
 meta-lisp-notation = { path = "crates/notation" }
