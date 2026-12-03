@@ -12,6 +12,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+miette.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

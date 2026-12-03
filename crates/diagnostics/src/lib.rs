@@ -4,8 +4,10 @@
 
 //! Source files, spans into them, and the diagnostics that every stage of the compiler reports.
 //! Diagnostics are plain values: a stage returns them next to its result, and only the
-//! command-line tool prints them.
+//! command-line tool prints them.  They implement the `miette` protocol, so any of its report
+//! handlers can draw them; the command-line tool chooses which.
 
+mod reporting;
 mod serialization;
 
 use std::{fmt, sync::Arc};
@@ -163,8 +165,9 @@ impl fmt::Display for Severity {
     }
 }
 
-/// A problem found in a program.  The code is a stable, spelled-out identifier such as
-/// `unreachable-clause`, which tests match on.
+/// A problem found in a program, or met by the tool while it compiles one.  The code is a
+/// stable, spelled-out identifier such as `unreachable-clause`, which tests match on.  The
+/// notes explain what the span shows, and the hint suggests a change.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
@@ -250,12 +253,6 @@ impl Diagnostic {
             .chain(hint)
             .collect::<Vec<_>>()
             .join("\n")
-    }
-}
-
-impl fmt::Display for Diagnostic {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.render())
     }
 }
 

@@ -19,6 +19,7 @@ clap = { version = "4.6", features = ["derive"] }
 imbl = { version = "7.0", features = ["serde"] }
 insta = "1.49"
 malachite = "0.15"
+miette = { version = "7.6", default-features = false }
 num-bigint = "0.4"
 num-integer = "0.1"
 num-traits = "0.2"
