@@ -8,6 +8,7 @@ version = 1
 path = [
   "Cargo.lock",
   "flake.lock",
+  "fuzz/Cargo.lock",
   "model/lake-manifest.json",
   "model/lean-toolchain",
 ]

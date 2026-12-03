@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# The fuzz targets, a workspace of their own that cargo-fuzz builds with nightly Rust and the
+# sanitizers.  The compiler's workspace excludes this directory.
+
+[package]
+name = "meta-lisp-fuzz"
+description = "Fuzz targets for the Meta Lisp reader, notation parser and formatter"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+meta-lisp-diagnostics = { path = "../crates/diagnostics" }
+meta-lisp-driver = { path = "../crates/driver" }
+meta-lisp-expander = { path = "../crates/expander" }
+meta-lisp-kernel = { path = "../crates/kernel" }
+meta-lisp-reader = { path = "../crates/reader" }
+meta-lisp-tree = { path = "../crates/tree" }
+# The graphical handler that `mlisp` draws diagnostics with
+miette = { version = "7.6", default-features = false, features = [
+  "fancy-no-backtrace",
+] }
+
+[workspace]
+members = ["."]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "read-kernel"
+path = "fuzz_targets/read-kernel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "read-standard"
+path = "fuzz_targets/read-standard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "parse-standard"
+path = "fuzz_targets/parse-standard.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "format-idempotent"
+path = "fuzz_targets/format-idempotent.rs"
+test = false
+doc = false
+bench = false

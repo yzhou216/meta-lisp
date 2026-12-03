@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# What cargo-fuzz builds and finds, and the corpora that the seed script and the fuzzers write
+/target
+/corpus
+/artifacts
+/coverage
