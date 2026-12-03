@@ -333,7 +333,8 @@ inductive Outcome where
   | malformed (message : String)
   deriving Repr, Inhabited
 
-/-- Reads a certificate and type checks it. -/
+/-- Reads a certificate and type checks it.  Its data types must be well formed, with fields that
+mention only their type's parameters, since type safety assumes it. -/
 def check (text : String) : Outcome :=
   match Sexp.read text with
   | .error message => .malformed message
@@ -343,6 +344,11 @@ def check (text : String) : Outcome :=
     | .error (.unsupported reason) => .skipped reason
     | .error (.illTyped message) => .failed message
     | .ok (context, term) =>
+      match context.data.find? (!·.wellFormed) with
+      | some type =>
+        .failed s!"a field of the data type `{type.name}` mentions a type variable that is not \
+          one of its parameters"
+      | none =>
       match infer context term with
       | some type => .checked type
       | none =>
@@ -385,6 +391,16 @@ def fails (text : String) : Bool :=
 #guard fails "(%let ((%assume same (%forall ((%equatable a)) (%arrow a (%arrow a %integer)))))
   ((%at same (%arrow %integer %integer)) (%lambda (%integer) %integer (%clause (x) x))
     (%lambda (%integer) %integer (%clause (x) x))))"
+
+-- A data type whose field mentions a variable that is not a parameter is not well formed
+#guard fails "(%let ((%data Box () (Box a))) (%at Box))"
+
+-- A definition cannot generalize a type variable that its context fixes: inside a function
+-- whose parameter has the type `a`, a value equal to the parameter has the type `a` only
+#guard fails "(%let ((%define f (%forall (a) (%arrow a %integer))
+  (%lambda (a) %integer (%clause (x)
+    (%let ((%define y (%forall (a) a) x)) (%integer.add (%at y %integer) 1))))))
+  (%at f %string))"
 
 -- Comparing data types, or-patterns and open records are outside the core
 #guard skips "(%let ((%data Unit () Unit)) ((%at %equal Unit) Unit Unit))"
