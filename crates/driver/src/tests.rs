@@ -1304,6 +1304,32 @@ fn formatting_keeps_aliases_as_written() {
     );
 }
 
+/// The pair type and the function types of a type alias are written in each surface's own
+/// spelling.
+#[test]
+fn type_aliases_keep_their_spelling() {
+    let standard = "type Table key value = List (key, value)
+type Triple a = (a, a, a)
+type Binary a = a → a → a
+main = 1
+";
+    assert_eq!(assert_formats(Surface::Standard, standard), standard);
+    let lisp = "(type-alias (Binary a) (→ a a a))\n(type-alias (Nested a) (→ a (→ a a)))\n(define main 1)\n";
+    assert_eq!(assert_formats(Surface::Lisp, lisp), lisp);
+    assert_eq!(
+        converted(&compiled_in(Surface::Lisp, lisp), Surface::Standard),
+        "type Binary a = a → a → a\ntype Nested a = a → a → a\nmain = 1\n"
+    );
+    assert_eq!(
+        converted(&compiled_in(Surface::Standard, standard), Surface::Lisp),
+        "(type-alias (Table key value) (List (_,_ key value)))
+(type-alias (Triple a) (_,_ a (_,_ a a)))
+(type-alias (Binary a) (→ a a a))
+(define main 1)
+"
+    );
+}
+
 #[test]
 fn lisp_arithmetic_and_logic_are_variadic() {
     assert_eq!(

@@ -11,10 +11,6 @@
 # Comments that the Lisp printer moves
 tour.md#the-lisp-surface-and-mixing-surfaces:1  unformatted  the Lisp printer moves a comment at the end of a line inside a form to the end of the form
 
-# Other layout that the printers do not keep
-prelude.md#type-declarations:2  unformatted  the printer writes the pair type (key, value) as _,_ key value
-types.md#version-1:2  unformatted  the Lisp printer writes the arrows of a record type as %arrow
-
 # Kernel and prelude
 kernel.md#the-kernel-module:1  fails  the module import "kernel" returns has no primitive records, so Kernel.%integer is missing
 prelude.md#overriding-the-prelude:1  fails  the prelude is not bound as Standard, so Standard.(x + y) cannot reach it

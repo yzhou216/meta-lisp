@@ -578,7 +578,7 @@ impl Printer<'_> {
             }
             Fragment::Step {
                 form, syntax, span, ..
-            } => step(form, syntax, span.as_ref())?,
+            } => step(form, syntax, span.as_ref(), self.mode)?,
         };
         Ok(match printed {
             Some(text) => Some(with_unplaced(text, comments, indent, MARKER)),
@@ -1701,7 +1701,7 @@ impl Printer<'_> {
 
 /// A step in the standard surface's spelling.  Opening the Lisp notation is left out, since
 /// the rest of the file is now written in this surface.
-fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<String>> {
+fn step(form: &str, syntax: &Syntax, span: Option<&Span>, mode: Mode) -> Outcome<Option<String>> {
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
         ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
@@ -1731,7 +1731,7 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Stri
             };
             Ok(Some(format!(
                 "type {header} = {}",
-                raw_type(existing, Position::Line)
+                raw_type(existing, Position::Line, mode)
             )))
         }
         _ => Err(unconvertible(&format!("the `{form}` line"), span)),
@@ -1756,23 +1756,57 @@ fn module_expression(module: &Syntax) -> String {
     }
 }
 
-/// A raw tree read as a type, as the right side of a type alias holds it.
-fn raw_type(syntax: &Syntax, position: Position) -> String {
+/// The parts of a raw pair type, `(a, b)`, with a pair in its last part taken apart too, as
+/// `,` is right associative.
+fn raw_pair_parts(syntax: &Syntax) -> Vec<&Syntax> {
     match syntax.as_group() {
-        Some([head, parameter, result]) if head.is_name("_→_") || head.is_name("→") => wrapped(
-            format!(
-                "{} → {}",
-                raw_type(parameter, Position::Operand(Neighbors::default())),
-                raw_type(result, Position::Line)
-            ),
-            position != Position::Line,
+        Some([head, first, rest]) if head.is_name("_,_") => {
+            std::iter::once(first).chain(raw_pair_parts(rest)).collect()
+        }
+        _ => vec![syntax],
+    }
+}
+
+/// A raw tree read as a type, as the right side of a type alias holds it.  A conversion writes
+/// the kernel's arrow, which the Lisp surface's `→` expands to, as `→` too, while formatting
+/// keeps a `%arrow` written as such, as the prelude's definition of `_→_` is.
+fn raw_type(syntax: &Syntax, position: Position, mode: Mode) -> String {
+    match syntax.as_group() {
+        // The kernel's arrow takes any number of types and nests to the right
+        Some([head, types @ .., result])
+            if (head.is_name("_→_") || head.is_name("→")) && types.len() == 1
+                || head.is_name("%arrow") && !types.is_empty() && mode == Mode::Convert =>
+        {
+            wrapped(
+                types
+                    .iter()
+                    .map(|parameter| {
+                        raw_type(parameter, Position::Operand(Neighbors::default()), mode)
+                    })
+                    .chain([raw_type(result, Position::Line, mode)])
+                    .collect::<Vec<_>>()
+                    .join(" → "),
+                position != Position::Line,
+            )
+        }
+        Some([head, _, _]) if head.is_name("_,_") => format!(
+            "({})",
+            raw_pair_parts(syntax)
+                .into_iter()
+                .map(|part| raw_type(part, Position::Delimited, mode))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         Some([head, fields @ ..]) if head.is_name("%record") => {
             let fields = fields
                 .iter()
                 .map(|field| match field.as_group() {
                     Some([label, annotation]) => {
-                        format!("{} : {}", raw(label), raw_type(annotation, Position::Line))
+                        format!(
+                            "{} : {}",
+                            raw(label),
+                            raw_type(annotation, Position::Line, mode)
+                        )
                     }
                     _ => raw(field),
                 })
@@ -1795,6 +1829,7 @@ fn raw_type(syntax: &Syntax, position: Position) -> String {
                     } else {
                         Position::Argument
                     },
+                    mode,
                 )
             })),
             position == Position::Argument,

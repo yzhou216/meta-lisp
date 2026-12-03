@@ -368,7 +368,7 @@ impl Printer<'_> {
             ]))),
             Fragment::Step {
                 form, syntax, span, ..
-            } => step(form, syntax, span.as_ref()),
+            } => step(form, syntax, span.as_ref(), self.mode),
         }
     }
 
@@ -802,7 +802,7 @@ fn arrow_parts(syntax: &TypeSyntax) -> Vec<&TypeSyntax> {
 
 /// A step in the Lisp surface's spelling.  Opening the Lisp notation is left out, since the
 /// whole file is now written in it.
-fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Sexp>> {
+fn step(form: &str, syntax: &Syntax, span: Option<&Span>, mode: Mode) -> Outcome<Option<Sexp>> {
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
         ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
@@ -829,9 +829,11 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>) -> Outcome<Option<Sexp
         {
             Ok(Some(list([atom("alias"), raw(new), raw(existing)])))
         }
-        ("%alias", [_, new, existing]) => {
-            Ok(Some(list([atom("type-alias"), raw(new), raw(existing)])))
-        }
+        ("%alias", [_, new, existing]) => Ok(Some(list([
+            atom("type-alias"),
+            raw(new),
+            raw_type(existing, mode),
+        ]))),
         _ => Err(unconvertible(&format!("the `{form}` line"), span)),
     }
 }
@@ -841,6 +843,50 @@ fn module_expression(module: &Syntax) -> Sexp {
     match module.as_group() {
         Some([head, path]) if head.is_name("%import") => list([atom("import"), raw(path)]),
         _ => raw(module),
+    }
+}
+
+/// A raw tree read as a type, as the right side of a type alias holds it, with the kernel's
+/// arrow written as the Lisp surface's `→`, which expands to it with the same types.  A
+/// conversion writes the standard surface's `_→_` with `→` too, taking in a function type to
+/// its right, as `(→ a b c)` does.
+fn raw_type(syntax: &Syntax, mode: Mode) -> Sexp {
+    let each = |items: &[Syntax]| {
+        items
+            .iter()
+            .map(|item| raw_type(item, mode))
+            .collect::<Vec<_>>()
+    };
+    match syntax.as_group() {
+        Some([head, types @ ..]) if head.is_name("%arrow") => {
+            list(std::iter::once(atom("→")).chain(each(types)))
+        }
+        Some([head, _, _])
+            if (head.is_name("_→_") || head.is_name("→")) && mode == Mode::Convert =>
+        {
+            list(
+                std::iter::once(atom("→")).chain(
+                    raw_arrow_parts(syntax)
+                        .into_iter()
+                        .map(|part| raw_type(part, mode)),
+                ),
+            )
+        }
+        Some(items) => list(each(items)),
+        None => raw(syntax),
+    }
+}
+
+/// The parameters and the result of a raw function type of the standard surface, with a
+/// result that is itself a function type taken apart too.
+fn raw_arrow_parts(syntax: &Syntax) -> Vec<&Syntax> {
+    match syntax.as_group() {
+        Some([head, parameter, result]) if head.is_name("_→_") || head.is_name("→") => {
+            std::iter::once(parameter)
+                .chain(raw_arrow_parts(result))
+                .collect()
+        }
+        _ => vec![syntax],
     }
 }
 
