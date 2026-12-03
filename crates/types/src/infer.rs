@@ -53,6 +53,35 @@ impl Environment {
         }
     }
 
+    /// The environment with every scheme in it canonical, as `Scheme::canonical` makes it.
+    pub fn canonical(&self) -> Self {
+        let canonical_schemes = |record: &OrdMap<Symbol, Scheme>| {
+            record
+                .iter()
+                .map(|(name, scheme)| (name.clone(), scheme.canonical()))
+                .collect::<OrdMap<_, _>>()
+        };
+        Self {
+            values: self
+                .values
+                .iter()
+                .map(|(id, scheme)| (*id, scheme.canonical()))
+                .collect(),
+            constructors: self
+                .constructors
+                .iter()
+                .map(|(id, scheme)| (*id, scheme.canonical()))
+                .collect(),
+            admission: self.admission.clone(),
+            arities: self.arities.clone(),
+            modules: self
+                .modules
+                .iter()
+                .map(|(id, record)| (id.clone(), canonical_schemes(record)))
+                .collect(),
+        }
+    }
+
     /// The environment with a compiled module's record.
     pub fn with_module(&self, id: ModuleId, record: OrdMap<Symbol, Scheme>) -> Self {
         Self {

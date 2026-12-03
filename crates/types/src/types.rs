@@ -117,6 +117,68 @@ impl Scheme {
             body,
         }
     }
+
+    /// The scheme with its variables numbered from 0 in the order they first appear in its
+    /// body, so that two schemes that differ only in how inference happened to number their
+    /// variables are equal.  Inference numbers variables across a whole module, so an edit to
+    /// one definition renumbers the schemes of the definitions after it; the cache compares
+    /// canonical schemes to tell whether the module's importers could see a change.
+    pub fn canonical(&self) -> Scheme {
+        let order = self.quantified.iter().fold(
+            appearances(&self.body, Vec::new()),
+            |order, (variable, _)| {
+                if order.contains(variable) {
+                    order
+                } else {
+                    order.into_iter().chain([*variable]).collect()
+                }
+            },
+        );
+        let numbers = order
+            .iter()
+            .zip(0..)
+            .map(|(variable, number)| (*variable, TypeVariable(number)))
+            .collect::<HashMap<_, _>>();
+        let quantified = self
+            .quantified
+            .iter()
+            .map(|(variable, equality)| (numbers[variable], *equality))
+            .collect::<Vec<_>>();
+        let mut sorted = quantified;
+        sorted.sort();
+        Scheme {
+            quantified: sorted.into(),
+            body: renumbered(&self.body, &numbers),
+        }
+    }
+}
+
+/// A type with its variables renumbered.
+fn renumbered(type_: &Type, numbers: &HashMap<TypeVariable, TypeVariable>) -> Type {
+    let number = |variable: &TypeVariable| numbers.get(variable).copied().unwrap_or(*variable);
+    match type_ {
+        Type::Variable(variable) => Type::Variable(number(variable)),
+        Type::Rigid(rigid) => Type::Rigid(rigid.clone()),
+        Type::Constant(constant, arguments) => Type::Constant(
+            constant.clone(),
+            arguments
+                .iter()
+                .map(|argument| renumbered(argument, numbers))
+                .collect(),
+        ),
+        Type::Arrow(parameter, result) => {
+            Type::arrow(renumbered(parameter, numbers), renumbered(result, numbers))
+        }
+        Type::Lazy(inner) => Type::Lazy(Arc::new(renumbered(inner, numbers))),
+        Type::Record(row) => Type::Record(Arc::new(Row {
+            fields: row
+                .fields
+                .iter()
+                .map(|(label, field)| (label.clone(), renumbered(field, numbers)))
+                .collect(),
+            rest: row.rest.as_ref().map(number),
+        })),
+    }
 }
 
 /// Names for the variables of a type, in order of appearance, for printing.
