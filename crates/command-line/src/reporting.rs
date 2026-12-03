@@ -14,20 +14,12 @@
 
 use std::{ffi::OsString, io::IsTerminal};
 
-use clap::ValueEnum;
 use meta_lisp_diagnostics::Diagnostic;
 use miette::{
     GraphicalReportHandler, GraphicalTheme, NarratableReportHandler, ThemeCharacters, ThemeStyles,
 };
 
-/// The ways `mlisp` can draw a diagnostic.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum Style {
-    /// Draw the source around each span, with the notes beside it
-    Graphical,
-    /// Describe each diagnostic in plain sentences that name every location in words
-    Narrated,
-}
+use crate::arguments::Style;
 
 /// How diagnostics look: their style, whether they are colored, and the width they are wrapped
 /// at, if any.

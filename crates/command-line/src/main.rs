@@ -6,6 +6,7 @@
 //! reads the manifest and source files and prints what the driver produces.  Every error and
 //! warning it prints, its own failures included, is a diagnostic drawn the same way.
 
+mod arguments;
 mod build;
 mod failure;
 mod reporting;
@@ -16,97 +17,12 @@ use std::{
     process::ExitCode,
 };
 
-use clap::{Parser, Subcommand, ValueEnum};
+use arguments::{Arguments, Command, SurfaceName};
+use clap::Parser;
 use failure::{failure, unreadable, unwritable};
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
 use meta_lisp_driver::{Cache, Manifest, Session, Sources, Surface, kernel_terms, main_value};
-use reporting::{Appearance, Style};
-
-#[derive(Parser)]
-#[command(
-    name = "mlisp",
-    version,
-    about = "Runs, checks, expands, converts and formats Meta Lisp programs"
-)]
-struct Arguments {
-    /// How errors and warnings are drawn on standard error
-    #[arg(
-        long,
-        global = true,
-        value_enum,
-        value_name = "STYLE",
-        env = "MLISP_DIAGNOSTICS",
-        default_value_t = Style::Graphical
-    )]
-    diagnostics: Style,
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
-enum Command {
-    /// Compile a program and print the value of its `main`
-    Run {
-        /// The program's file; the manifest's `main` when left out
-        file: Option<PathBuf>,
-    },
-    /// Compile files and report their errors
-    Check {
-        /// Files to check, compiled in parallel
-        #[arg(required = true)]
-        files: Vec<PathBuf>,
-    },
-    /// Print a file's kernel terms
-    Expand {
-        /// The file to expand
-        #[arg(required_unless_present = "library")]
-        file: Option<PathBuf>,
-        /// Expand a module of the bundled library, such as `standard/prelude`, instead of a file
-        #[arg(long, conflicts_with = "file")]
-        library: Option<String>,
-        /// Print the explicitly typed terms that type checking produces, which the Lean model
-        /// checks, instead of the terms before resolution
-        #[arg(long)]
-        typed: bool,
-    },
-    /// Print the inferred type of everything a file exports
-    Types {
-        /// The file to check
-        file: PathBuf,
-    },
-    /// Print a file in another surface, for a project whose prelude reads that surface
-    Convert {
-        /// The surface to write
-        #[arg(long)]
-        to: SurfaceName,
-        /// The file to convert
-        file: PathBuf,
-    },
-    /// Compile a program to a native executable through LLVM, keeping each module's object
-    /// file under `build/` for the next build
-    Build {
-        /// The program's file
-        file: PathBuf,
-        /// The executable to write; the file's name without its extension when left out
-        #[arg(long, short)]
-        output: Option<PathBuf>,
-        /// Write the main module's LLVM IR instead of an executable
-        #[arg(long)]
-        emit_llvm: bool,
-    },
-    /// Print files formatted in the surface their project's prelude reads
-    Format {
-        /// Rewrite each file that is not formatted, instead of printing it
-        #[arg(long, conflicts_with = "check")]
-        write: bool,
-        /// Name each file that is not formatted, and change nothing
-        #[arg(long)]
-        check: bool,
-        /// Files to format
-        #[arg(required = true)]
-        files: Vec<PathBuf>,
-    },
-}
+use reporting::Appearance;
 
 /// Rewriting files is a side effect of `format --write`, and only of it.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -114,13 +30,6 @@ enum FormatAction {
     Print,
     Write,
     Check,
-}
-
-/// The surfaces a file can be converted to.
-#[derive(Clone, Copy, ValueEnum)]
-enum SurfaceName {
-    Standard,
-    Lisp,
 }
 
 impl From<SurfaceName> for Surface {
