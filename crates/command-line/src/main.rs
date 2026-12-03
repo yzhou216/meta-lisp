@@ -44,7 +44,15 @@ enum Command {
     /// Print a file's kernel terms
     Expand {
         /// The file to expand
-        file: PathBuf,
+        #[arg(required_unless_present = "library")]
+        file: Option<PathBuf>,
+        /// Expand a module of the bundled library, such as `standard/prelude`, instead of a file
+        #[arg(long, conflicts_with = "file")]
+        library: Option<String>,
+        /// Print the explicitly typed terms that type checking produces, which the Lean model
+        /// checks, instead of the terms before resolution
+        #[arg(long)]
+        typed: bool,
     },
     /// Print the inferred type of everything a file exports
     Types {
@@ -332,14 +340,33 @@ fn execute(arguments: Arguments) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Expand { file } => {
-            let file = absolute(&file)?;
-            let start = file.parent().map(Path::to_path_buf).unwrap_or(current);
+        Command::Expand {
+            file,
+            library,
+            typed,
+        } => {
+            let file = file.map(|file| absolute(&file)).transpose()?;
+            let start = file
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or(current);
             let (root, manifest) = find_manifest(&start)?;
             let session = Session::new(root, manifest, &FileSystem);
-            Ok(match session.expand_file(&file) {
-                Ok(expanded) => {
-                    emit(&format!("{}\n", kernel_terms(&expanded)))?;
+            let printed = match (&file, &library, typed) {
+                (Some(file), _, true) => session.typed_file(file),
+                (Some(file), _, false) => session
+                    .expand_file(file)
+                    .map(|expanded| kernel_terms(&expanded)),
+                (None, Some(name), true) => session.typed_library(name),
+                (None, Some(name), false) => session
+                    .expand_library(name)
+                    .map(|expanded| kernel_terms(&expanded)),
+                (None, None, _) => return Err("give a file or a library module".to_owned()),
+            };
+            Ok(match printed {
+                Ok(text) => {
+                    emit(&format!("{text}\n"))?;
                     ExitCode::SUCCESS
                 }
                 Err(diagnostic) => report(&diagnostic),

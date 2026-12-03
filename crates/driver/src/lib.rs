@@ -104,6 +104,30 @@ struct Checked {
     types: ModuleTypes,
 }
 
+/// The identifier and origin of a module of the bundled library, by its name.
+fn library_origin(name: &str) -> Outcome<(ModuleId, Origin)> {
+    BUNDLED
+        .iter()
+        .find(|(path, _)| *path == name)
+        .map(|(path, _)| (Symbol::from(*path), Origin::Bundled(path)))
+        .ok_or_else(|| {
+            Box::new(
+                Diagnostic::error(
+                    "missing-module",
+                    format!("the library has no module `{name}`"),
+                )
+                .with_note(format!(
+                    "its modules are {}",
+                    BUNDLED
+                        .iter()
+                        .map(|(path, _)| format!("`{path}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            )
+        })
+}
+
 fn bundled(name: &str) -> Option<&'static str> {
     BUNDLED
         .iter()
@@ -224,6 +248,35 @@ impl<'sources> Session<'sources> {
         let (id, origin) = self.file_origin(path);
         let source = self.read(&origin, None)?;
         self.expand_source(&id, &origin, source)
+    }
+
+    /// Expands a module of the bundled library, such as `standard/prelude`, as `mlisp expand
+    /// --library` prints it.
+    pub fn expand_library(&self, name: &str) -> Outcome<ExpandedModule> {
+        let (id, origin) = library_origin(name)?;
+        let source = self.read(&origin, None)?;
+        self.expand_source(&id, &origin, source)
+    }
+
+    /// The module in a file as explicitly typed kernel terms, as `mlisp expand --typed` prints
+    /// them.  The file is resolved and type checked but not run; the modules it imports are
+    /// compiled as usual.
+    pub fn typed_file(&self, path: &Path) -> Outcome<String> {
+        let (id, origin) = self.file_origin(path);
+        self.typed(id, &origin)
+    }
+
+    /// A module of the bundled library as explicitly typed kernel terms.
+    pub fn typed_library(&self, name: &str) -> Outcome<String> {
+        let (id, origin) = library_origin(name)?;
+        self.typed(id, &origin)
+    }
+
+    fn typed(&self, id: ModuleId, origin: &Origin) -> Outcome<String> {
+        let source = self.read(origin, None)?;
+        let starting = self.starting_for(&id, origin)?;
+        let checked = self.checked(id, source, &starting)?;
+        Ok(checked.types.elaboration.certificate())
     }
 
     /// The modules to initialize before a program's main module: `order` with a module and the
