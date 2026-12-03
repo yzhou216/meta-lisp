@@ -523,19 +523,32 @@ from left to right, against the corresponding parameter type.  The rules are:
    `t` there.
 3. Inferred types never introduce `Lazy`.  `Lazy` enters a program only through
    written types: signatures, annotations and the field types of data type
-   definitions.  A function needs an explicit signature to take lazy parameters.
+   definitions.  Inference carries such a type on, as it does for a partial
+   application of a function with lazy parameters (see
+   [functions with lazy parameters as values](#functions-with-lazy-parameters-as-values)),
+   but a lambda takes a lazy parameter only where rule 5 checks it against a
+   type that has one.  A function therefore needs an explicit signature to take
+   lazy parameters.
 4. Whether an argument is delayed depends on the function's type as known when
    the call is checked.  A function whose type is still unknown there, such as a
    member of the current recursive group without a signature, has no lazy
    parameters at that call.  If its type later turns out to have one, the
    program is rejected with an error that asks for a signature.
+5. A lambda checked against a function type takes each of its parameters at the
+   corresponding parameter type, lazy ones included, and the bodies of its
+   clauses are checked against the type that is left.  A lambda that a body
+   returns therefore takes the lazy parameters that follow the outer lambda's
+   own.  A definition is checked against its signature, an argument against its
+   parameter's type and an annotated expression against the annotation, and a
+   block passes the type expected of it on to its body.
 
 `Lazy t` may be written in two places: as the type of a function parameter,
 anywhere a function type is written, and as the type of a constructor field.  It
 may not be the argument of a type constructor, a record field, the result of a
-function, or the type of a definition, so `Lazy (Lazy t)` cannot arise.  A type
-variable never stands for a `Lazy` type.  Polymorphic code therefore never
-receives a thunk where it expects a value.
+function, or the type of a definition, so `Lazy (Lazy t)` cannot arise, and a
+written type that puts it anywhere else is an error.  A type variable never
+stands for a `Lazy` type.  Polymorphic code therefore never receives a thunk
+where it expects a value.
 
 There is no explicit `delay` or `force` in the language.  Comments that show an
 elaborated call write `delay (...)` for an inserted thunk, and `delay` is not a
@@ -603,6 +616,18 @@ with a division by zero.  Inside the definition, `yes` and `no` are then
 ordinary values, and rule 1 wraps each in an already evaluated thunk when it is
 passed to `if_then_else_`.
 
+Rule 5 lets a definition take its lazy parameters one at a time, in nested
+lambdas, as well as all at once:
+
+```haskell
+choose : Boolean -> Lazy a -> Lazy a -> a
+choose = condition => whenTrue => whenFalse => if condition then whenTrue else whenFalse
+```
+
+The outer lambda takes `condition` at `Boolean`, and its body is checked against
+`Lazy a -> Lazy a -> a`, so the lambdas it returns take `whenTrue` and
+`whenFalse` lazily.
+
 ### Lazy constructor fields
 
 A constructor field of type `Lazy t` delays its argument, which gives lazy data
@@ -627,9 +652,33 @@ of `More`.  The recursive call is delayed, so `countFrom 1` returns at once.  In
 `take`, `rest` has type `Lazy (Stream a)` and is forced when it is passed to
 `take`, whose parameter is not lazy, and `take 3 (countFrom 1)` is `[1, 2, 3]`.
 A self-referential value such as `ones = More 1 ones` is still rejected; see
-[recursive values](#recursive-values).
+[recursive values](#recursive-values).  A partial application of a constructor
+keeps its lazy fields as a function keeps its lazy parameters, so `More 1` has
+the type `Lazy (Stream Integer) -> Stream Integer` and delays the argument it is
+given later.
 
 ### Functions with lazy parameters as values
+
+Lazy parameters are part of a function's type, and a partial application keeps
+the ones it leaves, since its type is what is left of the function's type.  With
+`pick : Boolean -> Lazy a -> Lazy a -> a`, the definition
+`pickFirst = pick True` has the type `Lazy a -> Lazy a -> a`, and
+`pickFirst 1 (abort "never")` delays both arguments, as
+`pick True 1 (abort "never")` does.  Dropping the laziness instead would put an
+evaluated value where the type promises a thunk.  The same holds wherever the
+function's type is known at the call: in a record field, or as a parameter whose
+type has the same lazy parameters.
+
+```haskell
+firstOf : (Lazy String -> Lazy String -> String) -> String
+firstOf choice = choice "first" (abort "never runs")
+
+main = (firstOf (pick True), firstOf (whenTrue _ => whenTrue))
+-- ("first", "first")
+```
+
+A lambda passed there is checked against the parameter's type (rule 5), so it
+takes its parameters lazily too.
 
 A function with lazy parameters can be passed around, but not where a type
 variable would have to stand for a `Lazy` type:

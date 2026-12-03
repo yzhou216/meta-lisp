@@ -801,27 +801,34 @@ generalized schemes.
 ### Lazy elaboration
 
 [Types](types.md) states the rules; the checker implements them during its
-bidirectional walk, and the output carries explicit `Delay` and `Force` nodes
-for lowering:
+bidirectional walk.  The resolver leaves laziness alone, and checking a module
+gives its resolved terms back with explicit `Delay` and `Force` nodes, which the
+evaluator runs and lowering reads:
 
 1. At an application the checker infers the function's type first and resolves
    it through the union-find table.  An argument whose parameter type is
    `Lazy t` is checked against `t` and wrapped in `Delay`, unless the argument
-   already has type `Lazy t2`, in which case `t` is unified with `t2` and the
-   existing thunk passes through.
-2. Any other occurrence of an expression of type `Lazy t` gets a `Force` node
-   and type `t`.
-3. A function whose type is unknown at the call (a member of the current group
-   without a signature) has no lazy parameters there.  The checker marks the
-   type variables of such a call's parameters, and binding a marked variable to
-   `Lazy t` later is an error that asks for a signature, so the result never
-   depends on unification order.
-4. A type variable never stands for `Lazy t`; the unifier rejects that binding
-   and names the function that takes a lazy parameter, as in the
-   `foldRight _&&_` example in [types](types.md).
+   is a variable that already has type `Lazy t2`, in which case `t` is unified
+   with `t2` and the existing thunk passes through.  A constructor's lazy fields
+   are its parameters' types, so they are delayed the same way.
+2. A use of a variable of type `Lazy t` anywhere else gets a `Force` node and
+   type `t`.  Only variables have lazy types: parameters, and the variables that
+   patterns bind to lazy fields.
+3. A lambda checked against a type takes its parameters at the parameter types
+   as far as the type is known to be a function type, and the bodies of its
+   clauses are checked against the rest.  Its result type is still inferred and
+   unified with the expected one afterwards, so a result that does not fit is
+   reported where the lambda meets its signature or parameter.
+4. A type variable never stands for `Lazy t`; the unifier rejects that binding.
+   This also covers a function whose type is unknown at the call (a member of
+   the current group without a signature): the call's parameter types are
+   variables or evaluated types, so a lazy parameter that turns up later is an
+   error that asks for a signature, and the result never depends on unification
+   order.
 
 A pattern in a position of type `Lazy t` must be a variable or `_`, so decision
-trees never force a thunk.
+trees never force a thunk.  A written type with `Lazy` where [types](types.md)
+does not allow it is rejected when the type is read.
 
 ### Exhaustiveness and redundancy
 
