@@ -6,6 +6,7 @@
 //! literal notation.
 
 use std::{
+    cell::RefCell,
     cmp::Ordering,
     fmt,
     sync::{Arc, OnceLock},
@@ -40,6 +41,64 @@ pub struct Thunk {
     pub term: meta_lisp_resolver::Term,
     pub environment: Environment,
     pub value: OnceLock<Value>,
+}
+
+/// Dropping a thunk drops its environment, which can hold the thunk before it, and so on down
+/// a chain as long as the loop that built it, so the parts are released without recursion.
+impl Drop for Thunk {
+    fn drop(&mut self) {
+        release([
+            Part::Environment(std::mem::take(&mut self.environment)),
+            Part::Value(self.value.take()),
+        ]);
+    }
+}
+
+/// Part of a thunk, closure or group whose dropping is put off.
+#[allow(dead_code, reason = "a part is only held until it is dropped")]
+enum Part {
+    Environment(Environment),
+    Value(Option<Value>),
+    Arguments(Arc<[Value]>),
+}
+
+thread_local! {
+    /// The parts that drops nested in an outer one have put off, while that outer drop takes
+    /// them apart one at a time, or `None` when no such drop is running
+    static DEFERRED: RefCell<Option<Vec<Part>>> = const { RefCell::new(None) };
+
+    /// The arguments that a dropped partial application is left with, shared so that dropping
+    /// one allocates nothing
+    static NO_ARGUMENTS: Arc<[Value]> = Arc::from([]);
+}
+
+/// Drops the parts of a thunk, closure or group.  A drop nested in another one only records
+/// its parts, and the outermost drop releases them in a loop, so a chain of environments, each
+/// holding a thunk or closure that holds the next, is freed without recursing once per link
+/// and overflowing the stack.
+fn release<const COUNT: usize>(parts: [Part; COUNT]) {
+    let outermost = DEFERRED
+        .try_with(|deferred| {
+            let mut deferred = deferred.borrow_mut();
+            match deferred.as_mut() {
+                Some(pending) => {
+                    pending.extend(parts);
+                    None
+                }
+                None => {
+                    *deferred = Some(Vec::new());
+                    Some(parts)
+                }
+            }
+        })
+        // While the thread exits the list is gone, and the parts are dropped as they are
+        .unwrap_or_else(|_| None);
+    if let Some(parts) = outermost {
+        drop(parts);
+        let next = || DEFERRED.with(|deferred| deferred.borrow_mut().as_mut().and_then(Vec::pop));
+        std::iter::from_fn(next).for_each(drop);
+        DEFERRED.with(|deferred| *deferred.borrow_mut() = None);
+    }
 }
 
 /// A value built by a constructor.
@@ -89,6 +148,25 @@ pub enum Function {
     },
 }
 
+/// A closure's environment, and a partial application's arguments, can hold the function built
+/// before it, as a thunk's environment can.
+impl Drop for Function {
+    fn drop(&mut self) {
+        match self {
+            Function::Closure { environment, .. } => {
+                release([Part::Environment(std::mem::take(environment))]);
+            }
+            Function::Partial { arguments, .. } => {
+                let empty = NO_ARGUMENTS
+                    .try_with(Arc::clone)
+                    .unwrap_or_else(|_| Arc::from([]));
+                release([Part::Arguments(std::mem::replace(arguments, empty))]);
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Function {
     pub fn arity(&self) -> usize {
         match self {
@@ -109,6 +187,13 @@ pub struct GroupInstance {
     pub environment: Environment,
     pub functions: Arc<[(VariableId, Arc<Lambda>)]>,
     pub values: Arc<[(VariableId, OnceLock<Value>)]>,
+}
+
+/// A group's surroundings can hold the group evaluated before it, as a thunk's can.
+impl Drop for GroupInstance {
+    fn drop(&mut self) {
+        release([Part::Environment(std::mem::take(&mut self.environment))]);
+    }
 }
 
 impl GroupInstance {
@@ -325,5 +410,32 @@ impl fmt::Display for Value {
 impl fmt::Debug for Value {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&show(self))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Links in each chain, far more than the stack could hold as nested drops.
+    const LINKS: u64 = 1_000_000;
+
+    #[test]
+    fn long_chains_of_thunks_and_partial_applications_drop_without_recursion() {
+        let thunks = (0..LINKS).fold(Value::Float(0.0), |previous, link| {
+            Value::Thunk(Arc::new(Thunk {
+                term: meta_lisp_resolver::Term::Primitive(Primitive::IntegerAdd, None),
+                environment: Environment::unit(VariableId(link), previous),
+                value: OnceLock::new(),
+            }))
+        });
+        drop(thunks);
+        let partials = (0..LINKS).fold(Value::Float(0.0), |previous, _| {
+            Value::Function(Arc::new(Function::Partial {
+                function: Arc::new(Function::Primitive(Primitive::IntegerAdd)),
+                arguments: Arc::from([previous]),
+            }))
+        });
+        drop(partials);
     }
 }
