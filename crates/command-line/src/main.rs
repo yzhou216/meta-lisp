@@ -29,8 +29,7 @@ use reporting::{Appearance, Style};
     about = "Runs, checks, expands, converts and formats Meta Lisp programs"
 )]
 struct Arguments {
-    /// How errors and warnings are drawn: graphical shows the source around each one, and
-    /// narrated describes them in plain sentences, for screen readers and tools
+    /// How errors and warnings are drawn on standard error
     #[arg(
         long,
         global = true,

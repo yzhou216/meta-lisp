@@ -20,7 +20,7 @@ use std::{
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
 use meta_lisp_driver::{NativeModule, NativeProgram};
 
-use crate::failure::{failure, unwritable};
+use crate::failure::unwritable;
 
 /// The flags every module is compiled with.
 const COMPILE_FLAGS: &[&str] = &["-x", "ir", "-O2", "-Wno-override-module", "-c"];
@@ -112,14 +112,14 @@ impl Compiler {
             )
         })?;
         let printed = String::from_utf8_lossy(&output.stderr);
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(failure(
-                "native-compiler-failed",
-                format!("{clang} failed to {task}"),
-                printed.trim_end(),
-            ))
+        let failed = Diagnostic::error(
+            "native-compiler-failed",
+            format!("{clang} failed to {task}"),
+        );
+        match (output.status.success(), printed.trim_end()) {
+            (true, _) => Ok(()),
+            (false, "") => Err(Box::new(failed)),
+            (false, printed) => Err(Box::new(failed.with_note(printed))),
         }
     }
 
