@@ -823,7 +823,7 @@ impl Module<'_> {
         };
         Ok(self
             .loader
-            .run_macro(module, function, call, syntax.span.clone())?
+            .run_macro(&self.id, module, function, call, syntax.span.clone())?
             .flip_scope(introduction))
     }
 

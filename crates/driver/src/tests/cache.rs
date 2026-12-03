@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The cache of compiled modules: a second session loads the modules a first one compiled,
-//! an edit recompiles only the module and its importers, a damaged file is compiled again,
-//! and every program under `tests/` gives the same results cold and warm.
+//! The cache of compiled modules: a second session loads the modules a first one compiled, an
+//! edit recompiles the edited module and only those importers that could see the change, a
+//! damaged file is compiled again, and every program under `tests/` gives the same results
+//! cold and warm.
 
 use std::{
     collections::BTreeMap,
@@ -136,21 +137,20 @@ fn a_second_session_loads_every_import_from_the_cache() {
 }
 
 #[test]
-fn an_edit_recompiles_the_module_and_its_importers_only() {
+fn an_edit_that_keeps_the_interface_recompiles_only_the_module() {
     let store = Store::default();
     run_with_cache(&layered(MIDDLE), &store);
     let edited = "open (import \"./bottom\")\nvalue = twice (double 6)\n";
     let (value, report) = run_with_cache(&layered(edited), &store);
+    // `top` adds 1 to the new value when its code runs against the new `middle`
     assert_eq!(value, "(25, 7)");
-    assert_eq!(
-        names(&report.compiled),
-        ["main.mlisp", "middle.mlisp", "top.mlisp"]
-    );
+    assert_eq!(names(&report.compiled), ["main.mlisp", "middle.mlisp"]);
     assert_eq!(
         names(&report.loaded),
         [
             "bottom.mlisp",
             "side.mlisp",
+            "top.mlisp",
             "standard/float",
             "standard/prelude",
             "standard/symbols",
@@ -159,6 +159,109 @@ fn an_edit_recompiles_the_module_and_its_importers_only() {
     );
     let (_, again) = run_with_cache(&layered(edited), &store);
     assert_eq!(names(&again.compiled), ["main.mlisp"]);
+}
+
+/// A program whose `user` module imports `library`: an exported function and a hidden helper
+/// it calls, a polymorphic function, and a syntax rule.
+fn library_program(library: &str) -> Memory {
+    project(&[
+        (
+            "main.mlisp",
+            "User = import \"./user\"\nmain = User.value\n",
+        ),
+        (
+            "user.mlisp",
+            "open (import \"./library\")\nvalue = ((twice (helper 20)), identity 1)\n",
+        ),
+        ("library.mlisp", library),
+    ])
+}
+
+const LIBRARY: &str = "\
+helper : Integer → Integer
+helper x = secret x + 1
+secret x = x + 0
+hide secret
+identity x = x
+syntax expression \"twice\" operand:expression = operand * 2
+";
+
+/// The modules compiled and loaded after `library.mlisp` changes from `LIBRARY` to `edited`,
+/// with the program's value then.
+fn after_library_edit(edited: &str) -> (String, Vec<String>, Vec<String>) {
+    let store = Store::default();
+    let (before, _) = run_with_cache(&library_program(LIBRARY), &store);
+    assert_eq!(before, "(42, 1)");
+    let (value, report) = run_with_cache(&library_program(edited), &store);
+    (value, names(&report.compiled), names(&report.loaded))
+}
+
+#[test]
+fn a_comment_or_whitespace_edit_recompiles_only_the_module() {
+    let edited = "\
+-- A comment before everything, which moves every later line
+
+helper : Integer → Integer
+helper x =   secret x +  1   -- and one after a definition
+secret x = x + 0
+
+hide secret
+identity x = x
+syntax expression \"twice\" operand:expression = operand * 2
+";
+    let (value, compiled, loaded) = after_library_edit(edited);
+    assert_eq!(value, "(42, 1)");
+    assert_eq!(compiled, ["library.mlisp", "main.mlisp"]);
+    assert!(loaded.contains(&"user.mlisp".to_owned()), "{loaded:?}");
+}
+
+#[test]
+fn an_edit_to_a_hidden_function_body_recompiles_only_the_module() {
+    // The new body binds a name of its own, and inference numbers the variables of every later
+    // scheme differently, which no importer can see
+    let edited = LIBRARY.replace(
+        "secret x = x + 0\n",
+        "secret x =\n  shifted = x + 5\n  shifted\n",
+    );
+    let (value, compiled, loaded) = after_library_edit(&edited);
+    assert_eq!(value, "(52, 1)");
+    assert_eq!(compiled, ["library.mlisp", "main.mlisp"]);
+    assert!(loaded.contains(&"user.mlisp".to_owned()), "{loaded:?}");
+}
+
+#[test]
+fn a_removed_line_that_keeps_every_scheme_recompiles_only_the_module() {
+    // Definitions are named by their names, so the lines after the signature keep theirs
+    let edited = LIBRARY.replace("helper : Integer → Integer\n", "");
+    let (value, compiled, loaded) = after_library_edit(&edited);
+    assert_eq!(value, "(42, 1)");
+    assert_eq!(compiled, ["library.mlisp", "main.mlisp"]);
+    assert!(loaded.contains(&"user.mlisp".to_owned()), "{loaded:?}");
+}
+
+#[test]
+fn a_changed_scheme_recompiles_the_importers() {
+    let edited = LIBRARY.replace("identity x = x\n", "identity x = x + 0\n");
+    let (value, compiled, _) = after_library_edit(&edited);
+    assert_eq!(value, "(42, 1)");
+    assert_eq!(compiled, ["library.mlisp", "main.mlisp", "user.mlisp"]);
+}
+
+#[test]
+fn a_changed_hidden_scheme_recompiles_the_importers() {
+    // A template may call a hidden helper, so its scheme is part of what importers see
+    let edited = LIBRARY.replace("secret x = x + 0\n", "secret x = x\n");
+    let (value, compiled, _) = after_library_edit(&edited);
+    assert_eq!(value, "(42, 1)");
+    assert_eq!(compiled, ["library.mlisp", "main.mlisp", "user.mlisp"]);
+}
+
+#[test]
+fn a_changed_notation_recompiles_the_importers() {
+    let edited = LIBRARY.replace("operand * 2", "operand * 3");
+    let (value, compiled, _) = after_library_edit(&edited);
+    assert_eq!(value, "(63, 1)");
+    assert_eq!(compiled, ["library.mlisp", "main.mlisp", "user.mlisp"]);
 }
 
 #[test]
@@ -183,6 +286,76 @@ fn a_changed_macro_reaches_the_modules_that_use_it() {
     let (value, report) = run_with_cache(&memory, &store);
     assert_eq!(value, "(101, 7)");
     assert!(names(&report.compiled).contains(&"middle.mlisp".to_owned()));
+}
+
+#[test]
+fn an_importer_loaded_from_the_cache_reports_places_in_the_edited_module() {
+    let program = |library: &str| {
+        project(&[
+            (
+                "main.mlisp",
+                "User = import \"./user\"\nmain = User.value\n",
+            ),
+            (
+                "user.mlisp",
+                "Library = import \"./library\"\nvalue = Library.check 1\n",
+            ),
+            ("library.mlisp", library),
+        ])
+    };
+    let store = Store::default();
+    run_with_cache(&program("check : Integer → Integer\ncheck x = x\n"), &store);
+    // The definition moves down and now aborts, but keeps its scheme, so `user` is loaded from
+    // the cache and runs against the new code, which reports the abort where it now is
+    let edited = "-- A comment that moves the definition\n\ncheck : Integer → Integer\ncheck x = abort \"checked\"\n";
+    let memory = program(edited);
+    let session = Session::new("/project", Manifest::default(), &memory).with_cache(&store);
+    let error = session
+        .compile_file(Path::new("main.mlisp"))
+        .expect_err("the edited definition aborts");
+    let span = error.span.as_ref().expect("the abort has a place");
+    assert_eq!(span.source().path(), "library.mlisp");
+    assert_eq!(span.location().line, 4);
+    assert!(span.text().contains("abort"), "{}", span.text());
+    assert_eq!(names(&session.cache_report().compiled), ["library.mlisp"]);
+}
+
+/// A program whose `user` calls a macro of `macros`, which builds its result with a function of
+/// `choices`.  The tree the macro returns is one of its arguments, so it holds no place in the
+/// files of either module.
+fn macro_program(choices: &str) -> Memory {
+    project(&[
+        (
+            "main.mlisp",
+            "User = import \"./user\"\nmain = User.value\n",
+        ),
+        (
+            "user.mlisp",
+            "open (import \"./macros\")\nvalue = choose 1 2\n",
+        ),
+        (
+            "macros.mlisp",
+            "Choices = import \"./choices\"\n\nmacro choose (first : Syntax) (second : Syntax) : Syntax = Choices.pick first second\n",
+        ),
+        ("choices.mlisp", choices),
+    ])
+}
+
+#[test]
+fn a_change_to_code_a_macro_runs_recompiles_the_modules_that_ran_it() {
+    let store = Store::default();
+    let choices = "pick : Syntax → Syntax → Syntax\npick first second = second\n";
+    let (before, _) = run_with_cache(&macro_program(choices), &store);
+    assert_eq!(before, "2");
+    // The function keeps its scheme, so no interface changes, but the macro builds another tree
+    let edited = choices.replace("= second", "= first");
+    let (after, report) = run_with_cache(&macro_program(&edited), &store);
+    assert_eq!(after, "1");
+    assert_eq!(
+        names(&report.compiled),
+        ["choices.mlisp", "main.mlisp", "user.mlisp"]
+    );
+    assert!(names(&report.loaded).contains(&"macros.mlisp".to_owned()));
 }
 
 #[test]

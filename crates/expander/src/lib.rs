@@ -32,10 +32,11 @@ pub trait ModuleLoader: Sync {
         span: Option<Span>,
     ) -> Outcome<Arc<ModuleExports>>;
 
-    /// Runs a macro: applies the function, defined at the top level of a compiled module, to
-    /// the arguments of a call, and returns the tree it builds.
+    /// Runs a macro for a call in `importer`: applies the function, defined at the top level
+    /// of a compiled module, to the arguments of the call, and returns the tree it builds.
     fn run_macro(
         &self,
+        importer: &ModuleId,
         module: &ModuleId,
         function: meta_lisp_kernel::VariableId,
         call: MacroCall,
@@ -71,7 +72,10 @@ pub struct ModuleExports {
     pub values: Vec<(Symbol, Target)>,
     pub types: Vec<(Symbol, TypeTarget)>,
     pub notation: Vec<NotationBinding>,
-    /// Every binding of the module, which templates from it resolve against
+    /// Every binding that trees from the module's templates and macros resolve against: its
+    /// own and those of the modules it imports.  The cache leaves it out, since the driver makes
+    /// it again from each module's top-level bindings when the module is loaded.
+    #[serde(skip)]
     pub bindings: BindingTable,
     /// The scopes at the end of the module, where its top-level names are all visible
     pub final_scopes: ScopeSet,

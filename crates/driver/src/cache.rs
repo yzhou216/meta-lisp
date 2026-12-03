@@ -8,16 +8,29 @@
 //!
 //! Each file is a header line that names its kind, the format version and the compiler, then
 //! the `blake3` hash of the rest, then a `postcard` encoding of a `serde` struct.  The
-//! interface holds the cache key, the hash of the code file, and what importers need: the
-//! exports with the module's notation, macros and binding table, its type schemes and the
-//! types it adds, the modules it imports and its warnings.  The code file holds the resolved
-//! terms with the delays and forces that type checking inserts, which the evaluator runs when
-//! the module is loaded, so its macros can run in importers, and which `mlisp build` lowers.
+//! interface holds the cache key, the hash of the code file, the hash of what importers can
+//! observe of the interface, and what importers need: the exports with the module's notation
+//! and macros, its top-level bindings, its type schemes and the types it adds, the modules it
+//! imports and its warnings.  The code file holds the resolved terms with the delays and
+//! forces that type checking inserts, which the evaluator runs when the module is loaded, so
+//! its macros can run in importers, and which `mlisp build` lowers.
+//!
+//! An importer's key records the observable hash of each module it was compiled against, so an
+//! edit that leaves that hash alone, such as a comment or a new body for a function whose type
+//! stays the same, recompiles the module and none of its importers (early cutoff).  The hash
+//! leaves out every position and the code, and numbers the variables of each type scheme in
+//! order, so it changes only when an importer could see the change.  The code a module's
+//! macros run is what an importer sees of it only if it runs them, so an importer that ran a
+//! macro records, beside the interfaces, the hash of the code that the macro's module and the
+//! modules it imports hold.
 //!
 //! Spans refer to whole source files, so both files encode a span as a position in a table of
 //! source files, each named by its path and the hash of its text, and decoding finds the files
 //! among those the session has read.  Anything that does not decode, does not match, or names a
-//! file the session has not read makes the module compile from source again.
+//! file the session has not read makes the module compile from source again.  A module loaded
+//! from the cache therefore never holds a place in a file whose text changed; an importer whose
+//! code holds places in another module's file, as the trees that module's macros build do, is
+//! compiled again when that file changes.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -26,16 +39,20 @@ use std::{
 };
 
 use imbl::OrdMap;
-use meta_lisp_diagnostics::{Diagnostic, SourceFile, decode_with_sources, encode_with_sources};
-use meta_lisp_expander::{ModuleExports, Starting};
-use meta_lisp_kernel::ModuleId;
+use meta_lisp_diagnostics::{
+    Diagnostic, SourceFile, decode_with_sources, encode_with_sources, encode_without_positions,
+};
+use meta_lisp_expander::{ModuleBinding, ModuleExports, Starting, module_table};
+use meta_lisp_kernel::{BindingTable, ModuleId};
 use meta_lisp_patterns::module_data;
 use meta_lisp_resolver::{Group, ResolvedModule, Term};
 use meta_lisp_tree::Symbol;
 use meta_lisp_types::{Environment as TypeEnvironment, Scheme};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{Compilation, Loaded, LoadedModule, Session, combined_parts, lock};
+use crate::{
+    Compilation, CompiledModule, Loaded, LoadedModule, Session, combined_parts, internal, lock,
+};
 
 /// Where cached files come from: the `build` directory next to the manifest.  The driver
 /// only reads through it; the files to write are part of what a session produces.
@@ -60,7 +77,7 @@ pub struct CacheReport {
 }
 
 /// The version of the file format, which changes whenever the encoded structs change.
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 
 /// The compiler that wrote a file: its version and a hash of the sources it was built from,
 /// so that a compiler built from other sources never reads a file that it would read
@@ -78,22 +95,33 @@ pub(crate) fn digest(bytes: &[u8]) -> Digest {
     *blake3::hash(bytes).as_bytes()
 }
 
-/// The hash of several texts, each with its length first, so that no two lists of texts give
-/// the same input.
-pub(crate) fn digest_of(texts: &[&str]) -> Digest {
-    let hasher = texts.iter().fold(blake3::Hasher::new(), |hasher, text| {
-        let mut hasher = hasher;
-        hasher.update(&(text.len() as u64).to_le_bytes());
-        hasher.update(text.as_bytes());
-        hasher
-    });
+/// The hash of several byte strings, each with its length first, so that no two lists of them
+/// give the same input.
+fn digest_of<'part>(parts: impl IntoIterator<Item = &'part [u8]>) -> Digest {
+    let hasher = parts
+        .into_iter()
+        .fold(blake3::Hasher::new(), |hasher, part| {
+            let mut hasher = hasher;
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part);
+            hasher
+        });
     *hasher.finalize().as_bytes()
+}
+
+/// The hash of several texts.
+fn digest_of_texts(texts: &[&str]) -> Digest {
+    digest_of(texts.iter().map(|text| text.as_bytes()))
 }
 
 /// What importers need from a compiled module.
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Interface {
+    /// The exports, whose binding table the cache leaves out
     pub(crate) exports: Arc<ModuleExports>,
+    /// The bindings the module makes at its top level, which the tables of its importers are
+    /// made from
+    pub(crate) bindings: Vec<ModuleBinding>,
     /// The modules its expansion imported, the starting scope first, which the program
     /// initializes before it
     pub(crate) imports: Vec<ModuleId>,
@@ -103,6 +131,48 @@ pub(crate) struct Interface {
     pub(crate) record: OrdMap<Symbol, Scheme>,
     /// Warnings about the module, reported again whenever it is loaded
     pub(crate) warnings: Vec<Diagnostic>,
+}
+
+/// What importers can observe of an interface: all of it but its warnings, which only the
+/// module itself reports.
+#[derive(Serialize)]
+struct Observable<'interface> {
+    exports: &'interface ModuleExports,
+    bindings: &'interface [ModuleBinding],
+    imports: &'interface [ModuleId],
+    types: TypeEnvironment,
+    record: OrdMap<Symbol, Scheme>,
+}
+
+impl Interface {
+    /// The hash of what importers can observe of the interface, which their keys record, or
+    /// `None` when it cannot be encoded.  Positions are left out, so text that only moved, as
+    /// around a comment or a function body of another length, does not change it, and type
+    /// schemes are canonical, so a renumbering of their variables does not either.  The hashes
+    /// of the interfaces the module was compiled against come with it, since the tables of
+    /// its importers hold their bindings and its own bindings hold their exports.
+    fn observable(&self, dependencies: &[Dependency]) -> Option<Digest> {
+        let observable = Observable {
+            exports: &self.exports,
+            bindings: &self.bindings,
+            imports: &self.imports,
+            types: self.types.canonical(),
+            record: self
+                .record
+                .iter()
+                .map(|(name, scheme)| (name.clone(), scheme.canonical()))
+                .collect(),
+        };
+        let bytes = encode_without_positions(|| postcard::to_allocvec(&observable)).ok()?;
+        Some(digest_of(std::iter::once(bytes.as_slice()).chain(
+            dependencies.iter().flat_map(|dependency| {
+                [
+                    dependency.module.as_bytes(),
+                    dependency.interface.as_slice(),
+                ]
+            }),
+        )))
+    }
 }
 
 /// A module's resolved terms, which the evaluator runs and native code is lowered from.
@@ -121,7 +191,8 @@ impl Code {
     }
 }
 
-/// One module a cached module was compiled against, and the hash of its interface then.
+/// One module a cached module was compiled against, and the observable hash of its interface
+/// then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Dependency {
     /// The path the module's expansion asked for, or `None` for a module of its starting
@@ -131,15 +202,24 @@ pub(crate) struct Dependency {
     pub(crate) interface: Digest,
 }
 
+/// A module whose macros a cached module's expansion ran, and the hash of the code those
+/// macros could run then: the module's own and that of every module it imports.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct MacroDependency {
+    pub(crate) module: ModuleId,
+    pub(crate) code: Digest,
+}
+
 /// What a cached module is valid for.  The module is loaded from the cache only when its
-/// source, the manifest settings that affect it and the interface of every module it was
-/// compiled against are what they were.
+/// source, the manifest settings that affect it, the interface of every module it was compiled
+/// against and the code of every macro it ran are what they were.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Key {
     /// The hash of the module's identifier, the path diagnostics show and its text
     pub(crate) source: Digest,
     pub(crate) settings: Digest,
     pub(crate) dependencies: Vec<Dependency>,
+    pub(crate) macros: Vec<MacroDependency>,
 }
 
 /// A source file that encoded spans name by position: its path and the hash of its text.
@@ -160,10 +240,18 @@ struct Encoded {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct InterfaceFile {
     pub(crate) key: Key,
-    /// The hash of the code file, so that a change to the code, such as a macro's body,
-    /// changes the interface that importers depend on
-    pub(crate) code: Digest,
+    /// The hashes the module is known by
+    pub(crate) digests: Digests,
     interface: Encoded,
+}
+
+/// The hashes a compiled module is known by: what its importers can observe of its interface,
+/// which their keys record, and its code file, which ties the code file to the interface and
+/// names the code that its macros run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Digests {
+    pub(crate) observable: Digest,
+    pub(crate) code: Digest,
 }
 
 /// The two kinds of cached file.
@@ -237,27 +325,29 @@ impl Encoded {
     }
 }
 
-/// A module's interface and code files, encoded, with the hash of the interface file that
-/// importers record.
+/// A module's interface and code files, encoded, with the hashes the module is known by.
 pub(crate) struct Written {
     pub(crate) interface: Vec<u8>,
     pub(crate) code: Vec<u8>,
-    pub(crate) digest: Digest,
+    pub(crate) digests: Digests,
 }
 
 /// Encodes a module's two files, or gives `None` when a value cannot be encoded.
 pub(crate) fn write(key: Key, interface: &Interface, code: &Code) -> Option<Written> {
     let code = framed(Kind::Code, &postcard::to_allocvec(&encoded(code)?).ok()?);
+    let digests = Digests {
+        observable: interface.observable(&key.dependencies)?,
+        code: digest(&code),
+    };
     let file = InterfaceFile {
         key,
-        code: digest(&code),
+        digests,
         interface: encoded(interface)?,
     };
-    let interface = framed(Kind::Interface, &postcard::to_allocvec(&file).ok()?);
     Some(Written {
-        digest: digest(&interface),
-        interface,
+        interface: framed(Kind::Interface, &postcard::to_allocvec(&file).ok()?),
         code,
+        digests,
     })
 }
 
@@ -275,7 +365,7 @@ impl InterfaceFile {
         code: &[u8],
         sources: &dyn ReadSources,
     ) -> Option<(Interface, Code)> {
-        (digest(code) == self.code).then_some(())?;
+        (digest(code) == self.digests.code).then_some(())?;
         let code: Encoded = decode(payload(Kind::Code, code)?)?;
         Some((self.interface.decode(sources)?, code.decode(sources)?))
     }
@@ -297,6 +387,8 @@ pub(crate) struct CacheState {
     pub(crate) from_source: HashSet<ModuleId>,
     /// The imports each module's expansion asked for, by path, in order
     pub(crate) loads: HashMap<ModuleId, Vec<(String, ModuleId)>>,
+    /// The modules whose macros each module's expansion ran, in the order it first ran one
+    pub(crate) macros: HashMap<ModuleId, Vec<ModuleId>>,
     /// Every source file read so far, by the path diagnostics show, with the hash of its
     /// text, which spans read back from the cache refer to
     pub(crate) sources: HashMap<String, (Digest, Arc<SourceFile>)>,
@@ -305,11 +397,11 @@ pub(crate) struct CacheState {
     pub(crate) report: CacheReport,
 }
 
-/// A module's interface and code read back from the cache, and the hash of the interface.
+/// A module's interface and code read back from the cache, and the hashes it is known by.
 pub(crate) struct Cached {
     interface: Interface,
     code: Code,
-    digest: Digest,
+    digests: Digests,
 }
 
 impl Session<'_> {
@@ -321,13 +413,17 @@ impl Session<'_> {
         source: Arc<SourceFile>,
         starting: &Starting,
     ) -> Loaded {
-        self.caching().loads.remove(id);
+        {
+            let mut caching = self.caching();
+            caching.loads.remove(id);
+            caching.macros.remove(id);
+        }
         let Compilation {
             compiled,
             interface,
             code,
         } = self.compile(id.clone(), source.clone(), starting)?;
-        let digest = self.cache.and_then(|_| {
+        let digests = self.cache.and_then(|_| {
             let key = self.key(id, &source, starting)?;
             let written = write(key, &interface, &code)?;
             let (interface_file, code_file) = files(&self.cache_place(id));
@@ -341,21 +437,17 @@ impl Session<'_> {
                     bytes: written.code,
                 },
             ]);
-            Some(written.digest)
+            Some(written.digests)
         });
         self.caching().report.compiled.push(id.clone());
-        Ok(Arc::new(LoadedModule {
-            interface,
-            code,
-            digest,
-            compiled: Some(compiled),
-        }))
+        self.loaded_module(interface, code, digests, Some(compiled))
     }
 
     /// A module's interface and code from the cache, when its files there decode and its key
-    /// matches the module's source, the manifest and the interfaces of the modules it was
-    /// compiled against.  Checking the key loads those modules first, from the cache or from
-    /// source, so the files that the cached spans refer to have all been read.
+    /// matches the module's source, the manifest, the interfaces of the modules it was
+    /// compiled against and the code of the macros it ran.  Checking the key loads those
+    /// modules first, from the cache or from source, so the files that the cached spans refer
+    /// to have all been read.
     pub(crate) fn cached(
         &self,
         cache: &dyn Cache,
@@ -364,17 +456,17 @@ impl Session<'_> {
         starting: &Starting,
     ) -> Option<Cached> {
         let (interface_file, code_file) = files(&self.cache_place(id));
-        let bytes = cache.read(&interface_file)?;
-        let file = read_interface(&bytes)?;
+        let file = read_interface(&cache.read(&interface_file)?)?;
         let fresh = file.key.source == source_digest(id, source)
             && file.key.settings == self.settings_digest()
-            && self.dependencies_match(id, starting, &file.key.dependencies);
+            && self.dependencies_match(id, starting, &file.key.dependencies)
+            && self.macros_match(&file.key.macros);
         fresh.then_some(())?;
         let (interface, code) = file.contents(&cache.read(&code_file)?, self)?;
         (interface.exports.id == *id).then_some(Cached {
             interface,
             code,
-            digest: digest(&bytes),
+            digests: file.digests,
         })
     }
 
@@ -398,22 +490,31 @@ impl Session<'_> {
                 dependency.path.as_deref().is_some_and(|path| {
                     self.import(path, id, None).is_ok_and(|loaded| {
                         *loaded.id() == dependency.module
-                            && loaded.digest == Some(dependency.interface)
+                            && loaded.observable == Some(dependency.interface)
                     })
                 })
             })
     }
 
-    /// The modules a starting scope is made of, with the hashes of their interfaces, or
-    /// `None` when one has no hash.
+    /// Whether the macros a cached module ran could still run only the code they could run
+    /// then.  Their modules are loaded already, since the modules the cached module was
+    /// compiled against import them.
+    fn macros_match(&self, recorded: &[MacroDependency]) -> bool {
+        recorded.iter().all(|dependency| {
+            self.done(&dependency.module)
+                .is_some_and(|loaded| loaded.reachable_code == Some(dependency.code))
+        })
+    }
+
+    /// The modules a starting scope is made of, with the observable hashes of their
+    /// interfaces, or `None` when one has no hash.
     fn starting_dependencies(&self, starting: &Starting) -> Option<Vec<Dependency>> {
         starting_modules(starting)
             .into_iter()
             .map(|module| {
-                let loaded = lock(&self.modules).done(&module).cloned()?.ok()?;
                 Some(Dependency {
                     path: None,
-                    interface: loaded.digest?,
+                    interface: self.done(&module)?.observable?,
                     module,
                 })
             })
@@ -423,14 +524,28 @@ impl Session<'_> {
     /// The cache key of a module just compiled from source, or `None` when a module it was
     /// compiled against has no hash.
     fn key(&self, id: &ModuleId, source: &SourceFile, starting: &Starting) -> Option<Key> {
-        let loads = self.caching().loads.get(id).cloned().unwrap_or_default();
+        let (loads, macros) = {
+            let caching = self.caching();
+            (
+                caching.loads.get(id).cloned().unwrap_or_default(),
+                caching.macros.get(id).cloned().unwrap_or_default(),
+            )
+        };
         let imports = loads
             .into_iter()
             .map(|(path, module)| {
-                let loaded = lock(&self.modules).done(&module).cloned()?.ok()?;
                 Some(Dependency {
                     path: Some(path),
-                    interface: loaded.digest?,
+                    interface: self.done(&module)?.observable?,
+                    module,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let macros = macros
+            .into_iter()
+            .map(|module| {
+                Some(MacroDependency {
+                    code: self.done(&module)?.reachable_code?,
                     module,
                 })
             })
@@ -443,13 +558,19 @@ impl Session<'_> {
                 .into_iter()
                 .chain(imports)
                 .collect(),
+            macros,
         })
+    }
+
+    /// The module with this identifier, when it is done and compiled.
+    fn done(&self, id: &ModuleId) -> Option<Arc<LoadedModule>> {
+        lock(&self.modules).done(id).cloned()?.ok()
     }
 
     /// The hash of the manifest settings that can change what a module means: the prelude,
     /// the directories imports are found in, and the expansion limits.
     fn settings_digest(&self) -> Digest {
-        digest_of(&[
+        digest_of_texts(&[
             &format!("{:?}", self.manifest.prelude),
             &format!("{:?}", self.manifest.source_directories),
             &format!("{:?}", self.manifest.expansion),
@@ -464,12 +585,13 @@ impl Session<'_> {
 
     /// A module read back from the cache, added to the session as a module compiled from
     /// source would be: its types, data types and warnings are recorded and its code runs,
-    /// which defines its macros' functions for its importers.
+    /// which defines its macros' functions for its importers and links its code to the
+    /// modules it imports by the variables their definitions are named by.
     pub(crate) fn install(&self, id: &ModuleId, cached: Cached) -> Loaded {
         let Cached {
             interface,
             code,
-            digest,
+            digests,
         } = cached;
         {
             let mut environment = lock(&self.types);
@@ -478,19 +600,72 @@ impl Session<'_> {
                 .with_module(id.clone(), interface.record.clone());
         }
         self.evaluate(id, &code.groups, &code.body)?;
-        let loaded = LoadedModule {
-            interface,
-            code,
-            digest: Some(digest),
-            compiled: None,
-        };
+        let loaded = self.loaded_module(interface, code, Some(digests), None)?;
         {
             let mut universe = lock(&self.universe);
             *universe = universe.with_data(&module_data(&loaded.resolved()));
         }
         lock(&self.warnings).extend(loaded.interface.warnings.iter().cloned());
         self.caching().report.loaded.push(id.clone());
-        Ok(Arc::new(loaded))
+        Ok(loaded)
+    }
+
+    /// A module as its importers see it, compiled from source or read from the cache, which
+    /// give it the same tables.  Its own table is made from its top-level bindings, and the
+    /// table its importers resolve against from the own tables of the modules it imports, each
+    /// once, and then its own.  The hash of the code its macros can run is its code file's
+    /// with that of every module it imports.
+    pub(crate) fn loaded_module(
+        &self,
+        interface: Interface,
+        code: Code,
+        digests: Option<Digests>,
+        compiled: Option<Arc<CompiledModule>>,
+    ) -> Loaded {
+        let id = interface.exports.id.clone();
+        let table = module_table(&interface.bindings, &|module| self.exports_by_id(module))
+            .ok_or_else(|| {
+                internal(format!(
+                    "the module `{id}` opens a module whose exports are not known"
+                ))
+            })?;
+        let included = interface
+            .imports
+            .iter()
+            .try_fold(Vec::new(), |order, import| {
+                self.initialization_order(import, order)
+            })?;
+        let bindings = included
+            .iter()
+            .fold(BindingTable::new(), |bindings, loaded| {
+                bindings.union(&loaded.table)
+            })
+            .union(&table);
+        let reachable_code = digests.and_then(|digests| {
+            let imported = included
+                .iter()
+                .map(|loaded| loaded.reachable_code)
+                .collect::<Option<Vec<_>>>()?;
+            Some(digest_of(
+                std::iter::once(digests.code.as_slice())
+                    .chain(imported.iter().map(|code| code.as_slice())),
+            ))
+        });
+        let exports = Arc::new(ModuleExports {
+            bindings,
+            ..(*interface.exports).clone()
+        });
+        Ok(Arc::new(LoadedModule {
+            interface: Interface {
+                exports,
+                ..interface
+            },
+            code,
+            table,
+            observable: digests.map(|digests| digests.observable),
+            reachable_code,
+            compiled,
+        }))
     }
 }
 
@@ -507,7 +682,7 @@ impl ReadSources for Session<'_> {
 /// The hash that ties a cached module to its source: its identifier, the path diagnostics
 /// show, and its text.
 fn source_digest(id: &ModuleId, source: &SourceFile) -> Digest {
-    digest_of(&[id, source.path(), source.text()])
+    digest_of_texts(&[id, source.path(), source.text()])
 }
 
 /// The modules a starting scope is made of: none for the kernel's, the parts of a combined

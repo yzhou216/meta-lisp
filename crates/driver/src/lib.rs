@@ -8,7 +8,9 @@
 //!
 //! A session that keeps a cache loads each imported module from its interface and code files
 //! under `build/` when they are still valid, and compiles it from source otherwise; the files
-//! a command names are always compiled from source.
+//! a command names are always compiled from source.  A module is valid while its source and
+//! what it can observe of the modules it was compiled against stay the same, so an edit that
+//! changes no interface recompiles only the edited module.
 //!
 //! Modules compile in parallel.  Imports are discovered while a module is read, so a thread
 //! that needs a module another thread is compiling waits for it, and a wait that would close a
@@ -49,6 +51,9 @@ use crate::{
     cache::{CacheState, Code, Digest, Interface, digest},
     modules::{Claim, Modules},
 };
+
+/// The module that kernel names come from, which a module may import but which has no code.
+const KERNEL: &str = "kernel";
 
 /// Where source text comes from.
 pub trait Sources: Sync {
@@ -170,13 +175,19 @@ pub struct CompiledModule {
 pub type Compiled = Result<Arc<CompiledModule>, Box<Diagnostic>>;
 
 /// A module as a session keeps it for its importers, compiled from source or loaded from the
-/// cache.
+/// cache.  Its exports hold the table its importers resolve against.
 pub(crate) struct LoadedModule {
     interface: Interface,
     code: Code,
-    /// The hash of the module's interface file, which the keys of its importers record, or
-    /// `None` when the session keeps no cache or the module could not be encoded
-    digest: Option<Digest>,
+    /// The module's own top-level bindings as one table, which the tables of its importers are
+    /// made from
+    table: meta_lisp_kernel::BindingTable,
+    /// The hash of what importers can observe of the module's interface, which their keys
+    /// record, or `None` when the session keeps no cache or the module could not be encoded
+    observable: Option<Digest>,
+    /// The hash of the code that the module's macros can run, its own and that of every
+    /// module it imports, which the keys of the modules that ran its macros record
+    reachable_code: Option<Digest>,
     /// Every stage of a module compiled from source by this session
     compiled: Option<Arc<CompiledModule>>,
 }
@@ -190,8 +201,8 @@ impl LoadedModule {
         &self.interface.exports
     }
 
-    /// The module's resolved terms, as lowering and the pattern checker read them.  Its
-    /// binding table is the one its exports hold, which is the table it was resolved against.
+    /// The module's resolved terms, as lowering and the pattern checker read them, with the
+    /// table its exports hold, which resolves every name its terms were resolved from.
     fn resolved(&self) -> ResolvedModule {
         ResolvedModule {
             id: self.id().clone(),
@@ -229,6 +240,11 @@ pub struct Session<'sources> {
     /// Where compiled modules are read from, when the session keeps a cache
     cache: Option<&'sources dyn Cache>,
     caching: Mutex<CacheState>,
+}
+
+/// A fault of the driver itself.
+pub(crate) fn internal(message: String) -> Box<Diagnostic> {
+    Box::new(Diagnostic::error("internal", message))
 }
 
 fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
@@ -390,7 +406,7 @@ impl<'sources> Session<'sources> {
         id: &ModuleId,
         order: Vec<Arc<LoadedModule>>,
     ) -> Outcome<Vec<Arc<LoadedModule>>> {
-        if order.iter().any(|loaded| loaded.id() == id) {
+        if &**id == KERNEL || order.iter().any(|loaded| loaded.id() == id) {
             return Ok(order);
         }
         if let Some(parts) = combined_parts(id) {
@@ -556,37 +572,32 @@ impl<'sources> Session<'sources> {
         self.module(&Symbol::from(name), Origin::Bundled(name), None, None)
     }
 
-    /// The standard prelude with the shorthand spellings of its symbols, which a module of
-    /// the standard surface starts in.
-    fn standard_starting(&self) -> Outcome<Starting> {
-        let standard = self.bundled_module("standard/prelude")?;
-        let symbols = self.bundled_module("standard/symbols")?;
-        Ok(Starting::Prelude(Arc::new(combined(
-            STANDARD_STARTING,
-            &[standard.exports(), symbols.exports()],
-            standard
-                .exports()
-                .notation
-                .iter()
-                .cloned()
-                .chain(symbol_aliases(symbols.exports()))
-                .collect(),
-        ))))
-    }
-
-    /// The starting scope of the project's own modules.
-    fn user_starting(&self) -> Outcome<Starting> {
-        match (&self.manifest.prelude, self.prelude_origin()) {
-            (_, None) => Ok(Starting::Kernel),
-            (PreludeChoice::Standard, _) => self.standard_starting(),
-            (PreludeChoice::Lisp, _) => {
+    /// The exports of a starting scope made of several modules, by its name.
+    fn combined_starting(&self, id: &str) -> Outcome<Arc<ModuleExports>> {
+        match id {
+            STANDARD_STARTING => {
+                let standard = self.bundled_module("standard/prelude")?;
+                let symbols = self.bundled_module("standard/symbols")?;
+                Ok(Arc::new(combined(
+                    STANDARD_STARTING,
+                    &[standard.exports(), symbols.exports()],
+                    standard
+                        .exports()
+                        .notation
+                        .iter()
+                        .cloned()
+                        .chain(symbol_aliases(symbols.exports()))
+                        .collect(),
+                )))
+            }
+            LISP_PRELUDE => {
                 let standard = self.bundled_module("standard/prelude")?;
                 let lisp = self.bundled_module("lisp/notation")?;
                 let symbols = self.bundled_module("standard/symbols")?;
                 // The standard notation comes first, as when a standard-surface file opens
                 // the Lisp layer: the layer hides its tokens and rules, and its fixities stay
                 // with their spellings for surface conversion
-                Ok(Starting::Prelude(Arc::new(combined(
+                Ok(Arc::new(combined(
                     LISP_PRELUDE,
                     &[standard.exports(), lisp.exports(), symbols.exports()],
                     standard
@@ -597,8 +608,47 @@ impl<'sources> Session<'sources> {
                         .cloned()
                         .chain(symbol_aliases(symbols.exports()))
                         .collect(),
-                ))))
+                )))
             }
+            LISP_STARTING => {
+                let standard = self.bundled_module("standard/prelude")?;
+                Ok(Arc::new(combined(
+                    LISP_STARTING,
+                    &[&kernel_exports(), standard.exports()],
+                    Vec::new(),
+                )))
+            }
+            other => Err(internal(format!("`{other}` is not a starting scope"))),
+        }
+    }
+
+    /// The exports of a module or starting scope by its identifier, as the bindings that open
+    /// it are made again from, or `None` when it is not compiled.
+    fn exports_by_id(&self, id: &ModuleId) -> Option<Arc<ModuleExports>> {
+        match &**id {
+            KERNEL => Some(Arc::new(kernel_exports())),
+            combined if combined_parts(combined).is_some() => self.combined_starting(combined).ok(),
+            _ => lock(&self.modules)
+                .done(id)?
+                .as_ref()
+                .ok()
+                .map(|loaded| loaded.exports().clone()),
+        }
+    }
+
+    /// The standard prelude with the shorthand spellings of its symbols, which a module of
+    /// the standard surface starts in.
+    fn standard_starting(&self) -> Outcome<Starting> {
+        self.combined_starting(STANDARD_STARTING)
+            .map(Starting::Prelude)
+    }
+
+    /// The starting scope of the project's own modules.
+    fn user_starting(&self) -> Outcome<Starting> {
+        match (&self.manifest.prelude, self.prelude_origin()) {
+            (_, None) => Ok(Starting::Kernel),
+            (PreludeChoice::Standard, _) => self.standard_starting(),
+            (PreludeChoice::Lisp, _) => self.combined_starting(LISP_PRELUDE).map(Starting::Prelude),
             (_, Some((id, origin))) => self
                 .module(&id, origin, None, None)
                 .map(|prelude| Starting::Prelude(prelude.exports().clone())),
@@ -614,12 +664,7 @@ impl<'sources> Session<'sources> {
             .is_some_and(|(prelude, _)| prelude == *id);
         match origin {
             Origin::Bundled("lisp/notation") => {
-                let standard = self.bundled_module("standard/prelude")?;
-                Ok(Starting::Prelude(Arc::new(combined(
-                    LISP_STARTING,
-                    &[&kernel_exports(), standard.exports()],
-                    Vec::new(),
-                ))))
+                self.combined_starting(LISP_STARTING).map(Starting::Prelude)
             }
             // The variadic operators are written in the standard surface
             Origin::Bundled("lisp/variadic") => self.standard_starting(),
@@ -749,6 +794,7 @@ impl<'sources> Session<'sources> {
         let exports = Arc::new(expanded.exports.clone());
         let interface = Interface {
             exports: exports.clone(),
+            bindings: expanded.module_bindings.clone(),
             imports: expanded.imports.clone(),
             types: added_types,
             record: types.record.clone(),
@@ -875,7 +921,7 @@ impl ModuleLoader for Session<'_> {
         importer: &ModuleId,
         span: Option<Span>,
     ) -> Outcome<Arc<ModuleExports>> {
-        if path == "kernel" {
+        if path == KERNEL {
             return Ok(Arc::new(kernel_exports()));
         }
         let loaded = self.import(path, importer, span)?;
@@ -892,11 +938,21 @@ impl ModuleLoader for Session<'_> {
 
     fn run_macro(
         &self,
+        importer: &ModuleId,
         module: &ModuleId,
         function: meta_lisp_kernel::VariableId,
         call: MacroCall,
         span: Option<Span>,
     ) -> Outcome<meta_lisp_tree::Syntax> {
+        // What the macro builds depends on the code it runs, which the importer's cache key
+        // must therefore cover
+        if self.cache.is_some() {
+            let mut caching = self.caching();
+            let ran = caching.macros.entry(importer.clone()).or_default();
+            if !ran.contains(module) {
+                ran.push(module.clone());
+            }
+        }
         let context = lock(&self.runtime).clone();
         let defining = lock(&self.modules).done(module).cloned();
         let scopes = match defining {
