@@ -492,7 +492,10 @@ impl<'elaboration> Printer<'elaboration> {
 /// A field of an earlier module's record, which the certificate assumes like a value of an
 /// earlier module.
 fn field_node(module: &ModuleId, label: &Symbol) -> Node {
-    Node::Name(Key::Field(module.clone(), label.clone()), Some(label.clone()))
+    Node::Name(
+        Key::Field(module.clone(), label.clone()),
+        Some(label.clone()),
+    )
 }
 
 fn pattern_node(pattern: &Pattern) -> Node {
@@ -782,12 +785,15 @@ fn assumptions(
         })
     })
     .chain(
-        first_appearances(nodes.iter().flat_map(Node::names).filter_map(
-            |(key, _)| match key {
-                Key::Field(module, label) => Some((module.clone(), label.clone())),
-                _ => None,
-            },
-        ))
+        first_appearances(
+            nodes
+                .iter()
+                .flat_map(Node::names)
+                .filter_map(|(key, _)| match key {
+                    Key::Field(module, label) => Some((module.clone(), label.clone())),
+                    _ => None,
+                }),
+        )
         .into_iter()
         .filter_map(|(module, label)| {
             elaboration
