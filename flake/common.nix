@@ -21,6 +21,9 @@
         inherit rust;
         # Workspace metadata, which every crate inherits
         workspace = (lib.importTOML ../Cargo.toml).workspace.package;
+        # Date of the latest commit, which the manual pages give rather than the
+        # fixed date that builds take otherwise
+        sourceDateEpoch = toString inputs.self.lastModified;
         rustPlatform = pkgs.makeRustPlatform {
           cargo = rust;
           rustc = rust;

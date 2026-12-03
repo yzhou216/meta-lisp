@@ -9,14 +9,16 @@
       pkgs,
       rustPlatform,
       workspace,
+      sourceDateEpoch,
       ...
     }:
     let
       # Sources that the build reads, so that edits to the documents or the
-      # flake rebuild nothing
+      # flake change nothing that it builds from
       src = lib.fileset.toSource {
         root = ../.;
         fileset = lib.fileset.unions [
+          ../.cargo
           ../Cargo.toml
           ../Cargo.lock
           ../crates
@@ -39,15 +41,27 @@
         # Tests of every crate in the workspace, run in parallel by cargo; the
         # native tests compile programs with clang
         cargoTestFlags = [ "--workspace" ];
-        nativeBuildInputs = [ pkgs.makeWrapper ];
+        # scdoc renders mlisp.toml(5), which a build without it leaves out
+        nativeBuildInputs = [
+          pkgs.makeWrapper
+          pkgs.scdoc
+        ];
         nativeCheckInputs = [ pkgs.clang ];
+        # The manual pages give the date of the latest commit, which rebuilds
+        # the package with each commit
+        env.SOURCE_DATE_EPOCH = sourceDateEpoch;
         # mlisp build finds the runtime library in the lib directory beside
-        # bin, and compiles with this clang unless MLISP_CLANG names another
+        # bin, and compiles with this clang unless MLISP_CLANG names another.
+        # The build laid out the manual pages and the completions in
+        # target/share, as the share directory of a prefix holds them.
         postInstall = ''
-          mkdir -p "$out/lib"
+          mkdir -p "$out/lib" "$out/share"
           find target -name libmeta_lisp_runtime.a -path '*/release/*' \
             -not -path '*/deps/*' -exec cp {} "$out/lib/" \; -quit
           test -f "$out/lib/libmeta_lisp_runtime.a"
+          cp -r target/share/. "$out/share"
+          test -f "$out/share/man/man1/mlisp.1"
+          test -f "$out/share/man/man5/mlisp.toml.5"
           wrapProgram "$out/bin/mlisp" --set-default MLISP_CLANG ${pkgs.clang}/bin/clang
         '';
         meta = {
@@ -60,9 +74,11 @@
           mainProgram = "mlisp";
         };
       };
-      # Lints of every crate and target, denied so that a warning fails
-      clippy = mlisp.overrideAttrs {
+      # Lints of every crate and target, denied so that a warning fails, without
+      # the date of the latest commit, which nothing that they check gives
+      clippy = mlisp.overrideAttrs (old: {
         pname = "mlisp-clippy";
+        env = removeAttrs old.env [ "SOURCE_DATE_EPOCH" ];
         buildPhase = ''
           runHook preBuild
           cargo clippy --offline --workspace --all-targets -- --deny warnings
@@ -72,7 +88,7 @@
         installPhase = ''
           touch "$out"
         '';
-      };
+      });
     in
     {
       _module.args = { inherit clippy; };
