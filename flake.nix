@@ -28,6 +28,7 @@
         ./flake/common.nix
         ./flake/package.nix
         ./flake/devshell.nix
+        ./flake/fuzz.nix
         ./flake/checks.nix
         ./flake/model.nix
         ./flake/update.nix
