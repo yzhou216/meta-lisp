@@ -16,6 +16,19 @@ pub fn mlisp() -> Command {
     Command::new(env!("CARGO_BIN_EXE_mlisp"))
 }
 
+/// The message of an abort in what a run printed on standard error: the first line that holds
+/// `evaluation aborted:`, from those words on.  `mlisp run` prints it at the head of a
+/// diagnostic, and native code and the model print it as a line of its own.
+pub fn abort_message(errors: &str) -> String {
+    errors
+        .lines()
+        .find_map(|line| {
+            line.find("evaluation aborted: ")
+                .map(|start| line[start..].to_owned())
+        })
+        .unwrap_or_default()
+}
+
 pub fn shown(output: &Output) -> String {
     format!(
         "status {:?}\nstdout {}\nstderr {}",

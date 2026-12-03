@@ -27,7 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use common::mlisp;
+use common::{abort_message, mlisp};
 use meta_lisp_generator::{Features, MANIFEST, Program, programs, seeded_random};
 use proptest::{
     prelude::*,
@@ -43,7 +43,7 @@ const TIME_LIMIT: Duration = Duration::from_secs(60);
 struct Outcome {
     status: Option<i32>,
     output: String,
-    /// The first line of the diagnostic of an abort, which names its message
+    /// The message of an abort
     abort: Option<String>,
 }
 
@@ -104,7 +104,7 @@ fn run(command: &mut Command, directory: &Path, label: &str) -> Result<Finished,
         String::from_utf8_lossy(&std::fs::read(path).expect("the output can be read")).into_owned()
     };
     let errors = read(&errors_path);
-    let abort = (status.code() == Some(2)).then(|| errors.lines().next().unwrap_or("").to_owned());
+    let abort = (status.code() == Some(2)).then(|| abort_message(&errors));
     Ok(Finished {
         outcome: Outcome {
             status: status.code(),
