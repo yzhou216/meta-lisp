@@ -6,7 +6,13 @@
 //! Diagnostics are plain values: a stage returns them next to its result, and only the
 //! command-line tool prints them.
 
+mod serialization;
+
 use std::{fmt, sync::Arc};
+
+use serde::{Deserialize, Serialize};
+
+pub use serialization::{decode_with_sources, encode_with_sources, source_reference};
 
 /// A source file with its text and the offsets where its lines start.
 #[derive(PartialEq, Eq, Hash)]
@@ -142,7 +148,7 @@ impl fmt::Debug for Span {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Severity {
     Error,
     Warning,
@@ -159,7 +165,7 @@ impl fmt::Display for Severity {
 
 /// A problem found in a program.  The code is a stable, spelled-out identifier such as
 /// `unreachable-clause`, which tests match on.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
     pub code: &'static str,
