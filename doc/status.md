@@ -137,6 +137,10 @@ formatting, and that groff draws the manual pages without a warning.
 - **The interpreter tries clauses in order.** Native code matches through
   decision trees, but the interpreter tries one clause after another.
   Exhaustiveness and redundancy are checked at compile time either way.
+- **Two libraries for large integers.** The interpreter, the reader and syntax
+  trees use `malachite`, which is pure Rust and licensed LGPL 3.0, where
+  [implementation](implementation.md#evaluator) chooses `num-bigint`.  The
+  native runtime uses `num-bigint` and `num-integer`, as designed.
 - **The heap can hold cycles.** A recursive group's functions find each other
   through the group, as designed, but a non-function value of a group that holds
   a closure of the group keeps the group alive.  Such values are rare and are

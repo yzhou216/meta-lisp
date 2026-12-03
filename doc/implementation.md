@@ -928,7 +928,7 @@ in the `i64` range are always `SmallInteger`; arithmetic uses checked `i64`
 operations and promotes to `BigInteger` on overflow, and the canonical form lets
 equality compare variants directly.  The large case uses `num-bigint`, with
 `num-integer` for division and remainder.  It is pure Rust, needs no C
-toolchain, and is licensed MIT or Apache 2.0 like the workspace; its speed
+toolchain, and is licensed MIT or Apache 2.0; its speed
 matters only for very large numbers, which the small-integer path keeps rare.
 `malachite` is faster on large numbers but is licensed LGPL 3.0, and `rug` wraps
 GMP, which adds a C dependency and the same license question.  Rounding of
