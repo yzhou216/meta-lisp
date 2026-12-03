@@ -1267,40 +1267,103 @@ fallback local open.
 ## Diagnostics
 
 ```rust
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
     // Stable spelled-out identifier such as "non-exhaustive-match"
     pub code: &'static str,
     pub message: String,
-    pub primary: LabeledSpan,
-    pub secondary: Rc<[LabeledSpan]>,
-    pub notes: Rc<[String]>,
-    pub suggestions: Rc<[Suggestion]>,
-    pub expansion: Rc<[ExpansionNote]>,
+    pub span: Option<Span>,
+    pub notes: Vec<String>,
+    pub hint: Option<String>,
 }
 ```
 
-A diagnostic is built with chained calls such as
-`Diagnostic::error("unreachable-clause", message, span).with_note(text).with_suggestion(fix)`,
+A diagnostic is a plain value, built with chained calls such as
+`Diagnostic::error("unreachable-clause", message).at(span).with_note(text).with_hint(fix)`,
 each returning a new value.  Codes are spelled-out kebab-case names, following
-the no-abbreviation rule. `Severity` is `Error` or `Warning`.
+the no-abbreviation rule. `Severity` is `Error` or `Warning`.  The notes explain
+what the span shows, and the hint suggests a change.  Diagnostics serialize, so
+the interface cache keeps the warnings about a module with the module.
 
 When the primary location was introduced by a template or a macro, the
-diagnostic points at the outermost source span (usually the call site), and
-`expansion` lists each step, as in "in the expansion of `match`, defined in
-Standard.Notation at ...".  Notations are named by spelling (`_==_`,
+diagnostic points at the outermost source span (usually the call site), and a
+note names each step of the expansion, as in "in the expansion of `match`,
+defined in Standard.Notation at ...".  Notations are named by spelling (`_==_`,
 `if_then_else_`) with their category, level and the place they entered scope.
 Messages use whole words ("expected an expression after `then`", "this argument
 has type String, but `_+_` expects Integer"), and types, patterns and witnesses
 print in the file's surface.
 
-A small renderer in `diagnostics` turns a diagnostic into the spelled-out text
-format that [types](types.md) and [modules](modules.md) show: the message, the
-file with line and column in words, the source line, explanations, a `Hint:`
-line, and one line per expansion step, innermost first.  The code is left out of
-that text; golden tests and doc-example directives match on it.  Rendering
-happens inside `Outcome`, and `Outcome::save` writes the text to standard error.
+### Drawing diagnostics
+
+`diagnostics` implements the protocol of the `miette` crate and chooses no
+report handler, which is the command-line tool's decision.  A diagnostic gives
+miette its code, its severity, its span as a label in the source file the span
+lies in, and its hint as help.  The notes are the label's text, one note to a
+line, since they explain what the span shows.  A diagnostic without a span has
+no label, and its notes follow its message.  The tool's own failures, such as a
+file it cannot read or write, a missing runtime library or a native compiler
+that fails, are diagnostics without a span too, with codes such as
+`unreadable-file` and the system's reason as a note, so every error looks the
+same.
+
+`mlisp` draws diagnostics on standard error in one of two styles, chosen with
+`--diagnostics` or the `MLISP_DIAGNOSTICS` variable:
+
+- `graphical`, the default, uses miette's graphical handler.  It prints the
+  code, the message after the severity spelled out as a word, the source around
+  the span with the notes beside it, and the hint as help, as the examples in
+  [types](types.md) and [modules](modules.md) show.  On a terminal it is
+  colored, unless `NO_COLOR` is set, `CLICOLOR` is `0` or the terminal is dumb,
+  and wrapped at the terminal's width.  Anywhere else it is neither colored,
+  unless `CLICOLOR_FORCE` asks for color, nor wrapped, so what lands in a file
+  or a pipe is the same on every machine.
+- `narrated` uses miette's narratable handler, which describes the same
+  diagnostic in plain sentences and names every location in words, for screen
+  readers and for tools.
+
+The program `tests/patterns/constructor-typo.mlisp` gives this error in the
+graphical style:
+
+```text
+unreachable-clause
+
+  error: clause 3 can never be chosen
+    ╭─[constructor-typo.mlisp:10:5]
+  9 │   | Nnoe ⇒ 0
+ 10 │   | None ⇒ 1
+    ·     ────┬───
+    ·         ╰── the clauses before it already match every value it matches
+ 11 │
+    ╰────
+  help: `Nnoe` is not a constructor in scope, so it is a new variable that matches every value; did you mean `None`?
+```
+
+and this one in the narrated style:
+
+```text
+clause 3 can never be chosen
+    Diagnostic severity: error
+Begin snippet for constructor-typo.mlisp starting at line 9, column 1
+
+snippet line 9:   | Nnoe ⇒ 0
+snippet line 10:   | None ⇒ 1
+    label at line 10, columns 5 to 12: the clauses before it already match every value it matches
+snippet line 11:
+diagnostic help: `Nnoe` is not a constructor in scope, so it is a new variable that matches every value; did you mean `None`?
+diagnostic code: unreachable-clause
+```
+
+No printed line ends with a space, and an empty line follows each diagnostic.
+The exit status does not depend on the style: 1 for an error in the program, 2
+for an aborted evaluation and 3 for a failure of the tool.  Golden tests run
+`mlisp` in the graphical style with `NO_COLOR` set, so their output is what a
+user sees on a terminal, without color or wrapping. `Diagnostic::render` gives
+the narrated text, for tests and panics.  Native code and the model print an
+abort as the single line `error: evaluation aborted: message`, which the
+interpreter's graphical abort prints indented below its code, so the
+differential checks compare the text from `evaluation aborted:` on.
 
 ## Testing
 

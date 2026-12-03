@@ -32,6 +32,7 @@ target, and the entries below say what the code does today.
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
+| Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
 | Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with a proof of type safety, whose checker type checks what `mlisp expand --typed` prints for every module the core covers (milestone L2) |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every
@@ -281,6 +282,14 @@ local open, `Cons`, and a variadic `->`.
   as one call.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair`
   means `_,_`.
+
+### Diagnostics
+
+- **One span per diagnostic.** A diagnostic has at most one span, which the
+  graphical style draws with the notes beside it.  The other places it names,
+  such as the imports of a cycle, are text in its notes.  The secondary labels,
+  suggestions and steps of expansion of
+  [implementation](implementation.md#diagnostics) do not exist.
 
 ### Native code
 
