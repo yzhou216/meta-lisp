@@ -636,8 +636,20 @@ def notCertificate (text : String) : Bool :=
 #guard notCertificate "(%let () (%lambda ((%record (x %integer) (x %string) r)) %integer
   (%clause (p) 0)))"
 
--- Records with a row variable never admit equality
-#guard fails "(%let () (%lambda ((%record (x %integer) r)) %integer
-  (%clause (p) ((%at %equal (%record (x %integer) r)) p p))))"
+-- A record with a row variable admits equality when its row variable does, which a scheme
+-- marks, and a use must then give the variable a row whose fields admit equality
+#guard checks "(%let ((%define same (%forall ((%equatable r))
+      (%arrow (%record (x %integer) r) (%arrow (%record (x %integer) r) %integer)))
+    (%lambda ((%record (x %integer) r) (%record (x %integer) r)) %integer
+      (%clause (p q) ((%at %equal (%record (x %integer) r)) p q)))))
+  ((%at same (%record (y %string))) (%record (x 1) (y \"y\")) (%record (y \"z\") (x 1))))"
+#guard fails "(%let ((%define same (%forall (r)
+      (%arrow (%record (x %integer) r) (%arrow (%record (x %integer) r) %integer)))
+    (%lambda ((%record (x %integer) r) (%record (x %integer) r)) %integer
+      (%clause (p q) ((%at %equal (%record (x %integer) r)) p q)))))
+  (%at same (%record)))"
+#guard fails "(%let ((%assume same (%forall ((%equatable r))
+    (%arrow (%record (x %integer) r) (%arrow (%record (x %integer) r) %integer)))))
+  (%at same (%record (f (%arrow %integer %integer)))))"
 
 end Model.Typed.Certificate

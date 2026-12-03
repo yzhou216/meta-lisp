@@ -748,7 +748,16 @@ mutual
     | .variable name, admits => variables name (by simpa [Ty.admitsEquality] using admits)
     | .arrow .., admits => by simp [Ty.admitsEquality] at admits
     | .lazy _, admits => by simp [Ty.admitsEquality] at admits
-    | .openRecord .., admits => by simp [Ty.admitsEquality] at admits
+    | .openRecord fields rest, admits => by
+      simp only [Ty.admitsEquality, Bool.and_eq_true, decide_eq_true_eq] at admits
+      obtain ⟨⟨distinct, fieldsAdmit⟩, restAdmits⟩ := admits
+      have restImage := variables rest restAdmits
+      rw [Ty.substitute_variable] at restImage
+      simp only [Ty.substitute]
+      refine Ty.admitsEquality_withRest ?_
+        (Row.admitsEquality_substitute substitution variables fields fieldsAdmit) restImage
+      rw [Row.toList_substitute, List.map_map]
+      exact distinct
     | .data name arguments, admits => by
       simp only [Ty.admitsEquality, Bool.and_eq_true] at admits
       simp only [Ty.substitute, Ty.admitsEquality, Bool.and_eq_true]

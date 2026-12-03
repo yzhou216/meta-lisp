@@ -326,6 +326,20 @@ theorem Row.freeVariables_mergeFields {name : String} {fields more : Row}
   · exact .inl ((Row.mem_freeVariables fields).mpr ⟨entry, inFields, inside⟩)
   · exact .inr ((Row.mem_freeVariables more).mpr ⟨entry, inMore, inside⟩)
 
+/-- Labels in ascending order are distinct. -/
+theorem nodup_of_ascending {α : Type} {fields : List (String × α)} (ascending : Ascending fields) :
+    (fields.map (·.1)).Nodup :=
+  List.pairwise_map.mpr (ascending.imp fun before => String.ne_of_lt before)
+
+/-- A row admits equality when each of its fields does. -/
+theorem Row.admitsEquality_iff {data : List DataType} {equatable : List String} :
+    (row : Row) → (row.admitsEquality data equatable = true ↔
+      ∀ entry ∈ row.toList, entry.2.admitsEquality data equatable = true)
+  | .nil => by simp [Row.admitsEquality, Row.toList]
+  | .cons label type rest => by
+    simp only [Row.admitsEquality, Row.toList, Bool.and_eq_true, List.mem_cons, forall_eq_or_imp,
+      Row.admitsEquality_iff rest]
+
 /-! ## Records with a row variable -/
 
 /-- What a row variable stands for does not depend on its name once it stands for something. -/
@@ -407,5 +421,48 @@ theorem Ty.freeVariables_withRest {name : String} {fields : Row} {rest : String}
   | some (.data ..), member | some (.lazy _), member => by
     simp only [Ty.withRest, Ty.freeVariables] at member
     exact .inl member
+
+/-- A record with a row variable whose fields have distinct labels and admit equality admits
+it once the variable's replacement, or the variable itself when there is none, does. -/
+theorem Ty.admitsEquality_withRest {data : List DataType} {equatable : List String}
+    {fields : Row} {rest : String} (distinct : (fields.toList.map (·.1)).Nodup)
+    (fieldsAdmit : fields.admitsEquality data equatable = true) :
+    {replacement : Option Ty} →
+    (replacement.getD (.variable rest)).admitsEquality data equatable = true →
+    (Ty.withRest fields rest replacement).admitsEquality data equatable = true := by
+  have merged : ∀ more : Row, more.admitsEquality data equatable = true →
+      (Row.ofList (mergeFields fields.toList more.toList)).admitsEquality data equatable = true ∧
+        decide ((Row.ofList (mergeFields fields.toList more.toList)).toList.map (·.1)).Nodup =
+          true := by
+    intro more moreAdmit
+    rw [Row.toList_ofList]
+    refine ⟨(Row.admitsEquality_iff _).mpr fun entry member => ?_,
+      decide_eq_true (nodup_of_ascending (ascending_canonicalFields _))⟩
+    rw [Row.toList_ofList] at member
+    rcases mem_mergeFields member with inFields | inMore
+    · exact (Row.admitsEquality_iff fields).mp fieldsAdmit entry inFields
+    · exact (Row.admitsEquality_iff more).mp moreAdmit entry inMore
+  intro replacement admits
+  match replacement, admits with
+  | none, admits =>
+    simp only [Option.getD_none, Ty.admitsEquality] at admits
+    simp [Ty.withRest, Ty.admitsEquality, distinct, fieldsAdmit, admits]
+  | some (.variable _), admits =>
+    simp only [Option.getD_some, Ty.admitsEquality] at admits
+    simp [Ty.withRest, Ty.admitsEquality, distinct, fieldsAdmit, admits]
+  | some (.record more), admits =>
+    simp only [Option.getD_some, Ty.admitsEquality, Bool.and_eq_true] at admits
+    obtain ⟨admitted, distinctLabels⟩ := merged more admits.2
+    simp only [Ty.withRest, Ty.admitsEquality, Bool.and_eq_true]
+    exact ⟨distinctLabels, admitted⟩
+  | some (.openRecord more _), admits =>
+    simp only [Option.getD_some, Ty.admitsEquality, Bool.and_eq_true] at admits
+    obtain ⟨admitted, distinctLabels⟩ := merged more admits.1.2
+    simp only [Ty.withRest, Ty.admitsEquality, Bool.and_eq_true]
+    exact ⟨⟨distinctLabels, admitted⟩, admits.2⟩
+  | some .integer, _ | some .string, _ | some (.data ..), _ =>
+    simp [Ty.withRest, Ty.admitsEquality, distinct, fieldsAdmit]
+  | some (.arrow ..), admits | some (.lazy _), admits =>
+    simp [Ty.admitsEquality] at admits
 
 end Model.Typed
