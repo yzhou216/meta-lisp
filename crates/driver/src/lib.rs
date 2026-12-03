@@ -6,15 +6,21 @@
 //! from source text to a value.  It reads source text through `Sources`, so the command-line
 //! tool owns the file system and tests can compile programs held in memory.
 //!
+//! A session that keeps a cache loads each imported module from its interface and code files
+//! under `build/` when they are still valid, and compiles it from source otherwise; the files
+//! a command names are always compiled from source.
+//!
 //! Modules compile in parallel.  Imports are discovered while a module is read, so a thread
 //! that needs a module another thread is compiling waits for it, and a wait that would close a
 //! cycle is reported as an import cycle instead of a deadlock.
 
+mod cache;
 mod manifest;
 mod modules;
 mod native;
 
 use std::{
+    hash::Hash,
     path::{Component, Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
 };
@@ -27,18 +33,22 @@ use meta_lisp_expander::{
 use meta_lisp_kernel::ModuleId;
 use meta_lisp_patterns::{Universe, check_module, module_data};
 use meta_lisp_printer::{convert, format};
-use meta_lisp_resolver::{LazyTable, ResolvedModule, resolve_module};
+use meta_lisp_resolver::{Group, LazyTable, ResolvedModule, Term, resolve_module};
 use meta_lisp_tree::Symbol;
 use meta_lisp_types::{
     Environment as TypeEnvironment, ModuleTypes, check_module as check_types, kernel_environment,
 };
 use rayon::prelude::*;
 
+pub use cache::{Cache, CacheFile, CacheReport};
 pub use manifest::{ExpansionLimits, Manifest, PreludeChoice};
 pub use meta_lisp_printer::Surface;
 pub use native::{NativeModule, NativeProgram};
 
-use crate::modules::{Claim, Modules};
+use crate::{
+    cache::{CacheState, Code, Digest, Interface, digest},
+    modules::{Claim, Modules},
+};
 
 /// Where source text comes from.
 pub trait Sources: Sync {
@@ -102,6 +112,17 @@ struct Checked {
     expanded: ExpandedModule,
     resolved: ResolvedModule,
     types: ModuleTypes,
+    /// What checking added to the type environment the module started from
+    added_types: TypeEnvironment,
+    /// The warnings about the module from every stage
+    warnings: Vec<Diagnostic>,
+}
+
+/// A module compiled from source, with what its cached files hold.
+struct Compilation {
+    compiled: Arc<CompiledModule>,
+    interface: Interface,
+    code: Code,
 }
 
 /// The identifier and origin of a module of the bundled library, by its name.
@@ -148,6 +169,43 @@ pub struct CompiledModule {
 /// The result of compiling one module, shared by everything that imports it.
 pub type Compiled = Result<Arc<CompiledModule>, Box<Diagnostic>>;
 
+/// A module as a session keeps it for its importers, compiled from source or loaded from the
+/// cache.
+pub(crate) struct LoadedModule {
+    interface: Interface,
+    code: Code,
+    /// The hash of the module's interface file, which the keys of its importers record, or
+    /// `None` when the session keeps no cache or the module could not be encoded
+    digest: Option<Digest>,
+    /// Every stage of a module compiled from source by this session
+    compiled: Option<Arc<CompiledModule>>,
+}
+
+impl LoadedModule {
+    fn id(&self) -> &ModuleId {
+        &self.interface.exports.id
+    }
+
+    fn exports(&self) -> &Arc<ModuleExports> {
+        &self.interface.exports
+    }
+
+    /// The module's resolved terms, as lowering and the pattern checker read them.  Its
+    /// binding table is the one its exports hold, which is the table it was resolved against.
+    fn resolved(&self) -> ResolvedModule {
+        ResolvedModule {
+            id: self.id().clone(),
+            groups: self.code.groups.clone(),
+            body: self.code.body.clone(),
+            bindings: self.interface.exports.bindings.clone(),
+            lazy: self.interface.lazy.clone(),
+        }
+    }
+}
+
+/// A module as importers see it, or the reason it could not be compiled.
+pub(crate) type Loaded = Result<Arc<LoadedModule>, Box<Diagnostic>>;
+
 /// Where a module's text comes from.
 #[derive(Clone)]
 enum Origin {
@@ -171,6 +229,9 @@ pub struct Session<'sources> {
     types: Mutex<TypeEnvironment>,
     /// Warnings about every module checked so far
     warnings: Mutex<Vec<Diagnostic>>,
+    /// Where compiled modules are read from, when the session keeps a cache
+    cache: Option<&'sources dyn Cache>,
+    caching: Mutex<CacheState>,
 }
 
 fn abort_diagnostic(abort: Abort) -> Box<Diagnostic> {
@@ -215,11 +276,46 @@ impl<'sources> Session<'sources> {
             universe: Mutex::new(Universe::kernel()),
             types: Mutex::new(kernel_environment()),
             warnings: Mutex::new(Vec::new()),
+            cache: None,
+            caching: Mutex::new(CacheState::default()),
+        }
+    }
+
+    /// The session that loads imported modules from the cache when their files are still
+    /// valid, and produces the files of every module it compiles from source.
+    pub fn with_cache(self, cache: &'sources dyn Cache) -> Self {
+        Self {
+            cache: Some(cache),
+            ..self
         }
     }
 
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
+    }
+
+    /// The cache files of every module compiled from source so far, which the command-line
+    /// tool writes under `build/`.  A session without a cache produces none.
+    pub fn cache_files(&self) -> Vec<CacheFile> {
+        self.caching().written.clone()
+    }
+
+    /// Which modules came from the cache and which were compiled from source.
+    pub fn cache_report(&self) -> CacheReport {
+        let report = self.caching().report.clone();
+        let sorted = |modules: Vec<ModuleId>| {
+            let mut sorted = modules;
+            sorted.sort();
+            sorted
+        };
+        CacheReport {
+            loaded: sorted(report.loaded),
+            compiled: sorted(report.compiled),
+        }
+    }
+
+    fn caching(&self) -> MutexGuard<'_, CacheState> {
+        lock(&self.caching)
     }
 
     /// The warnings about every module checked so far, by file and position.
@@ -235,10 +331,22 @@ impl<'sources> Session<'sources> {
         sorted
     }
 
-    /// Compiles, checks and evaluates the module in a file.
+    /// Compiles, checks and evaluates the module in a file, from source whatever the cache
+    /// holds.
     pub fn compile_file(&self, path: &Path) -> Compiled {
-        let path = normalized(&self.root.join(path));
-        self.module(&module_id(&path), Origin::File(path), None, None)
+        let (id, origin) = self.file_origin(path);
+        self.caching().from_source.insert(id.clone());
+        let loaded = self.module(&id, origin.clone(), None, None)?;
+        match &loaded.compiled {
+            Some(compiled) => Ok(compiled.clone()),
+            // Loaded from the cache before, as an import, so compiled again for its stages
+            None => {
+                let source = self.read(&origin, None)?;
+                let starting = self.starting_for(&id, &origin)?;
+                self.compile(id, source, &starting)
+                    .map(|compilation| compilation.compiled)
+            }
+        }
     }
 
     /// Expands the module in a file without checking or evaluating it, as `mlisp expand` and
@@ -284,9 +392,9 @@ impl<'sources> Session<'sources> {
     fn initialization_order(
         &self,
         id: &ModuleId,
-        order: Vec<Arc<CompiledModule>>,
-    ) -> Outcome<Vec<Arc<CompiledModule>>> {
-        if order.iter().any(|compiled| compiled.expanded.id == *id) {
+        order: Vec<Arc<LoadedModule>>,
+    ) -> Outcome<Vec<Arc<LoadedModule>>> {
+        if order.iter().any(|loaded| loaded.id() == id) {
             return Ok(order);
         }
         if let Some(parts) = combined_parts(id) {
@@ -294,8 +402,8 @@ impl<'sources> Session<'sources> {
                 self.initialization_order(&Symbol::from(*part), order)
             });
         }
-        let compiled = match lock(&self.modules).done(id).cloned() {
-            Some(compiled) => compiled?,
+        let loaded = match lock(&self.modules).done(id).cloned() {
+            Some(loaded) => loaded?,
             None => {
                 return Err(Box::new(Diagnostic::error(
                     "internal",
@@ -303,14 +411,14 @@ impl<'sources> Session<'sources> {
                 )));
             }
         };
-        let order = compiled
-            .expanded
+        let order = loaded
+            .interface
             .imports
             .iter()
             .try_fold(order, |order, import| {
                 self.initialization_order(import, order)
             })?;
-        Ok(order.into_iter().chain([compiled]).collect())
+        Ok(order.into_iter().chain([loaded]).collect())
     }
 
     /// A file printed in a surface, for a project whose prelude reads that surface.
@@ -400,8 +508,14 @@ impl<'sources> Session<'sources> {
         }
     }
 
-    /// Compiles several files in parallel.  The prelude is compiled once, before them.
+    /// Compiles several files in parallel, each from source.  The prelude is compiled once,
+    /// before them.
     pub fn compile_files(&self, paths: &[PathBuf]) -> Vec<(PathBuf, Compiled)> {
+        // Every file is named before any is compiled, so that none is loaded from the cache
+        // as an import of another
+        self.caching()
+            .from_source
+            .extend(paths.iter().map(|path| self.file_origin(path).0));
         match self.user_starting() {
             Err(error) => paths
                 .iter()
@@ -418,6 +532,7 @@ impl<'sources> Session<'sources> {
     pub fn compile_text(&self, name: &str, text: &str) -> Compiled {
         let starting = self.user_starting()?;
         self.compile(Symbol::from(name), SourceFile::new(name, text), &starting)
+            .map(|compilation| compilation.compiled)
     }
 
     fn display_path(&self, path: &Path) -> String {
@@ -441,7 +556,7 @@ impl<'sources> Session<'sources> {
         }
     }
 
-    fn bundled_module(&self, name: &'static str) -> Compiled {
+    fn bundled_module(&self, name: &'static str) -> Loaded {
         self.module(&Symbol::from(name), Origin::Bundled(name), None, None)
     }
 
@@ -452,13 +567,13 @@ impl<'sources> Session<'sources> {
         let symbols = self.bundled_module("standard/symbols")?;
         Ok(Starting::Prelude(Arc::new(combined(
             STANDARD_STARTING,
-            &[&standard.exports, &symbols.exports],
+            &[standard.exports(), symbols.exports()],
             standard
-                .exports
+                .exports()
                 .notation
                 .iter()
                 .cloned()
-                .chain(symbol_aliases(&symbols.exports))
+                .chain(symbol_aliases(symbols.exports()))
                 .collect(),
         ))))
     }
@@ -477,20 +592,20 @@ impl<'sources> Session<'sources> {
                 // with their spellings for surface conversion
                 Ok(Starting::Prelude(Arc::new(combined(
                     LISP_PRELUDE,
-                    &[&standard.exports, &lisp.exports, &symbols.exports],
+                    &[standard.exports(), lisp.exports(), symbols.exports()],
                     standard
-                        .exports
+                        .exports()
                         .notation
                         .iter()
-                        .chain(&lisp.exports.notation)
+                        .chain(&lisp.exports().notation)
                         .cloned()
-                        .chain(symbol_aliases(&symbols.exports))
+                        .chain(symbol_aliases(symbols.exports()))
                         .collect(),
                 ))))
             }
             (_, Some((id, origin))) => self
                 .module(&id, origin, None, None)
-                .map(|prelude| Starting::Prelude(prelude.exports.clone())),
+                .map(|prelude| Starting::Prelude(prelude.exports().clone())),
         }
     }
 
@@ -506,7 +621,7 @@ impl<'sources> Session<'sources> {
                 let standard = self.bundled_module("standard/prelude")?;
                 Ok(Starting::Prelude(Arc::new(combined(
                     LISP_STARTING,
-                    &[&kernel_exports(), &standard.exports],
+                    &[&kernel_exports(), standard.exports()],
                     Vec::new(),
                 ))))
             }
@@ -526,7 +641,7 @@ impl<'sources> Session<'sources> {
         origin: Origin,
         importer: Option<&ModuleId>,
         span: Option<Span>,
-    ) -> Compiled {
+    ) -> Loaded {
         let claim = {
             let mut guard = lock(&self.modules);
             if guard.must_wait(id, importer) {
@@ -572,18 +687,27 @@ impl<'sources> Session<'sources> {
                     ),
             )),
             Claim::Compile => {
-                let compiled = self.read_and_compile(id, &origin, span);
-                lock(&self.modules).finish(id, compiled.clone());
+                let loaded = self.load_or_compile(id, &origin, span);
+                lock(&self.modules).finish(id, loaded.clone());
                 self.finished.notify_all();
-                compiled
+                loaded
             }
         }
     }
 
-    fn read_and_compile(&self, id: &ModuleId, origin: &Origin, span: Option<Span>) -> Compiled {
+    /// A module loaded from the cache when its files there are still valid, and compiled
+    /// from source otherwise.
+    fn load_or_compile(&self, id: &ModuleId, origin: &Origin, span: Option<Span>) -> Loaded {
         let source = self.read(origin, span)?;
         let starting = self.starting_for(id, origin)?;
-        self.compile(id.clone(), source, &starting)
+        let cached = self
+            .cache
+            .filter(|_| !self.caching().from_source.contains(id))
+            .and_then(|cache| self.cached(cache, id, &source, &starting));
+        match cached {
+            Some(cached) => self.install(id, cached),
+            None => self.compile_and_keep(id, source, &starting),
+        }
     }
 
     /// A module's source text, which `span`, the import that names the module, is blamed for
@@ -602,33 +726,65 @@ impl<'sources> Session<'sources> {
                     .at_optional(span),
             )
         })?;
-        Ok(SourceFile::new(display, text))
+        let source = SourceFile::new(display, text);
+        if self.cache.is_some() {
+            self.caching().sources.insert(
+                source.path().to_owned(),
+                (digest(source.text().as_bytes()), source.clone()),
+            );
+        }
+        Ok(source)
     }
 
-    fn compile(&self, id: ModuleId, source: Arc<SourceFile>, starting: &Starting) -> Compiled {
+    fn compile(
+        &self,
+        id: ModuleId,
+        source: Arc<SourceFile>,
+        starting: &Starting,
+    ) -> Outcome<Compilation> {
         let Checked {
             expanded,
             resolved,
             types,
+            added_types,
+            warnings,
         } = self.checked(id.clone(), source, starting)?;
+        let value = self.evaluate(&id, &resolved.groups, &resolved.body)?;
+        let exports = Arc::new(expanded.exports.clone());
+        let interface = Interface {
+            exports: exports.clone(),
+            imports: expanded.imports.clone(),
+            lazy: resolved.lazy.clone(),
+            types: added_types,
+            record: types.record.clone(),
+            warnings,
+        };
+        let code = Code::of(&resolved);
+        Ok(Compilation {
+            compiled: Arc::new(CompiledModule {
+                expanded,
+                resolved,
+                types,
+                exports,
+                value,
+            }),
+            interface,
+            code,
+        })
+    }
+
+    /// Runs a module's code, adding its top-level definitions to the globals that macros and
+    /// later modules see, and returns its value.
+    fn evaluate(&self, id: &ModuleId, groups: &[Group], body: &Term) -> Outcome<Value> {
         let context = lock(&self.runtime).clone();
         let environment =
-            run_groups(&resolved.groups, Environment::new(), &context).map_err(abort_diagnostic)?;
-        let value = run(&resolved.body, environment.clone(), &context).map_err(abort_diagnostic)?;
-        {
-            let mut runtime = lock(&self.runtime);
-            let modules = runtime.modules.update(id.clone(), value.clone());
-            let globals = runtime.globals.clone().union(environment);
-            *runtime = Context { modules, globals };
-        }
-        let exports = Arc::new(expanded.exports.clone());
-        Ok(Arc::new(CompiledModule {
-            expanded,
-            resolved,
-            types,
-            exports,
-            value,
-        }))
+            run_groups(groups, Environment::new(), &context).map_err(abort_diagnostic)?;
+        let value = run(body, environment.clone(), &context).map_err(abort_diagnostic)?;
+        let mut runtime = lock(&self.runtime);
+        let modules = runtime.modules.update(id.clone(), value.clone());
+        let globals = runtime.globals.clone().union(environment);
+        *runtime = Context { modules, globals };
+        Ok(value)
     }
 
     /// A module read, resolved, type checked and checked for missing and unreachable clauses.
@@ -652,6 +808,7 @@ impl<'sources> Session<'sources> {
         }
         let known_types = lock(&self.types).clone();
         let types = check_types(&resolved, &expanded.exports.values, &known_types)?;
+        let added_types = added_types(&types.environment, &known_types);
         {
             let mut environment = lock(&self.types);
             *environment = environment
@@ -666,12 +823,36 @@ impl<'sources> Session<'sources> {
             return Err(Box::new(problem));
         }
         *lock(&self.universe) = universe;
-        lock(&self.warnings).extend(expanded.warnings.iter().cloned().chain(warnings));
+        let warnings = expanded
+            .warnings
+            .iter()
+            .cloned()
+            .chain(warnings)
+            .collect::<Vec<_>>();
+        lock(&self.warnings).extend(warnings.iter().cloned());
         Ok(Checked {
             expanded,
             resolved,
             types,
+            added_types,
+            warnings,
         })
+    }
+
+    /// The module an import path names from a module, compiled or loaded first if need be.
+    fn import(&self, path: &str, importer: &ModuleId, span: Option<Span>) -> Loaded {
+        // A module named by its identifier, as an `open` of a bound import names it
+        let finished = lock(&self.modules).done(&Symbol::from(path)).cloned();
+        if let Some(loaded) = finished {
+            return loaded;
+        }
+        let (id, origin) = self.locate(path, importer).ok_or_else(|| {
+            Box::new(
+                Diagnostic::error("missing-module", format!("no module `{path}` can be found"))
+                    .at_optional(span.clone()),
+            )
+        })?;
+        self.module(&id, origin, Some(importer), span)
     }
 
     /// Where an import path leads from a module.
@@ -711,19 +892,16 @@ impl ModuleLoader for Session<'_> {
         if path == "kernel" {
             return Ok(Arc::new(kernel_exports()));
         }
-        // A module named by its identifier, as an `open` of a bound import names it
-        let finished = lock(&self.modules).done(&Symbol::from(path)).cloned();
-        if let Some(compiled) = finished {
-            return compiled.map(|compiled| compiled.exports.clone());
+        let loaded = self.import(path, importer, span)?;
+        if self.cache.is_some() {
+            let load = (path.to_owned(), loaded.id().clone());
+            let mut caching = self.caching();
+            let loads = caching.loads.entry(importer.clone()).or_default();
+            if !loads.contains(&load) {
+                loads.push(load);
+            }
         }
-        let (id, origin) = self.locate(path, importer).ok_or_else(|| {
-            Box::new(
-                Diagnostic::error("missing-module", format!("no module `{path}` can be found"))
-                    .at_optional(span.clone()),
-            )
-        })?;
-        self.module(&id, origin, Some(importer), span)
-            .map(|compiled| compiled.exports.clone())
+        Ok(loaded.exports().clone())
     }
 
     fn run_macro(
@@ -736,7 +914,7 @@ impl ModuleLoader for Session<'_> {
         let context = lock(&self.runtime).clone();
         let defining = lock(&self.modules).done(module).cloned();
         let scopes = match defining {
-            Some(Ok(compiled)) => compiled.exports.final_scopes.clone(),
+            Some(Ok(loaded)) => loaded.exports().final_scopes.clone(),
             _ => meta_lisp_tree::ScopeSet::empty(),
         };
         let function = context.globals.get(&function).cloned().ok_or_else(|| {
@@ -802,6 +980,29 @@ impl ModuleLoader for Session<'_> {
 
     fn depth_limit(&self) -> Option<usize> {
         self.manifest.expansion.depth
+    }
+}
+
+/// What checking a module added to the type environment it started from: every entry that is
+/// new or different.
+fn added_types(after: &TypeEnvironment, before: &TypeEnvironment) -> TypeEnvironment {
+    fn added<K, V>(after: &imbl::HashMap<K, V>, before: &imbl::HashMap<K, V>) -> imbl::HashMap<K, V>
+    where
+        K: Hash + Eq + Clone,
+        V: PartialEq + Clone,
+    {
+        after
+            .iter()
+            .filter(|(key, value)| before.get(*key) != Some(*value))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect()
+    }
+    TypeEnvironment {
+        values: added(&after.values, &before.values),
+        constructors: added(&after.constructors, &before.constructors),
+        admission: added(&after.admission, &before.admission),
+        arities: added(&after.arities, &before.arities),
+        modules: added(&after.modules, &before.modules),
     }
 }
 

@@ -14,6 +14,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/yzhou216/meta-lisp"
 
 [workspace.dependencies]
+blake3 = "1.8"
 clap = { version = "4.6", features = ["derive"] }
 imbl = { version = "7.0", features = ["serde"] }
 insta = "1.49"

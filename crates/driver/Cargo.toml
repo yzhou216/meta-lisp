@@ -12,6 +12,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+blake3.workspace = true
 imbl.workspace = true
 meta-lisp-code-generation.workspace = true
 meta-lisp-diagnostics.workspace = true
@@ -24,9 +25,13 @@ meta-lisp-printer.workspace = true
 meta-lisp-resolver.workspace = true
 meta-lisp-tree.workspace = true
 meta-lisp-types.workspace = true
+postcard.workspace = true
 rayon.workspace = true
 serde.workspace = true
 toml.workspace = true
+
+[build-dependencies]
+blake3.workspace = true
 
 [dev-dependencies]
 insta.workspace = true

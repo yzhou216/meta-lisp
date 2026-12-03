@@ -34,7 +34,7 @@ pub struct NativeModule {
 }
 
 /// A path with `.` and an extension after it, which keeps any `.` the path already holds.
-fn extended(path: &Path, extension: &str) -> PathBuf {
+pub(crate) fn extended(path: &Path, extension: &str) -> PathBuf {
     let mut text = path.as_os_str().to_owned();
     text.push(".");
     text.push(extension);
@@ -116,9 +116,13 @@ impl Session<'_> {
             .try_fold(Vec::new(), |order, import| {
                 self.initialization_order(import, order)
             })?;
-        let modules = imports
+        let imported = imports
             .iter()
-            .map(|compiled| (&compiled.resolved, &*compiled.exports))
+            .map(|loaded| (loaded.resolved(), loaded.exports().clone()))
+            .collect::<Vec<_>>();
+        let modules = imported
+            .iter()
+            .map(|(resolved, exports)| (resolved, &**exports))
             .chain([(&main.resolved, &main.expanded.exports)])
             .collect::<Vec<_>>();
         // A module's code nests one level for each of its top-level definitions, and lowering
@@ -193,7 +197,7 @@ impl Session<'_> {
     /// The name that a module's symbols are built from, and the place of its cached files
     /// under `build/`.  A file of the project is named by its path from the manifest's
     /// directory, and a file outside it by its whole path, cached under `external/`.
-    fn native_place(&self, id: &ModuleId) -> (ModuleName, PathBuf) {
+    pub(crate) fn native_place(&self, id: &ModuleId) -> (ModuleName, PathBuf) {
         if bundled(id).is_some() {
             let path = id.split('/').collect::<Vec<_>>();
             return (

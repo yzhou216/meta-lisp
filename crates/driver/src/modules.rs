@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use meta_lisp_diagnostics::Span;
 use meta_lisp_kernel::ModuleId;
 
-use crate::Compiled;
+use crate::Loaded;
 
 enum Slot {
     /// Being compiled, by the thread that is compiling `importer` when there is one, for the
@@ -20,14 +20,14 @@ enum Slot {
         importer: Option<ModuleId>,
         span: Option<Span>,
     },
-    Done(Compiled),
+    Done(Loaded),
 }
 
 /// One import of a cycle: the module that imports, and where it names the next module.
 pub(crate) type Edge = (ModuleId, Option<Span>);
 
 pub(crate) enum Claim {
-    Done(Compiled),
+    Done(Loaded),
     /// The imports of the cycle, starting with the module's own import of the next module
     Cycle(Vec<Edge>),
     /// The caller compiles the module
@@ -42,7 +42,7 @@ pub(crate) struct Modules {
 }
 
 impl Modules {
-    pub(crate) fn done(&self, id: &ModuleId) -> Option<&Compiled> {
+    pub(crate) fn done(&self, id: &ModuleId) -> Option<&Loaded> {
         match self.slots.get(id) {
             Some(Slot::Done(compiled)) => Some(compiled),
             _ => None,
@@ -141,7 +141,7 @@ impl Modules {
         }
     }
 
-    pub(crate) fn finish(&mut self, id: &ModuleId, compiled: Compiled) {
+    pub(crate) fn finish(&mut self, id: &ModuleId, compiled: Loaded) {
         self.slots.insert(id.clone(), Slot::Done(compiled));
     }
 }
