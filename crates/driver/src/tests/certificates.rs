@@ -133,3 +133,16 @@ fn a_library_module_is_printed_by_name() {
         "missing-module"
     );
 }
+
+#[test]
+fn the_fields_of_an_earlier_module_are_assumed_with_their_schemes() {
+    let memory = Memory::default();
+    let session = Session::new("/project", Manifest::default(), &memory);
+    let printed = session
+        .typed_library("standard/prelude")
+        .unwrap_or_else(|error| panic!("{}", error.render()));
+    assert!(!printed.contains("%module"));
+    assert!(printed.contains("(%assume reject (%forall ("));
+    assert!(printed.contains("(Syntax (%record (children children) "));
+    assert!(printed.contains("(reject (%at reject "));
+}

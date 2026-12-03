@@ -40,8 +40,11 @@ pub(crate) enum Typed {
         primitive: Primitive,
         instantiation: Vec<Type>,
     },
-    /// A module's record as a value
-    Module(ModuleId),
+    /// A module's record as a value, with the types each field's scheme's variables stand for
+    Module {
+        module: ModuleId,
+        fields: Vec<(Symbol, Vec<Type>)>,
+    },
     /// A field of a module's record, with the types its scheme's variables stand for here
     ModuleField {
         module: ModuleId,
@@ -118,7 +121,7 @@ impl Typed {
             Typed::Variable { .. }
             | Typed::Constructor { .. }
             | Typed::Primitive { .. }
-            | Typed::Module(_)
+            | Typed::Module { .. }
             | Typed::ModuleField { .. }
             | Typed::Literal(_) => Vec::new(),
             Typed::Apply {

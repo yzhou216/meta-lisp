@@ -9,6 +9,8 @@
 //! - The module is `(%let (binding ...) body)`.  Its first bindings declare, with `%data`, every
 //!   data type the certificate mentions, with the constructors it uses, and give, with
 //!   `(%assume name scheme)`, the scheme of every value the module uses from earlier modules.
+//!   A field of an earlier module's record, such as `Stack.push`, is assumed the same way, and
+//!   a module's record used as a value is printed as a record of its fields, each instantiated.
 //! - A definition is `(%define name scheme value)` and sees only the definitions before it.
 //!   A function that refers to itself, and functions that refer to each other, are grouped as
 //!   `(%recursive definition ...)`.  The definitions of a block come in the order of their
@@ -27,7 +29,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use meta_lisp_kernel::{ConstructorId, KernelType, TypeId, VariableId};
+use meta_lisp_kernel::{ConstructorId, KernelType, ModuleId, TypeId, VariableId};
 use meta_lisp_resolver::Pattern;
 use meta_lisp_tree::{Symbol, text_literal};
 
@@ -52,12 +54,19 @@ enum Key {
     Parameter(TypeId, usize),
     /// A rigid variable of a signature that no scheme accounts for
     Rigid(u32),
+    /// A field of an earlier module's record
+    Field(ModuleId, Symbol),
+    /// A variable of the scheme of a field of an earlier module's record
+    AssumedField(ModuleId, Symbol, TypeVariable),
 }
 
 impl Key {
     /// Whether the key names a type rather than a value.
     fn is_type(&self) -> bool {
-        !matches!(self, Key::Variable(_) | Key::Constructor(_))
+        !matches!(
+            self,
+            Key::Variable(_) | Key::Constructor(_) | Key::Field(..)
+        )
     }
 }
 
@@ -341,18 +350,20 @@ impl<'elaboration> Printer<'elaboration> {
                 primitive,
                 instantiation,
             } => self.instance(Node::atom(primitive.name()), instantiation),
-            Typed::Module(module) => module_node(module),
+            Typed::Module { module, fields } => Node::form(
+                "%record",
+                fields.iter().map(|(label, instantiation)| {
+                    Node::Group(vec![
+                        Node::atom(label.to_string()),
+                        self.instance(field_node(module, label), instantiation),
+                    ])
+                }),
+            ),
             Typed::ModuleField {
                 module,
                 label,
                 instantiation,
-            } => self.instance(
-                Node::form(
-                    "%field",
-                    [module_node(module), Node::atom(label.to_string())],
-                ),
-                instantiation,
-            ),
+            } => self.instance(field_node(module, label), instantiation),
             Typed::Literal(literal) => Node::atom(literal.to_string()),
             Typed::Apply {
                 function,
@@ -478,8 +489,10 @@ impl<'elaboration> Printer<'elaboration> {
     }
 }
 
-fn module_node(module: &Symbol) -> Node {
-    Node::form("%module", [Node::atom(text_literal(module))])
+/// A field of an earlier module's record, which the certificate assumes like a value of an
+/// earlier module.
+fn field_node(module: &ModuleId, label: &Symbol) -> Node {
+    Node::Name(Key::Field(module.clone(), label.clone()), Some(label.clone()))
 }
 
 fn pattern_node(pattern: &Pattern) -> Node {
@@ -765,19 +778,40 @@ fn assumptions(
     .filter_map(|(id, spelling)| {
         elaboration.environment.values.get(&id).map(|scheme| {
             let variable = |found: TypeVariable| Key::Assumed(id, found);
-            let body = type_node(&scheme.body, &variable, &|rigid| {
-                Node::Name(Key::Rigid(rigid.id), Some(rigid.name.clone()))
-            });
-            Node::form(
-                "%assume",
-                [
-                    Node::Name(Key::Variable(id), spelling),
-                    scheme_node(scheme, &variable, body),
-                ],
-            )
+            assumption(Node::Name(Key::Variable(id), spelling), scheme, &variable)
         })
     })
+    .chain(
+        first_appearances(nodes.iter().flat_map(Node::names).filter_map(
+            |(key, _)| match key {
+                Key::Field(module, label) => Some((module.clone(), label.clone())),
+                _ => None,
+            },
+        ))
+        .into_iter()
+        .filter_map(|(module, label)| {
+            elaboration
+                .environment
+                .modules
+                .get(&module)
+                .and_then(|fields| fields.get(&label))
+                .map(|scheme| {
+                    let variable = |found: TypeVariable| {
+                        Key::AssumedField(module.clone(), label.clone(), found)
+                    };
+                    assumption(field_node(&module, &label), scheme, &variable)
+                })
+        }),
+    )
     .collect()
+}
+
+/// The `(%assume name scheme)` binding of a name with a scheme from an earlier module.
+fn assumption(name: Node, scheme: &Scheme, variable: &dyn Fn(TypeVariable) -> Key) -> Node {
+    let body = type_node(&scheme.body, variable, &|rigid| {
+        Node::Name(Key::Rigid(rigid.id), Some(rigid.name.clone()))
+    });
+    Node::form("%assume", [name, scheme_node(scheme, variable, body)])
 }
 
 /// The spelling of every key in a node, in order of first appearance.  A name keeps its own

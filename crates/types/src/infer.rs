@@ -181,17 +181,33 @@ impl Checker<'_> {
             Term::PrimitiveRecord(record) => Ok(self.primitive_record(*record, level, state)),
             Term::Module(id) => {
                 let fields = environment.modules.get(id).cloned().unwrap_or_default();
-                let (fields, state) =
+                let (fields, state) = fields.iter().fold(
+                    (Vec::new(), state),
+                    |(fields, state): (Vec<(Symbol, Type, Vec<Type>)>, State), (label, scheme)| {
+                        let (field, instantiation, state) = state.instantiation(scheme, level);
+                        (
+                            fields
+                                .into_iter()
+                                .chain([(label.clone(), field, instantiation)])
+                                .collect(),
+                            state,
+                        )
+                    },
+                );
+                let type_ = Type::record(
                     fields
                         .iter()
-                        .fold((Vec::new(), state), |(fields, state), (label, scheme)| {
-                            let (field, state) = state.instantiate(scheme, level);
-                            (
-                                fields.into_iter().chain([(label.clone(), field)]).collect(),
-                                state,
-                            )
-                        });
-                Ok((Type::record(fields, None), Typed::Module(id.clone()), state))
+                        .map(|(label, field, _)| (label.clone(), field.clone())),
+                    None,
+                );
+                let typed = Typed::Module {
+                    module: id.clone(),
+                    fields: fields
+                        .into_iter()
+                        .map(|(label, _, instantiation)| (label, instantiation))
+                        .collect(),
+                };
+                Ok((type_, typed, state))
             }
             Term::Literal(literal, _) => Ok((
                 literal_type(literal),
