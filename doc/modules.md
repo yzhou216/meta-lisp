@@ -28,10 +28,10 @@ type Shape =
   | Circle Float
   | Rectangle Float Float
 
-area : Shape -> Float
+area : Shape → Float
 area shape = match shape
-  | Circle radius => Float.(pi * radius * radius)
-  | Rectangle width height => Float.(width * height)
+  | Circle radius ⇒ Float.(pi * radius * radius)
+  | Rectangle width height ⇒ Float.(width * height)
 
 infix 4 _largerThan_
 
@@ -47,8 +47,8 @@ the notation `infix 4 _largerThan_`.  Its type, in the notation of
 ```haskell
 {
   type Shape = | Circle Float | Rectangle Float Float,
-  area : Shape -> Float,
-  _largerThan_ : Shape -> Shape -> Boolean
+  area : Shape → Float,
+  _largerThan_ : Shape → Shape → Boolean
 }
 ```
 
@@ -110,7 +110,7 @@ module's names and notation at once, the way OCaml's `include` does, and
 
 ```haskell
 square x = x * x
-sumOfSquares list = foldLeft (total x => total + square x) 0 list
+sumOfSquares list = foldLeft (total x ⇒ total + square x) 0 list
 hide square
 ```
 
@@ -217,8 +217,8 @@ modules would both abort, the first in this order is the one that does.
 <!-- example: skip -->
 ```haskell
 Stack.push 1 Stack.empty                 -- Value
-size : Geometry.Shape -> Float           -- Type
-Geometry.Circle radius => radius         -- Constructor in a pattern
+size : Geometry.Shape → Float           -- Type
+Geometry.Circle radius ⇒ radius         -- Constructor in a pattern
 Standard.List.map                        -- Nested module
 Matrix._@_ left right                    -- Operator used as a prefix function
 ```
@@ -308,13 +308,13 @@ scope, the opened fixity wins for the rest of the block and the compiler warns:
 ```text
 open-fixity
 
-  warning: open changes the fixity of _++_
+  warning: open changes the fixity of _⧺_
    ╭─[source/report.mlisp:3:1]
  2 │
  3 │ open (import "pretty")
    · ───────────┬──────────
-   ·            ╰─┤ _++_ was infix right 5 (from Standard.Notation); the module from "pretty" declares infix left 6.
-   ·              │ From here to the end of the block, a ++ b ++ c groups as (a ++ b) ++ c.
+   ·            ╰─┤ _⧺_ was infix right 5 (from Standard.Notation); the module from "pretty" declares infix left 6.
+   ·              │ From here to the end of the block, a ⧺ b ⧺ c groups as (a ⧺ b) ⧺ c.
    ╰────
   help: open only the names you need, or write Pretty.( ... ) where its fixity is wanted.
 ```
@@ -481,7 +481,7 @@ returned, stored and chosen at run time:
 ```haskell
 ascending = { before = _<_, name = "ascending" }
 descending = { before = _>_, name = "descending" }
--- Both : Comparable a => { before : a -> a -> Boolean, name : String }
+-- Both : Comparable a ⇒ { before : a → a → Boolean, name : String }
 
 order newestFirst = if newestFirst then descending else ascending
 ```
@@ -591,15 +591,15 @@ fixity:
 
 type Score = { points : Integer, student : String }
 
-score : String -> Integer -> Score
+score : String → Integer → Score
 score student points = { student, points }
 
-bonus : Integer -> Score -> Score
+bonus : Integer → Score → Score
 bonus extra entry = { entry with points = entry.points + extra }
 
 infix 4 _beats_
 
-_beats_ : Score -> Score -> Boolean
+_beats_ : Score → Score → Boolean
 winner beats loser = winner.points > loser.points
 ```
 
@@ -614,18 +614,18 @@ type Signature =
   {
     type Queue a,
     empty : Queue a,
-    push : a -> Queue a -> Queue a,
-    pop : Queue a -> Option (a, Queue a)
+    push : a → Queue a → Queue a,
+    pop : Queue a → Option (a, Queue a)
   }
 
 implementation : Signature
 implementation =
   type Queue a = | Halves (List a) (List a)
   empty = Halves [] []
-  push item (Halves front back) = Halves front (item :: back)
+  push item (Halves front back) = Halves front (item ∷ back)
   pop (Halves [] []) = None
   pop (Halves [] back) = pop (Halves (reverse back) [])
-  pop (Halves (first :: rest) back) = Some (first, Halves rest back)
+  pop (Halves (first ∷ rest) back) = Some (first, Halves rest back)
 
 implementation
 ```
@@ -641,17 +641,17 @@ open Lisp.Notation
 
 (open (import "score"))
 
-(signature total (-> (List Score) Integer))
+(signature total (→ (List Score) Integer))
 (define (total scores)
   (foldLeft (lambda (sum entry) (+ sum entry.points)) 0 scores))
 
-(signature average (-> (List Score) (Option Integer)))
+(signature average (→ (List Score) (Option Integer)))
 (define (average scores)
   (match scores
     (Nil None)
     (_ (Some (/ (total scores) (length scores))))))
 
-(signature best (-> (List Score) (Option Score)))
+(signature best (→ (List Score) (Option Score)))
 (define best
   ([Nil] None)
   ([(Cons first rest)]
@@ -673,11 +673,11 @@ Queue = import "queue"
 
 entries = [score "Ada" 92, score "Grace" 88, bonus 5 (score "Edsger" 85)]
 
-waiting = foldLeft (queue entry => Queue.push entry.student queue) Queue.empty entries
+waiting = foldLeft (queue entry ⇒ Queue.push entry.student queue) Queue.empty entries
 
 nextStudent = match (Queue.pop waiting)
-  | None => "nobody"
-  | Some (student, _) => student
+  | None ⇒ "nobody"
+  | Some (student, _) ⇒ student
 
 main =
   {

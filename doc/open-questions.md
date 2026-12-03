@@ -16,7 +16,7 @@ blocks, where it blocks one.  Milestones are defined in
 ### Overloading
 
 `_+_` is integer addition, Float arithmetic needs `open Float` or `Float.(...)`,
-and `_++_` joins strings only, while lists use `List.append`.  Equality,
+and `_⧺_` joins strings only, while lists use `List.append`.  Equality,
 ordering and `show` rely on built-in `Equatable` and `Comparable` constraints in
 the style of Standard ML equality types
 ([types](types.md#equality-and-ordering)).
@@ -30,7 +30,7 @@ layer grows large.  It does not block M0 to M5.
 ### How far procedural macros go
 
 Template `syntax` rules cover most notation and are simple to explain in error
-messages.  Procedural macros (`Syntax -> Syntax` functions) are what make Meta
+messages.  Procedural macros (`Syntax → Syntax` functions) are what make Meta
 Lisp a Lisp in practice, and they bring compile-time evaluation and phase
 separation with them.  The current plan is to include them, in M5.  Choosing
 templates only would remove the phase rules in
@@ -181,7 +181,7 @@ deserves a second look:
 | Guards are pattern guards, `(%when expression pattern)`; `when condition` expands to `(%when condition True)` | [Kernel](kernel.md#kernel-forms) |
 | `%equal` and `%compare` return integers, because the kernel has no boolean type | [Kernel](kernel.md#primitives) |
 | A delimiter between two `_` stays inside a name, so `_,_` is one name | [Kernel](kernel.md#lexical-grammar) |
-| Lambda bodies after `=>` are `block` holes, so they may span several lines | [Notation](notation.md), [prelude](prelude.md) |
+| Lambda bodies after `⇒` are `block` holes, so they may span several lines | [Notation](notation.md), [prelude](prelude.md) |
 | Rows use Leijen's scoped labels; version 1 has no record extension and no record patterns | [Types](types.md#records) |
 | `Lazy` may appear only on function parameters and constructor fields | [Types](types.md#lazy) |
 | Polymorphic recursion needs a signature, and redundant clauses are errors | [Types](types.md) |
@@ -191,5 +191,5 @@ deserves a second look:
 | Hygiene can be broken only through `Syntax.introduceAtUseSite`, which needs a `Context` | [Macros](macros.md#hygiene) |
 | Expansion limits live in the manifest's `[expansion]` table and count work, never time | [Macros](macros.md#purity), [modules](modules.md#the-manifest) |
 | Float `==` and `<` use the IEEE 754 total order, and float division by zero gives an infinity or NaN | [Prelude](prelude.md#numbers) |
-| The Lisp surface has `annotate`, `type-alias` and variadic `+ * ++ and or`; `cond` must end with `otherwise` | [Surfaces](surfaces.md#the-lisp-surface) |
+| The Lisp surface has `annotate`, `type-alias` and variadic `+ * ⧺ and or`; `cond` must end with `otherwise` | [Surfaces](surfaces.md#the-lisp-surface) |
 | The converter renames a clashing local by appending a number (`then1`) | [Surfaces](surfaces.md#renaming-clashing-locals) |

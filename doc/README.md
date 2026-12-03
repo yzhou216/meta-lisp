@@ -10,7 +10,7 @@ Meta Lisp is a pure functional language with ML semantics and Lisp structure.
 Programs are statically typed with inferred types, built from algebraic data
 types and pattern matching, and evaluated strictly.  Every program reads into
 one syntax tree that macros can inspect and build.  The compiler reserves no
-keywords and no operators: `if`, `=`, `->`, `match`, `type` and even `syntax`
+keywords and no operators: `if`, `=`, `→`, `match`, `type` and even `syntax`
 are defined by an ordinary library, and any scope can shadow or replace them.
 
 The same function in the two surfaces the standard library provides:

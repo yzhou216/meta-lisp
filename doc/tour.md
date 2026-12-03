@@ -89,20 +89,20 @@ A definition with parameters defines a function.  Types are inferred, and a
 signature is optional.
 
 ```haskell
-double : Integer -> Integer
+double : Integer → Integer
 double x = x * 2
 
 add x y = x + y
-increment = add 1                         -- Currying: add takes one argument at a time
+increment = add 1 -- Currying: add takes one argument at a time
 ```
 
-A lambda lists its patterns before `=>`.  A lambda with several clauses starts
+A lambda lists its patterns before `⇒`.  A lambda with several clauses starts
 each clause with `|`, like OCaml's `function`:
 
 ```haskell
-triple = x => x * 3
-midpoint = x y => (x + y) / 2
-valueOrZero = | None => 0 | Some value => value
+triple = x ⇒ x * 3
+midpoint = x y ⇒ (x + y) / 2
+valueOrZero = | None ⇒ 0 | Some value ⇒ value
 ```
 
 There is no `fn` and no `lambda` keyword.  A function can also be defined by
@@ -114,17 +114,17 @@ factorial n = n * factorial (n - 1)
 ```
 
 An operator's name is a value, so `_+_` can be passed like any function, and
-`|>` feeds a value into a pipeline:
+`▷` feeds a value into a pipeline:
 
 <!-- example: continues functions:1 -->
 ```haskell
-total = [1, 2, 3] |> map double |> foldLeft _+_ 0     -- 12
+total = [1, 2, 3] ▷ map double ▷ foldLeft _+_ 0 -- 12
 ```
 
 The language has proper tail calls, and recursion is its only way to loop.
 
 ```scheme
-(signature double (-> Integer Integer))
+(signature double (→ Integer Integer))
 (define (double x) (* x 2))
 (define (add x y) (+ x y))
 (define increment (add 1))
@@ -145,8 +145,8 @@ type Shape =
   | Rectangle Integer Integer
 
 area shape = match shape
-  | Square side => side * side
-  | Rectangle width height => width * height
+  | Square side ⇒ side * side
+  | Rectangle width height ⇒ width * height
 ```
 
 `match` is an ordinary function: `match subject clauses = clauses subject`.  Its
@@ -157,10 +157,10 @@ take guards with `when`:
 type Tree a = | Leaf | Node (Tree a) a (Tree a)
 
 insert item tree = match tree
-  | Leaf => Node Leaf item Leaf
-  | Node left value right when item < value => Node (insert item left) value right
-  | Node left value right when item > value => Node left value (insert item right)
-  | node => node
+  | Leaf ⇒ Node Leaf item Leaf
+  | Node left value right when item < value ⇒ Node (insert item left) value right
+  | Node left value right when item > value ⇒ Node left value (insert item right)
+  | node ⇒ node
 ```
 
 The compiler rejects a match that misses a case and reports a clause that can
@@ -186,16 +186,16 @@ system.
 
 ## Lists and records
 
-List literals use brackets, and `::` adds an element at the front.  Both work in
+List literals use brackets, and `∷` adds an element at the front.  Both work in
 patterns.
 
 ```haskell
 numbers = [1, 2, 3]
-sameNumbers = 1 :: 2 :: 3 :: []
+sameNumbers = 1 ∷ 2 ∷ 3 ∷ []
 
 addAll list = match list
-  | [] => 0
-  | first :: rest => first + addAll rest
+  | [] ⇒ 0
+  | first ∷ rest ⇒ first + addAll rest
 
 names = List.append ["Ada"] ["Alan", "Grace"]
 ```
@@ -210,18 +210,18 @@ ada = { name = "Ada", age = 36 }
 older = { ada with age = 37 }
 point x y = { x, y }
 
-greet person = (if person.formal then "Dr. " else "") ++ person.name
+greet person = (if person.formal then "Dr. " else "") ⧺ person.name
 ```
 
 Records are structural.  `greet` accepts any record with the two fields it uses;
-its inferred type is `{ formal : Boolean, name : String | rest } -> String`.
+its inferred type is `{ formal : Boolean, name : String | rest } → String`.
 The empty record `{}` is the unit value.
 
 ```scheme
 (define numbers (list 1 2 3))
 (define ada (record (name "Ada") (age 36)))
 (define (greet person)
-  (++ (if person.formal "Dr. " "") person.name))
+  (⧺ (if person.formal "Dr. " "") person.name))
 ```
 
 ## Operators are library functions
@@ -243,14 +243,14 @@ The standard prelude declares these levels:
 |---|---|---|
 | 0 | `_,_` | right |
 | 0 | `if_then_else_` | prefix |
-| 1 | `_\|>_` | left |
-| 2 | `_\|\|_` | right |
-| 3 | `_&&_` | right |
-| 4 | `_==_` `_!=_` `_<_` `_<=_` `_>_` `_>=_` | none |
-| 5 | `_::_` `_++_` | right |
+| 1 | `_▷_` | left |
+| 2 | `_∨_` | right |
+| 3 | `_∧_` | right |
+| 4 | `_==_` `_≠_` `_<_` `_≤_` `_>_` `_≥_` | none |
+| 5 | `_∷_` `_⧺_` | right |
 | 6 | `_+_` `_-_` | left |
 | 7 | `_*_` `_/_` | left |
-| 9 | `_>>_` `_<<_` | right |
+| 9 | `_⨾_` `_∘_` | right |
 | 10 | `-_` | prefix |
 
 [Notation](notation.md) covers fixity declarations in full.  A new operator is a
@@ -267,12 +267,12 @@ fixity keeps its meaning:
 
 ```haskell
 greeting =
-  x + y = x ++ y                          -- Local _+_ joins strings
-  "Hello, " + "world"                     -- "Hello, world"
+  x + y = x ⧺ y -- Local _+_ joins strings
+  "Hello, " + "world" -- "Hello, world"
 
 regrouped =
-  infix left 8 _+_                        -- Local _+_ binds tighter than _*_
-  1 + 2 * 3                               -- (1 + 2) * 3, which is 9
+  infix left 8 _+_ -- Local _+_ binds tighter than _*_
+  1 + 2 * 3 -- (1 + 2) * 3, which is 9
 ```
 
 Outside those blocks, `+` is the prelude's addition again.  `hide` removes a
@@ -282,14 +282,14 @@ together with its fixity.  Chaining a non-associative operator, as in
 
 The Lisp surface turns mixfix parsing off, so operators are plain prefix names
 there and fixity has no effect.  An unbound name such as `<` means the mixfix
-name it starts, `_<_`.  `+`, `*`, `++`, `and` and `or` are macros that take any
+name it starts, `_<_`.  `+`, `*`, `⧺`, `and` and `or` are macros that take any
 number of arguments, and they use whatever `_+_` and the others mean at the
 call:
 
 <!-- example: skip -->
 ```scheme
 (* (+ 1 2) 3)                         ; 9
-(let ((_+_ (lambda (x y) (++ x y))))
+(let ((_+_ (lambda (x y) (⧺ x y))))
   (+ "Hello, " "world"))              ; "Hello, world"
 ```
 
@@ -300,8 +300,8 @@ call:
 branch is evaluated:
 
 ```haskell
-if_then_else_ : Boolean -> Lazy a -> Lazy a -> a
-if True  then t else _ = t
+if_then_else_ : Boolean → Lazy a → Lazy a → a
+if True then t else _ = t
 if False then _ else e = e
 ```
 
@@ -312,22 +312,22 @@ special case:
 sign n = if n < 0 then - 1 else if n == 0 then 0 else 1
 ```
 
-`&&` and `||` are functions with a `Lazy` second parameter in the same way.
+`∧` and `∨` are functions with a `Lazy` second parameter in the same way.
 Inferred types never introduce `Lazy`, so a function of your own needs a written
 signature to take lazy parameters.  This conditional operator would evaluate
 both branches without its signature, and `average []` would divide by zero:
 
 ```haskell
 infix right 1 _?_:_
-_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+_?_:_ : Boolean → Lazy a → Lazy a → a
 condition ? yes : no = if condition then yes else no
 
 average list = count == 0 ? 0 : sum list / count
   where count = length list
 ```
 
-Level 2 places `?` below `&&` and the comparisons, so `count == 0` needs no
-parentheses.  It shares the level with `||`, which is also right associative.
+Level 2 places `?` below `∧` and the comparisons, so `count == 0` needs no
+parentheses.  It shares the level with `∨`, which is also right associative.
 
 A thunk is evaluated at most once and its value is remembered, which is safe
 because nothing can observe the difference.
@@ -354,8 +354,8 @@ empty = Empty
 push item stack = Push item stack
 
 pop stack = match stack
-  | Empty => None
-  | Push item rest => Some (item, rest)
+  | Empty ⇒ None
+  | Push item rest ⇒ Some (item, rest)
 ```
 
 `import` is a prelude function that compiles a file and returns its record.  Its
@@ -371,7 +371,7 @@ oneTwo = Stack.push 2 (Stack.push 1 Stack.empty)
 
 fromList items =
   open Stack
-  foldLeft (stack item => push item stack) empty items
+  foldLeft (stack item ⇒ push item stack) empty items
 
 circleArea radius = Float.(pi * radius * radius)
 ```
@@ -421,7 +421,7 @@ people = Lisp.Notation.(
     (record (name "Ada") (age 36))
     (record (name "Alan") (age 41))))
 
-ages = map (person => person.age) people
+ages = map (person ⇒ person.age) people
 ```
 
 The convention is one surface per module, with inline switches for small
@@ -435,7 +435,7 @@ A `syntax` rule adds notation from a template.  This one line adds a `lambda`
 keyword:
 
 ```haskell
-syntax expression "lambda" patterns:pattern+ "=>" body:expression = patterns => body
+syntax expression "lambda" patterns:pattern+ "⇒" body:expression = patterns ⇒ body
 ```
 
 A procedural macro is a function from `Syntax` to `Syntax`, run by the compiler.
@@ -445,7 +445,7 @@ It must be defined in a module that the calling module imports:
 ```haskell
 -- debugging.mlisp
 macro debug (expression : Syntax) : Syntax =
-  quote (unquote (Syntax.render expression |> Syntax.text) ++ " = " ++ show (unquote expression))
+  quote (unquote (Syntax.render expression ▷ Syntax.text) ⧺ " = " ⧺ show (unquote expression))
 ```
 
 <!-- example: value "1 + 2 = 3" -->
@@ -455,7 +455,7 @@ open (import "debugging")
 main = debug (1 + 2)                      -- "1 + 2 = 3"
 ```
 
-Macros are hygienic, so the `show` and `++` in `debug` mean what they mean in
+Macros are hygienic, so the `show` and `⧺` in `debug` mean what they mean in
 `debugging.mlisp`, whatever `main.mlisp` binds.  A macro cannot read files or
 the clock, so compile time is as pure as run time.  Its argument is syntax,
 though, so `debug (1 + 2)` and `debug 3` give different strings.
@@ -464,7 +464,7 @@ though, so `debug (1 + 2)` and `debug 3` give different strings.
 
 ```scheme
 (macro (debug expression)
-  '(++ ,(Syntax.text (Syntax.render expression)) " = " (show ,expression)))
+  '(⧺ ,(Syntax.text (Syntax.render expression)) " = " (show ,expression)))
 ```
 
 ## What is not in the language yet
@@ -478,7 +478,7 @@ library `syntax` rule over `_>>=_`:
 main : Effect Unit
 main = do
   name <- readLine
-  printLine ("hi " ++ name)
+  printLine ("hi " ⧺ name)
 ```
 
 Overloading is undecided.  Until it is settled, `+` and the other arithmetic

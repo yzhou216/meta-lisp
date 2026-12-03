@@ -72,12 +72,12 @@ rest of the block.  The block's last line is its value.
 ```haskell
 greet person =
   title = if person.formal then "Dr. " else ""
-  name  = title ++ person.name
-  "Hello, " ++ name ++ "!"
+  name = title ⧺ person.name
+  "Hello, " ⧺ name ⧺ "!"
 ```
 
 The three lines of `greet` are two nested lets and a result:
-`%let title ... (%let name ... ("Hello, " ++ name ++ "!"))`.  Fixity
+`%let title ... (%let name ... ("Hello, " ⧺ name ⧺ "!"))`.  Fixity
 declarations, `syntax` rules, `open` and `type` are bindings in the same sense,
 and each one scopes over the rest of its block.
 
@@ -90,7 +90,7 @@ declarations that are not bindings, and any separate "statement" grammar.
 ### 3. Nothing reserved
 
 The compiler contains no keywords and no operators.  Every name a programmer
-writes, including `if`, `=`, `->`, `|`, `type`, `match` and `syntax` itself,
+writes, including `if`, `=`, `→`, `|`, `type`, `match` and `syntax` itself,
 comes from a library and can be shadowed, hidden or replaced in any scope.
 Nothing is reserved.  Names are only pre-bound.
 
@@ -166,8 +166,8 @@ surface looks like Lisp, and both expand to the same kernel terms:
 type Tree a = | Leaf | Node (Tree a) a (Tree a)
 
 size tree = match tree
-  | Leaf => 0
-  | Node left _ right => size left + 1 + size right
+  | Leaf ⇒ 0
+  | Node left _ right ⇒ size left + 1 + size right
 ```
 
 ```scheme
@@ -191,7 +191,7 @@ arguments and a read-only description of scope.
 
 | Commitment | Reason |
 |---|---|
-| Strict evaluation, with `Lazy a` parameters | Costs are easy to predict, and `if`, `&&` and `\|\|` can still be library functions |
+| Strict evaluation, with `Lazy a` parameters | Costs are easy to predict, and `if`, `∧` and `∨` can still be library functions |
 | Fixity is a scoped binding attached to the spelling | Operators can be redefined and re-ranked locally, and modules can export precedence |
 | Notation scope is forward-only | The reader can process a file in one pass |
 | Imports form an acyclic graph | A module's notations must be known before code that imports it is read |

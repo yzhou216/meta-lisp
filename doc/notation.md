@@ -26,12 +26,12 @@ The kernel form is `(%syntax category N (pieces) template)`.  The standard
 prelude has no `lambda` keyword, and anyone can add one with a single rule:
 
 ```haskell
-syntax expression "lambda" patterns:pattern+ "=>" body:block = patterns => body
+syntax expression "lambda" patterns:pattern+ "⇒" body:block = patterns ⇒ body
 ```
 
 The pieces describe what the rule reads, and the template says what it means.
-The template here uses the prelude's `=>` rule, so `lambda x y => x + y` means
-`x y => x + y`.  A `syntax` line is a binding, and the rule exists from the next
+The template here uses the prelude's `⇒` rule, so `lambda x y ⇒ x + y` means
+`x y ⇒ x + y`.  A `syntax` line is a binding, and the rule exists from the next
 line to the end of the block.
 
 ### Categories
@@ -100,7 +100,7 @@ brackets, so `"["` and `"]"` match them directly.
 
 Repetition is greedy.  A repeated piece stops at the first item that cannot
 start another repetition, and in particular at a literal token of the rule being
-parsed, so `pattern+` in the `lambda` rule stops at `=>`.
+parsed, so `pattern+` in the `lambda` rule stops at `⇒`.
 
 ### Levels
 
@@ -109,7 +109,7 @@ The first and last pieces decide a rule's shape:
 | Shape | First piece | Last piece | Example |
 |---|---|---|---|
 | Closed | Literal | Literal | `"[" elements:separated(expression, ",") "]"` |
-| Prefix | Literal | Hole | `"lambda" patterns:pattern+ "=>" body:block` |
+| Prefix | Literal | Hole | `"lambda" patterns:pattern+ "⇒" body:block` |
 | Postfix | Hole | Literal or non-expression hole | `body:expression "where" bindings:bindings` |
 | Infix | Hole | Hole | `left:expression "orElse" right:expression` |
 
@@ -121,10 +121,10 @@ postfix rules chain to the left.  Both outer operands of an infix rule need a
 level above `N`; a rule that needs associativity should use a mixfix name and a
 fixity declaration instead.  Holes between two literal pieces accept any
 expression, as if they were in parentheses.  A rule whose first piece is a
-`pattern` hole, such as the prelude's `patterns:pattern+ "=>" body:block`, reads
+`pattern` hole, such as the prelude's `patterns:pattern+ "⇒" body:block`, reads
 that hole through [the cover grammar](#the-cover-grammar-for-), so its level
 applies only to its last hole, as for a prefix rule.
-`x => if ready then 1 else 2` is therefore a lambda whose body is the whole
+`x ⇒ if ready then 1 else 2` is therefore a lambda whose body is the whole
 `if`.
 
 `level application` places a postfix rule above application.  Its first hole
@@ -144,7 +144,7 @@ every template and which repeats a sub-template once per match.  The prelude's
 multi-clause lambda, written where the kernel forms are in scope, shows both:
 
 ```haskell
-syntax expression clauses:("|" patterns:pattern+ guard:("when" condition:expression)? "=>" body:block)+
+syntax expression clauses:("|" patterns:pattern+ guard:("when" condition:expression)? "⇒" body:block)+
   = %lambda (%each clauses (%clause (patterns) (%each guard (%when condition True)) body))
 ```
 
@@ -180,8 +180,8 @@ capture names from the use site:
 ```haskell
 syntax expression "withDefault" option:expression "or" fallback:expression
   = match option
-      | Some value => value
-      | None => fallback
+      | Some value ⇒ value
+      | None ⇒ fallback
 
 lookup value table = withDefault (find value table) or value
 ```
@@ -242,7 +242,7 @@ an expression that must have level `m` or higher goes like this:
 3. While the next item can start an atom, read one, apply step 2 to it, and
    apply the expression so far to it.  A prefix rule may appear here as the last
    argument, because its last hole takes everything to its right;
-   `match shape | Circle radius => ...` applies `match` to `shape` and to the
+   `match shape | Circle radius ⇒ ...` applies `match` to `shape` and to the
    clause lambda.
 4. While the next item is indexed by a rule whose level and associativity allow
    it at `m`, parse the rest of that rule with the expression so far as its
@@ -253,11 +253,11 @@ being parsed, or an operator part.  A name is an operator part when a fixity
 declaration in scope uses it as a part of a mixfix spelling, unless a nearer
 binding of the plain name shadows that declaration.
 
-### The cover grammar for `=>`
+### The cover grammar for `⇒`
 
-The rule `patterns:pattern+ "=>" body:block` starts with pattern holes, but
-nothing before the `=>` shows that a lambda has begun.  The parser therefore
-reads the text as an expression, and when it reaches `=>` it takes everything
+The rule `patterns:pattern+ "⇒" body:block` starts with pattern holes, but
+nothing before the `⇒` shows that a lambda has begun.  The parser therefore
+reads the text as an expression, and when it reaches `⇒` it takes everything
 read since the nearest of these points and reinterprets it as a pattern list:
 the start of the enclosing group, the start of the enclosing hole, or the start
 of the current continuation line.  This is a cover grammar, the technique
@@ -265,25 +265,25 @@ JavaScript uses for arrow functions.
 
 Reinterpretation turns names into variable or constructor patterns, `_` into the
 wildcard, literals into literal patterns, and operator applications of mixfix
-constructors into constructor patterns, so `head :: tail => ...` has one
+constructors into constructor patterns, so `head ∷ tail ⇒ ...` has one
 pattern.  Whether a name is a constructor is settled by scope after parsing, and
 a pattern list is then split by constructor arity: a constructor with `n` fields
 takes the next `n` patterns.
 
-| Left of `=>` | Patterns |
+| Left of `⇒` | Patterns |
 |---|---|
 | `x y` | `x`, `y` |
 | `Circle radius` | `(Circle radius)` |
 | `Nil ys` | `Nil`, `ys` |
 | `Some x None` | `(Some x)`, `None` |
 | `(x, y) rest` | `(_,_ x y)`, `rest` |
-| `head :: tail` | `(_::_ head tail)` |
+| `head ∷ tail` | `(_∷_ head tail)` |
 
-An expression with no pattern reading is an error, for example `x + 1 => x` when
+An expression with no pattern reading is an error, for example `x + 1 ⇒ x` when
 `_+_` is a function.  Binding lines use the same mechanism: the left side of `=`
 is read as an expression and reinterpreted.  If its head is a constructor, the
-line destructures; otherwise it defines the head. `x |> f = f x` reads
-`_|>_ x f` and defines `_|>_`, `(low, high) = bounds` binds `low` and `high`,
+line destructures; otherwise it defines the head. `x ▷ f = f x` reads
+`_▷_ x f` and defines `_▷_`, `(low, high) = bounds` binds `low` and `high`,
 and `size = 3` defines `size` with no patterns.
 
 ## Mixfix names
@@ -309,21 +309,21 @@ negated = map -_ numbers
 choose = if_then_else_ ready
 ```
 
-`_+_ 1` is the function `x => 1 + x`.  There are no operator sections as in
-Haskell; a function that subtracts 1 is written `x => x - 1`.
+`_+_ 1` is the function `x ⇒ 1 + x`.  There are no operator sections as in
+Haskell; a function that subtracts 1 is written `x ⇒ x - 1`.
 
 Definitions may use the operator form on the left side, through the cover
 grammar:
 
 ```haskell
-x |> f = f x
-True && b = b
-False && _ = False
+x ▷ f = f x
+True ∧ b = b
+False ∧ _ = False
 if True then t else _ = t
 if False then _ else e = e
 ```
 
-Constructors can be mixfix names, as the prelude's `_::_` is.  A `type` line
+Constructors can be mixfix names, as the prelude's `_∷_` is.  A `type` line
 declares them by name, and patterns and expressions use the operator form:
 
 ```haskell
@@ -331,8 +331,8 @@ type Stream a = | End | _:>_ a (Stream a)
 infix right 5 _:>_
 
 count stream = match stream
-  | End => 0
-  | _ :> rest => 1 + count rest
+  | End ⇒ 0
+  | _ :> rest ⇒ 1 + count rest
 
 three = count (1 :> 2 :> 3 :> End)
 ```
@@ -426,7 +426,7 @@ A new mixfix operator needs a fixity, and here also a signature:
 
 ```haskell
 infix right 1 _?_:_
-_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+_?_:_ : Boolean → Lazy a → Lazy a → a
 True ? whenTrue : _ = whenTrue
 False ? _ : whenFalse = whenFalse
 
@@ -437,8 +437,8 @@ safeDivide x y = y == 0 ? 0 : x / y
 `a ? b : c ? d : e` nest to the right.  The signature is required: `Lazy`
 parameters are never inferred, so without it both branches would be evaluated
 before the call, and `safeDivide 1 0` would abort on `1 / 0`
-([types](types.md)).  Level 1 is shared with `infix left 1 _|>_`, so
-`ready ? f : g |> h` is an error until parentheses are added.
+([types](types.md)).  Level 1 is shared with `infix left 1 _▷_`, so
+`ready ? f : g ▷ h` is an error until parentheses are added.
 
 A `where` rule puts bindings after the expression that uses them.  The prelude
 defines it in one line, with a template that uses the kernel's `%let`, and the
@@ -604,11 +604,11 @@ still apply, so projection and qualified names keep working.
 
 In a scope with mixfix off, a name that is not bound resolves to the unique
 mixfix name in scope whose first part is that name: `*` to `_*_`, `if` to
-`if_then_else_`, `::` to `_::_`.  Bound names come first, so a scope settles a
+`if_then_else_`, `∷` to `_∷_`.  Bound names come first, so a scope settles a
 collision by binding the short name.  When two mixfix names share the first
 part, as `_-_` and `-_` do, an unbound `-` is an error that names both; the Lisp
 layer binds `-` to `_-_` and `negate` to `-_`.  The rule applies in patterns as
-well, so `(:: head tail)` is a pattern for `_::_`.  The parser applies the rule
+well, so `(∷ head tail)` is a pattern for `_∷_`.  The parser applies the rule
 while it builds the shared tree, so `(- a b)` and `a - b` produce the same tree.
 [Surfaces](surfaces.md) covers the Lisp surface.
 
@@ -627,7 +627,7 @@ parse
    ·           ─────┬─────
    ·                ╰── `_==_` is declared `infix 4` (non-associative) in Standard.Notation, opened by the prelude
    ╰────
-  help: write `a == b && b == c`, or add parentheses
+  help: write `a == b ∧ b == c`, or add parentheses
 ```
 
 ```text
@@ -686,10 +686,10 @@ misplaced-form
 ```text
 not-a-pattern
 
-  error: the left side of `=>` is not a pattern
+  error: the left side of `⇒` is not a pattern
    ╭─[main.mlisp:4:8]
  3 │
- 4 │   map (x + 1 => x) numbers
+ 4 │   map (x + 1 ⇒ x) numbers
    ·        ──┬──
    ·          ╰── `_+_` is a function from Standard, and only constructors can appear in patterns
    ╰────

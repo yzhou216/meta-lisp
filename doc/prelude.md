@@ -7,7 +7,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Standard prelude
 
 The standard prelude is the library that gives Meta Lisp its default look:
-comments with `--`, definitions with `=`, lambdas with `=>`, `match`, `type`,
+comments with `--`, definitions with `=`, lambdas with `⇒`, `match`, `type`,
 `if`, records, lists and every operator.  It is ordinary Meta Lisp source in
 `library/standard/`.  The compiler treats it like any other module, except that
 its starting scope contains the kernel primitives listed in [kernel](kernel.md).
@@ -129,25 +129,25 @@ clause.
 ### Lambda
 
 ```haskell
-syntax expression patterns:pattern+ "=>" body:block =
+syntax expression patterns:pattern+ "⇒" body:block =
   Form.lambda (Form.clause patterns body)
 ```
 
-The parser does not know that it is reading a lambda until it reaches `=>`.  It
-reads the text before `=>` as an expression, then reinterprets that expression
+The parser does not know that it is reading a lambda until it reaches `⇒`.  It
+reads the text before `⇒` as an expression, then reinterprets that expression
 as a list of patterns, the same cover grammar that JavaScript uses for arrow
 functions.  The pattern list starts at the beginning of the enclosing group or
 hole, and the body extends as far right as an expression can, so a lambda used
 as an argument needs parentheses.
 
 ```haskell
-double = x => x * 2
-add = x y => x + y
-first = (a, _) => a
-total items = foldLeft (sum item => sum + item.price) 0 items
+double = x ⇒ x * 2
+add = x y ⇒ x + y
+first = (a, _) ⇒ a
+total items = foldLeft (sum item ⇒ sum + item.price) 0 items
 ```
 
-`x => x * 2` becomes the shared form `(Form.lambda (Form.clause (x) (_*_ x 2)))`
+`x ⇒ x * 2` becomes the shared form `(Form.lambda (Form.clause (x) (_*_ x 2)))`
 and the kernel term `(%lambda (%clause (x) (_*_ x 2)))`.  A lambda with two
 patterns is one function of two arguments, curried in the usual ML sense.
 
@@ -155,7 +155,7 @@ patterns is one function of two arguments, curried in the usual ML sense.
 
 ```haskell
 syntax expression
-  clauses:("|" patterns:pattern+ ("when" guard:expression)? "=>" body:block)+ =
+  clauses:("|" patterns:pattern+ ("when" guard:expression)? "⇒" body:block)+ =
   Form.lambda (Form.clause patterns guard body) ...
 ```
 
@@ -168,10 +168,10 @@ is how `match shape | ...` reads.
 
 ```haskell
 describe =
-  | 0 => "none"
-  | 1 => "one"
-  | n when n < 0 => "negative"
-  | _ => "many"
+  | 0 ⇒ "none"
+  | 1 ⇒ "one"
+  | n when n < 0 ⇒ "negative"
+  | _ ⇒ "many"
 ```
 
 Its kernel term is:
@@ -206,12 +206,12 @@ type Shape = | Circle Float | Rectangle Float Float
 limit = 100
 
 area shape = match shape
-  | Circle radius => Float.(pi * radius * radius)
-  | Rectangle width height => Float.(width * height)
+  | Circle radius ⇒ Float.(pi * radius * radius)
+  | Rectangle width height ⇒ Float.(width * height)
 
 greet person =
   title = if person.formal then "Dr. " else ""
-  "Hello, " ++ title ++ person.name
+  "Hello, " ⧺ title ⧺ person.name
 ```
 
 Consecutive lines that define the same name are clauses of one function.  The
@@ -233,16 +233,16 @@ is an operator whose name is not a constructor, the line defines that operator
 with its operands as patterns.
 
 ```haskell
-x |> f = f x
-True && b = b
-False && _ = False
-f >> g = x => g (f x)
+x ▷ f = f x
+True ∧ b = b
+False ∧ _ = False
+f ⨾ g = x ⇒ g (f x)
 ```
 
-`x |> f = f x` defines `_|>_` with the patterns `x` and `f`, and its kernel term
-is `(%define _|>_ (%lambda (%clause (x f) (f x))))`.  A definition keeps
-whatever fixity is in scope for the spelling, so redefining `_|>_` in a block
-does not change how `|>` parses.
+`x ▷ f = f x` defines `_▷_` with the patterns `x` and `f`, and its kernel term
+is `(%define _▷_ (%lambda (%clause (x f) (f x))))`.  A definition keeps
+whatever fixity is in scope for the spelling, so redefining `_▷_` in a block
+does not change how `▷` parses.
 
 ### Destructuring bindings
 
@@ -272,7 +272,7 @@ per variable, each of which matches the hidden value and returns one component.
 The rule that chooses between a definition and a destructuring line looks at the
 head of the left side.  A name that is not a constructor in scope starts a
 definition, and anything else starts a destructuring binding.
-`a :: rest = items` destructures, because `_::_` is a constructor, and it is
+`a ∷ rest = items` destructures, because `_∷_` is a constructor, and it is
 rejected as non-exhaustive because it misses `Nil`.
 
 ### Signatures
@@ -287,9 +287,9 @@ takes `Lazy` parameters, which inference never introduces ([types](types.md)).
 
 <!-- example: skip -->
 ```haskell
-area : Shape -> Float
-foldLeft : (accumulator -> a -> accumulator) -> accumulator -> List a -> accumulator
-_&&_ : Boolean -> Lazy Boolean -> Boolean
+area : Shape → Float
+foldLeft : (accumulator → a → accumulator) → accumulator → List a → accumulator
+_∧_ : Boolean → Lazy Boolean → Boolean
 ```
 
 The kernel term is `(%signature area (%arrow Shape Float))`.  Mixfix names
@@ -326,7 +326,7 @@ type Table key value = List (key, value)
 `type Tree a = | Leaf | Node (Tree a) a (Tree a)` becomes the kernel binding
 `(%data Tree (a) Leaf (Node (Tree a) a (Tree a)))`.  A mixfix constructor is
 declared with its full mixfix name followed by its field types, as in
-`| _::_ a (List a)`, and from then on it parses with the fixity in scope for its
+`| _∷_ a (List a)`, and from then on it parses with the fixity in scope for its
 spelling.
 
 ### Records
@@ -378,7 +378,7 @@ already reached.
 
 <!-- example: skip -->
 ```haskell
-oldest = people |> List.sortBy (a b => compare b.age a.age) |> List.first
+oldest = people ▷ List.sortBy (a b ⇒ compare b.age a.age) ▷ List.first
 hypotenuse a b = Float.(squareRoot (a * a + b * b))
 ```
 
@@ -396,9 +396,9 @@ syntax pattern "[" elements:separated(pattern, ",") "]" =
   Form.list elements
 ```
 
-A list literal is a chain of `_::_` ending in `Nil`, so `[1, 2, 3]` and
-`1 :: 2 :: 3 :: Nil` are the same value. `[]` is `Nil`.  In a pattern, `[x, y]`
-matches lists of exactly two elements, and `first :: rest` matches any non-empty
+A list literal is a chain of `_∷_` ending in `Nil`, so `[1, 2, 3]` and
+`1 ∷ 2 ∷ 3 ∷ Nil` are the same value. `[]` is `Nil`.  In a pattern, `[x, y]`
+matches lists of exactly two elements, and `first ∷ rest` matches any non-empty
 list.
 
 ```haskell
@@ -406,9 +406,9 @@ primes = [2, 3, 5, 7]
 pairs = [(1, "one"), (2, "two")]
 
 describe =
-  | [] => "empty"
-  | [only] => "one element: " ++ show only
-  | first :: _ => "starts with " ++ show first
+  | [] ⇒ "empty"
+  | [only] ⇒ "one element: " ⧺ show only
+  | first ∷ _ ⇒ "starts with " ⧺ show first
 ```
 
 Inside the brackets, the literal `,` of the rule wins over the operator `_,_`,
@@ -481,13 +481,13 @@ does not affect the alias.
 
 ```haskell
 open Float
-hide _>>_ _<<_
+hide _⨾_ _∘_
 hide "where"
-alias andThen _|>_
+alias andThen _▷_
 ```
 
-The kernel terms are `(%open Float)`, `(%hide _>>_ _<<_)` and
-`(%alias andThen _|>_)`.  [Modules](modules.md) covers what `open` brings in and
+The kernel terms are `(%open Float)`, `(%hide _⨾_ _∘_)` and
+`(%alias andThen _▷_)`.  [Modules](modules.md) covers what `open` brings in and
 how conflicts are reported, and [notation](notation.md) covers aliases and the
 reader-level `%token alias`.
 
@@ -538,23 +538,23 @@ macro twice (expression : Syntax) : Syntax =
 
 | Rule | Example | Shared form | Kernel term |
 |---|---|---|---|
-| Lambda | `x => x + 1` | `lambda` | `%lambda` |
-| Multi-clause lambda | `\| None => 0 \| Some v => v` | `lambda` | `%lambda` with several `%clause` |
+| Lambda | `x ⇒ x + 1` | `lambda` | `%lambda` |
+| Multi-clause lambda | `\| None ⇒ 0 \| Some v ⇒ v` | `lambda` | `%lambda` with several `%clause` |
 | Definition | `size Leaf = 0` | `define` | `%define` |
 | Destructuring | `(a, b) = pair` | `destructure` | `%define` per variable |
-| Signature | `size : Tree a -> Integer` | `signature` | `%signature` |
+| Signature | `size : Tree a → Integer` | `signature` | `%signature` |
 | Data type | `type Option a = \| None \| Some a` | `type` | `%data` |
 | Type alias | `type Point = { x : Float }` | `typeAlias` | None; uses are replaced by the aliased type |
 | Record | `{ name = "Ada" }` | `record` | `%record` |
 | Record update | `{ ada with age = 37 }` | `update` | `%update` |
 | Projection | `ada.name` | `field` | `%field` |
 | Local open | `Float.(a * b)` | `localOpen` | `%let` with `%open` |
-| List | `[1, 2]` | `list` | `_::_` applications ending in `Nil` |
+| List | `[1, 2]` | `list` | `_∷_` applications ending in `Nil` |
 | Where | `x where x = 1` | `where` | `%let` |
 | Annotation | `(x : Integer)` | `annotate` | `%annotate` |
 | Open | `open Float` | `open` | `%open` |
-| Hide | `hide _>>_` | `hide` | `%hide` |
-| Alias | `alias andThen _\|>_` | `alias` | `%alias` |
+| Hide | `hide _⨾_` | `hide` | `%hide` |
+| Alias | `alias andThen _▷_` | `alias` | `%alias` |
 | Fixity | `infix left 6 _+_` | `fixity` | `%fixity` |
 | Macro | `macro twice ... = ...` | `macro` | `%macro` |
 | Syntax | `syntax expression ... = ...` | `syntax` | `%syntax` |
@@ -568,32 +568,32 @@ names, so `a + b` is the application `_+_ a b` in every layer of the tree.
 `match` is defined in `Standard` as an ordinary value:
 
 ```haskell
-match : a -> (a -> b) -> b
+match : a → (a → b) → b
 match subject clauses = clauses subject
 ```
 
-`match shape | Circle radius => ... | Rectangle width height => ...` is the
+`match shape | Circle radius ⇒ ... | Rectangle width height ⇒ ...` is the
 application of `match` to `shape` and a multi-clause lambda.  Nothing in the
 compiler knows the name `match`.  Exhaustiveness checking happens on the
 multi-clause lambda, which is where the patterns are.  Since `match` is a value,
 it can be passed around (`map (match point) handlers`) and shadowed like any
 other name.
 
-The standard surface has no `fn` or `lambda` keyword, because `=>` already reads
+The standard surface has no `fn` or `lambda` keyword, because `⇒` already reads
 as a function and every extra keyword is one more name a user cannot easily take
 for a variable.  A program or library that prefers a leading keyword can add one
 with a single rule:
 
 ```haskell
-syntax expression "lambda" patterns:pattern+ "=>" body:block =
+syntax expression "lambda" patterns:pattern+ "⇒" body:block =
   Form.lambda (Form.clause patterns body)
 
-square = lambda x => x * x
+square = lambda x ⇒ x * x
 ```
 
-The rule produces the same shared form as `x => x * x`, so the two spellings are
+The rule produces the same shared form as `x ⇒ x * x`, so the two spellings are
 interchangeable and the surface converter prints either one.  With the optional
-`Unicode` module, `%token alias "λ" "lambda"` makes `λ x => x * x` read the same
+`Unicode` module, `%token alias "λ" "lambda"` makes `λ x ⇒ x * x` read the same
 way.
 
 ## Operators
@@ -626,11 +626,12 @@ Each operator above has its main spelling, and the ones written with more than
 one ASCII character in other languages have an ASCII shorthand: `->`, `=>`,
 `<=`, `>=`, `!=`, `&&`, `||`, `::`, `++`, `|>`, `<<` and `>>`, as
 [notation](notation.md#main-spellings-and-shorthands) lists.  The examples in
-these documents often use the shorthands, which mean the same.
+these documents use the main spellings, as `mlisp format` writes them, and a
+program may write the shorthands instead.
 
-`_++_` works on strings only, because there is no overloading yet and the most
-common use of `++` in examples is building text.  Once overloading is settled
-([open questions](open-questions.md)), `_++_` may cover lists as well.
+`_⧺_` works on strings only, because there is no overloading yet and the most
+common use of `⧺` in examples is building text.  Once overloading is settled
+([open questions](open-questions.md)), `_⧺_` may cover lists as well.
 
 ## Core types
 
@@ -639,7 +640,7 @@ type Boolean = | False | True
 type Integer = %integer
 type Float = %float
 type String = %string
-type List a = %list a                -- Nil is %nil, _::_ is %cons
+type List a = %list a -- Nil is %nil, _∷_ is %cons
 type Option a = | None | Some a
 type Result error value = | Failure error | Success value
 type Pair a b = | _,_ a b
@@ -651,7 +652,7 @@ type Unit = {}
 `Integer` has arbitrary precision. `Float` is IEEE 754 binary64. `String` is
 immutable UTF-8 text, and `String.length` counts Unicode code points. `List`,
 `Option`, `Result`, `Pair` and `Ordering` are ordinary algebraic data types, so
-they can be matched, and `_::_` and `_,_` are mixfix constructors.  Unit is the
+they can be matched, and `_∷_` and `_,_` are mixfix constructors.  Unit is the
 empty record `{}`, both as a type and as its only value, and `Unit` is an alias
 for it.
 
@@ -672,25 +673,25 @@ names it and its constructors.  [Macros](macros.md) describes it.
 
 ### Conditionals and logic are functions
 
-`if_then_else_`, `_&&_` and `_||_` are library functions.  They can skip
+`if_then_else_`, `_∧_` and `_∨_` are library functions.  They can skip
 evaluating a branch because their signatures declare `Lazy` parameters: the
 caller wraps the argument in a memoized thunk, and the body forces it where a
 plain value is needed ([types](types.md)).
 
 ```haskell
-if_then_else_ : Boolean -> Lazy a -> Lazy a -> a
-if True  then t else _ = t
+if_then_else_ : Boolean → Lazy a → Lazy a → a
+if True then t else _ = t
 if False then _ else e = e
 
-_&&_ : Boolean -> Lazy Boolean -> Boolean
-True  && b = b
-False && _ = False
+_∧_ : Boolean → Lazy Boolean → Boolean
+True ∧ b = b
+False ∧ _ = False
 
-_||_ : Boolean -> Lazy Boolean -> Boolean
-True  || _ = True
-False || b = b
+_∨_ : Boolean → Lazy Boolean → Boolean
+True ∨ _ = True
+False ∨ b = b
 
-not : Boolean -> Boolean
+not : Boolean → Boolean
 not True = False
 not False = True
 ```
@@ -717,103 +718,103 @@ is also unqualified, since `-_` is bound to it.
 <!-- example: skip -->
 ```haskell
 -- General
-identity : a -> a
-constant : a -> b -> a
-flip : (a -> b -> c) -> b -> a -> c
-show : a -> String                    -- Any type without functions
-abort : String -> a                   -- Ends the program with a message
-compare : a -> a -> Ordering          -- Any type without functions
-minimum : a -> a -> a
-maximum : a -> a -> a
+identity : a → a
+constant : a → b → a
+flip : (a → b → c) → b → a → c
+show : a → String                    -- Any type without functions
+abort : String → a                   -- Ends the program with a message
+compare : a → a → Ordering          -- Any type without functions
+minimum : a → a → a
+maximum : a → a → a
 
 -- List
-length : List a -> Integer
-isEmpty : List a -> Boolean
-reverse : List a -> List a
-append : List a -> List a -> List a
-concatenate : List (List a) -> List a
-map : (a -> b) -> List a -> List b
-flatMap : (a -> List b) -> List a -> List b
-filter : (a -> Boolean) -> List a -> List a
-foldLeft : (accumulator -> a -> accumulator) -> accumulator -> List a -> accumulator
-foldRight : (a -> accumulator -> accumulator) -> accumulator -> List a -> accumulator
-first : List a -> Option a
-rest : List a -> Option (List a)
-last : List a -> Option a
-take : Integer -> List a -> List a
-drop : Integer -> List a -> List a
-find : (a -> Boolean) -> List a -> Option a
-any : (a -> Boolean) -> List a -> Boolean
-all : (a -> Boolean) -> List a -> Boolean
-contains : a -> List a -> Boolean
-zip : List a -> List b -> List (a, b)
-unzip : List (a, b) -> (List a, List b)
-range : Integer -> Integer -> List Integer   -- Lower bound included, upper bound excluded
-sum : List Integer -> Integer
-product : List Integer -> Integer
-sort : List a -> List a
-sortBy : (a -> a -> Ordering) -> List a -> List a
+length : List a → Integer
+isEmpty : List a → Boolean
+reverse : List a → List a
+append : List a → List a → List a
+concatenate : List (List a) → List a
+map : (a → b) → List a → List b
+flatMap : (a → List b) → List a → List b
+filter : (a → Boolean) → List a → List a
+foldLeft : (accumulator → a → accumulator) → accumulator → List a → accumulator
+foldRight : (a → accumulator → accumulator) → accumulator → List a → accumulator
+first : List a → Option a
+rest : List a → Option (List a)
+last : List a → Option a
+take : Integer → List a → List a
+drop : Integer → List a → List a
+find : (a → Boolean) → List a → Option a
+any : (a → Boolean) → List a → Boolean
+all : (a → Boolean) → List a → Boolean
+contains : a → List a → Boolean
+zip : List a → List b → List (a, b)
+unzip : List (a, b) → (List a, List b)
+range : Integer → Integer → List Integer   -- Lower bound included, upper bound excluded
+sum : List Integer → Integer
+product : List Integer → Integer
+sort : List a → List a
+sortBy : (a → a → Ordering) → List a → List a
 
 -- Option
-Option.map : (a -> b) -> Option a -> Option b
-Option.andThen : (a -> Option b) -> Option a -> Option b
-Option.withDefault : a -> Option a -> a
-Option.isSome : Option a -> Boolean
-Option.isNone : Option a -> Boolean
-Option.toList : Option a -> List a
+Option.map : (a → b) → Option a → Option b
+Option.andThen : (a → Option b) → Option a → Option b
+Option.withDefault : a → Option a → a
+Option.isSome : Option a → Boolean
+Option.isNone : Option a → Boolean
+Option.toList : Option a → List a
 
 -- Result
-Result.map : (value -> other) -> Result error value -> Result error other
-Result.mapFailure : (error -> other) -> Result error value -> Result other value
-Result.andThen : (value -> Result error other) -> Result error value -> Result error other
-Result.withDefault : value -> Result error value -> value
-Result.toOption : Result error value -> Option value
+Result.map : (value → other) → Result error value → Result error other
+Result.mapFailure : (error → other) → Result error value → Result other value
+Result.andThen : (value → Result error other) → Result error value → Result error other
+Result.withDefault : value → Result error value → value
+Result.toOption : Result error value → Option value
 
 -- String
-String.length : String -> Integer
-String.append : String -> String -> String
-String.concatenate : List String -> String
-String.join : String -> List String -> String
-String.split : String -> String -> List String
-String.slice : Integer -> Integer -> String -> String
-String.contains : String -> String -> Boolean
-String.startsWith : String -> String -> Boolean
-String.endsWith : String -> String -> Boolean
-String.trim : String -> String
-String.toUpperCase : String -> String
-String.toLowerCase : String -> String
-String.toInteger : String -> Option Integer
-String.toFloat : String -> Option Float
+String.length : String → Integer
+String.append : String → String → String
+String.concatenate : List String → String
+String.join : String → List String → String
+String.split : String → String → List String
+String.slice : Integer → Integer → String → String
+String.contains : String → String → Boolean
+String.startsWith : String → String → Boolean
+String.endsWith : String → String → Boolean
+String.trim : String → String
+String.toUpperCase : String → String
+String.toLowerCase : String → String
+String.toInteger : String → Option Integer
+String.toFloat : String → Option Float
 
 -- Integer
-negate : Integer -> Integer
-Integer.remainder : Integer -> Integer -> Integer
-Integer.absolute : Integer -> Integer
-Integer.power : Integer -> Integer -> Integer
+negate : Integer → Integer
+Integer.remainder : Integer → Integer → Integer
+Integer.absolute : Integer → Integer
+Integer.power : Integer → Integer → Integer
 
 -- Pair
-Pair.first : (a, b) -> a
-Pair.second : (a, b) -> b
-Pair.swap : (a, b) -> (b, a)
+Pair.first : (a, b) → a
+Pair.second : (a, b) → b
+Pair.swap : (a, b) → (b, a)
 
 -- Float
-Float._+_, Float._-_, Float._*_, Float._/_ : Float -> Float -> Float
-Float.-_ : Float -> Float
-Float.squareRoot : Float -> Float
-Float.power : Float -> Float -> Float
-Float.exponential : Float -> Float
-Float.logarithm : Float -> Float
-Float.sine : Float -> Float
-Float.cosine : Float -> Float
-Float.absolute : Float -> Float
-Float.fromInteger : Integer -> Float
-Float.floor : Float -> Integer
-Float.ceiling : Float -> Integer
-Float.round : Float -> Integer
-Float.truncate : Float -> Integer
+Float._+_, Float._-_, Float._*_, Float._/_ : Float → Float → Float
+Float.-_ : Float → Float
+Float.squareRoot : Float → Float
+Float.power : Float → Float → Float
+Float.exponential : Float → Float
+Float.logarithm : Float → Float
+Float.sine : Float → Float
+Float.cosine : Float → Float
+Float.absolute : Float → Float
+Float.fromInteger : Integer → Float
+Float.floor : Float → Integer
+Float.ceiling : Float → Integer
+Float.round : Float → Integer
+Float.truncate : Float → Integer
 Float.pi : Float
 Float.infinity : Float
-Float.isNotANumber : Float -> Boolean
+Float.isNotANumber : Float → Boolean
 ```
 
 `show`, `compare`, `minimum`, `maximum`, `contains`, `sort` and the comparison
@@ -853,8 +854,8 @@ not abort.
 
 ### Equality and ordering
 
-`_==_` and `_!=_` compare any two values of the same type structurally. `_<_`,
-`_<=_`, `_>_`, `_>=_` and `compare` order them structurally: numbers
+`_==_` and `_≠_` compare any two values of the same type structurally. `_<_`,
+`_≤_`, `_>_`, `_≥_` and `compare` order them structurally: numbers
 numerically, strings by code point, and data types by constructor order and then
 field by field, so `False < True` and `None < Some 0`.  Types that contain
 functions are rejected at compile time.
@@ -862,13 +863,13 @@ functions are rejected at compile time.
 <!-- example: skip -->
 ```haskell
 x == y = match (%equal x y)
-  | 1 => True
-  | _ => False
+  | 1 ⇒ True
+  | _ ⇒ False
 
 compare x y = match (%compare x y)
-  | 0 => Equal
-  | 1 => Greater
-  | _ => Less
+  | 0 ⇒ Equal
+  | 1 ⇒ Greater
+  | _ ⇒ Less
 
 x < y = compare x y == Less
 ```
@@ -907,11 +908,11 @@ mixColors a b =
 
 To re-rank an operator, declare its fixity again.  The value is unchanged, and
 the new precedence applies to the rest of the block.  A module that uses
-pipelines inside comparisons can lift `|>` above `==`:
+pipelines inside comparisons can lift `▷` above `==`:
 
 ```haskell
-infix left 5 _|>_
-hasThree items = items |> length == 3       -- (items |> length) == 3
+infix left 5 _▷_
+hasThree items = items ▷ length == 3 -- (items ▷ length) == 3
 ```
 
 To hide a name or a rule, use `hide`.  Hidden names are unbound for the rest of
@@ -919,22 +920,22 @@ the block, and a hidden rule no longer matches, so its literals become ordinary
 names again:
 
 ```haskell
-hide _>>_ _<<_
+hide _⨾_ _∘_
 hide "where"
-where = "somewhere"                        -- Now an ordinary definition
+where = "somewhere" -- Now an ordinary definition
 ```
 
 To replace a piece of notation, hide the old rule and define a new one.
 Templates are hygienic: names in a template resolve where the rule was defined,
-so redefining `match`, `if_then_else_` or `_::_` in user code never breaks a
+so redefining `match`, `if_then_else_` or `_∷_` in user code never breaks a
 prelude rule whose template uses them.
 
 ```haskell
 -- Haskell-style lambda in this module
-syntax expression "\\" patterns:pattern+ "->" body:expression =
+syntax expression "\\" patterns:pattern+ "→" body:expression =
   Form.lambda (Form.clause patterns body)
 
-increment = \ x -> x + 1
+increment = \ x → x + 1
 ```
 
 The rule's first literal is written `"\\"` because the string escape for a

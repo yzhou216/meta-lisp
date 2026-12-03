@@ -213,8 +213,8 @@ rule:
 <!-- example: skip -->
 ```haskell
 area shape = match shape
-  | Square side => side * side
-  | Rectangle width height => width * height
+  | Square side ⇒ side * side
+  | Rectangle width height ⇒ width * height
 ```
 
 A `where` group works the same way: the expression before `where` continues into
@@ -347,7 +347,7 @@ A `RuleTable` indexes its rules two ways.  Rules that start with a literal token
 are keyed by its spelling: `{`, `[`, `type`, `open`, `infix`, or `if` for the
 mixfix name `if_then_else_`.  Rules that start with a hole are keyed by the
 first literal after their leading holes: `.` for projection and local open,
-`where`, `=>` for the lambda, `+` for `_+_`, and `=` or `:` for binding rules.
+`where`, `⇒` for the lambda, `+` for `_+_`, and `=` or `:` for binding rules.
 A rule must contain at least one literal token, since a rule made only of holes
 has no key.
 
@@ -408,14 +408,14 @@ rule's parse.  Entering a paren group starts an empty set, so `(then)` inside an
 
 ### Cover grammar
 
-The lambda `patterns:pattern+ "=>" body:expression` and the binding rules keyed
+The lambda `patterns:pattern+ "⇒" body:expression` and the binding rules keyed
 on `=` begin with pattern holes, and the parser cannot know it is reading
 patterns until it reaches the literal.  It parses the left side as an expression
-and converts it there, as JavaScript parsers do for arrow functions.  The `=>`
+and converts it there, as JavaScript parsers do for arrow functions.  The `⇒`
 rule has the lowest left binding power, so its left operand reaches back to the
 start of the enclosing group or hole.  The conversion keeps names, `_`, literals
 and parenthesized parts, splits an application into a sequence of patterns,
-keeps operator applications as operator patterns (`x :: rest`), and rejects
+keeps operator applications as operator patterns (`x ∷ rest`), and rejects
 anything else with an error that names the rule.  The left side's concrete nodes
 are re-tagged as pattern holes.  Leading holes of category `pattern` or `name`
 are read through this conversion, and a rule whose leading hole has any other
@@ -429,8 +429,8 @@ a cover expression, and if a binding rule's literal follows, the line is a
 binding.  A line that matches no binding rule is an expression, which only the
 last line of a block may be.
 
-Juxtaposed patterns are ambiguous before resolution: `| Circle radius =>` is one
-pattern and `x y =>` is two, and only scope says which names are constructors.
+Juxtaposed patterns are ambiguous before resolution: `| Circle radius ⇒` is one
+pattern and `x y ⇒` is two, and only scope says which names are constructors.
 The parser produces a flat sequence, and the resolver groups it.  The standard
 surface's definition and destructuring rules are both keyed on `=` and match the
 same tokens; [prelude](prelude.md) chooses by whether the head of the left side
@@ -567,7 +567,7 @@ the rule is marked one-way and printers fall back for its nodes.
 
 ### Procedural macros
 
-`%macro name expression` binds `name` to a macro of type `Syntax -> Syntax`,
+`%macro name expression` binds `name` to a macro of type `Syntax → Syntax`,
 optionally with a `Context` argument.  Using a macro in the module that defines
 it is an error.  At a use in another module the expander calls
 `MacroRunner::run`, which the driver implements:
@@ -746,7 +746,7 @@ The resolver turns kernel terms into a `ResolvedModule` in which every name is a
 - Each `%let` group is split into strongly connected components with Tarjan's
   algorithm, in dependency order, which keeps inferred types as general as
   possible.  A recursive component must consist of `%lambda` definitions only.
-  Anything else, such as `ones = 1 :: ones`, is an error that names the cycle.
+  Anything else, such as `ones = 1 ∷ ones`, is an error that names the cycle.
   The output marks each component as a `RecursiveGroup`.
 - It reports duplicates: a variable bound twice in one clause, `%or` branches
   that bind different names, a label repeated in a record or record type, a
@@ -783,7 +783,7 @@ with a row, the unifier rewrites the other row until the label is at its head: a
 variable tail is bound to a fresh extension, and an `Empty` tail is a missing
 field error.  Leijen's side condition on the two tails keeps rewriting finite.
 A record literal has a closed row, `record.name` has type
-`{ name : a | rest } -> a`, and update keeps the set of labels but may change a
+`{ name : a | rest } → a`, and update keeps the set of labels but may change a
 field's type.
 
 ### Equality constraints
@@ -1394,7 +1394,7 @@ prelude.
 
 `cargo xtask prelude-names` enforces the nothing-reserved rule.  It compiles
 `library/`, collects every exported name and operator part (`if`, `then`,
-`match`, `=`, `->`, `|`, `.`, `[`), parses the Rust sources of the compiler
+`match`, `=`, `→`, `|`, `.`, `[`), parses the Rust sources of the compiler
 crates with `syn`, and fails when a string or character literal equals one of
 them.  Its allow list holds the kernel's own spellings (`(`, `)`, `"`, `_`, the
 `%` names, and in the reader the point, exponent letter and sign of number
@@ -1575,13 +1575,13 @@ declared signatures only, since inference arrives in M2.  It is done when:
 
 - `library/standard/` reads, starting from its raw kernel bootstrap lines,
 - `tests/standard/precedence.mlisp` evaluates `1 + 2 * 3 == 7`, `- 1 + 2`,
-  `x |> f` and the right-associative `::` and `++` as the operator table says,
+  `x ▷ f` and the right-associative `∷` and `⧺` as the operator table says,
 - `tests/standard/if-chains.mlisp` runs `else if` chains, and an `abort` in a
   branch not taken never runs,
 - `tests/standard/contextual-literals.mlisp` binds `then = 3` and uses it
   outside an `if`,
 - `tests/standard/template-hygiene.mlisp` shadows a name that the template of
-  the `| ... =>` clause rule uses, and `match` still works,
+  the `| ... ⇒` clause rule uses, and `match` still works,
 - `tests/standard/size.mlisp`, the `size` example from [goals](goals.md), runs,
 - golden diagnostics cover `a == b == c`, mixed associativity at one level and a
   missing `then`.
@@ -1591,8 +1591,8 @@ when:
 
 - `tests/types/` golden schemes show let-polymorphism, rigid signature
   variables, and `greet` inferred as
-  `{ formal : Boolean, name : String | rest } -> String`,
-- `equality-on-functions.mlisp` and `recursive-value.mlisp` (`ones = 1 :: ones`)
+  `{ formal : Boolean, name : String | rest } → String`,
+- `equality-on-functions.mlisp` and `recursive-value.mlisp` (`ones = 1 ∷ ones`)
   fail with their golden messages,
 - `lazy-without-signature.mlisp` shows that `_?_:_` without a signature
   evaluates both branches, and with the signature only one,
@@ -1620,7 +1620,7 @@ M4 adds the Lisp surface, mixing, conversion and the formatter.  It is done
 when:
 
 - `library/lisp/` is complete, and every `scheme` example in
-  [surfaces](surfaces.md) runs; until M5 the variadic `+`, `*`, `++`, `and` and
+  [surfaces](surfaces.md) runs; until M5 the variadic `+`, `*`, `⧺`, `and` and
   `or` are recursive template rules, and M5 replaces them with the procedural
   macros that [macros](macros.md) describes,
 - `tests/surfaces/area/` holds standard and Lisp versions of one program, and

@@ -107,7 +107,7 @@ character, including `_`, `%`, `.` and non-ASCII letters, can appear in a name.
 | Text | Tokens (no delimiters declared) |
 |---|---|
 | `x+1` | One name, `x+1` (write `x + 1`) |
-| `->`, `=`, `\|`, `::`, `if` | One name each |
+| `→`, `=`, `\|`, `∷`, `if` | One name each |
 | `_+_`, `if_then_else_` | One name each |
 | `%integer.add` | One name |
 | `f(x)` | Name `f`, `(`, name `x`, `)` |
@@ -235,7 +235,7 @@ A definition whose body is a nested block:
 ```haskell
 greet person =
   title = if person.formal then "Dr. " else ""
-  "Hello, " ++ title ++ person.name
+  "Hello, " ⧺ title ⧺ person.name
 ```
 
 ```text
@@ -243,7 +243,7 @@ file
   line  greet person =
     indented
       line  title = if person . formal then "Dr. " else ""
-      line  "Hello, " ++ title ++ person . name
+      line  "Hello, " ⧺ title ⧺ person . name
 ```
 
 Continuation lines after a partial expression, followed by a sibling at column
@@ -252,8 +252,8 @@ zero:
 <!-- example: skip -->
 ```haskell
 area shape = match shape
-  | Circle radius => pi * radius * radius
-  | Rectangle width height => width * height
+  | Circle radius ⇒ pi * radius * radius
+  | Rectangle width height ⇒ width * height
 unit = area (Circle 1.0)
 ```
 
@@ -261,8 +261,8 @@ unit = area (Circle 1.0)
 file
   line  area shape = match shape
     indented
-      line  | Circle radius => pi * radius * radius
-      line  | Rectangle width height => width * height
+      line  | Circle radius ⇒ pi * radius * radius
+      line  | Rectangle width height ⇒ width * height
   line  unit = area (Circle 1.0)
 ```
 
@@ -340,9 +340,9 @@ what its indented group means, through the category of the hole that reaches it:
 
 In the second example, `= match shape` leaves the body hole partway through an
 expression, so the two clause lines continue it and the body is
-`match shape | Circle radius => ... | Rectangle width height => ...`.  In the
+`match shape | Circle radius ⇒ ... | Rectangle width height ⇒ ...`.  In the
 first example, the body hole starts at the indented group, so it is a block.
-[Notation](notation.md) gives the details for the other categories and for `=>`
+[Notation](notation.md) gives the details for the other categories and for `⇒`
 inside continuation lines.
 
 ## The block rule
@@ -400,7 +400,7 @@ after it.
 
 Functions in a group may be mutually recursive.  A non-function value may use
 any function of its group, but a value that refers to itself without passing
-through a `%lambda`, such as `ones = 1 :: ones`, is rejected
+through a `%lambda`, such as `ones = 1 ∷ ones`, is rejected
 ([types](types.md)).  The non-function values of a group are evaluated in
 dependency order.
 
@@ -676,7 +676,7 @@ can be read ([modules](modules.md)).  The standard prelude binds `import` to
 ### Macros
 
 `(%macro name expression)` binds `name` to a procedural macro.  The expression
-must have type `%tree -> %tree`, or take a read-only scope description as an
+must have type `%tree → %tree`, or take a read-only scope description as an
 extra first argument ([macros](macros.md)).  A group or line headed by the
 macro's name is expanded at compile time.  A macro can be used only in modules
 that import the module defining it, because the compiler must type check and
@@ -717,7 +717,7 @@ that name. `syntax` rules still apply.  The Lisp surface uses this
 | Variable | `x` | Any value, and binds `x` |
 | Wildcard | `_` | Any value, and binds nothing |
 | Literal | `42`, `3.5`, `"text"` | An equal value |
-| Constructor | `Leaf`, `(Node left value right)`, `(_::_ head tail)` | That constructor, with field patterns |
+| Constructor | `Leaf`, `(Node left value right)`, `(_∷_ head tail)` | That constructor, with field patterns |
 | As | `(%as name pattern)` | What `pattern` matches, and binds the whole value to `name` |
 | Or | `(%or pattern ...)` | What any alternative matches |
 
@@ -746,7 +746,7 @@ the same types.
 
 The kernel owns `%list` and `%tree` because `%quote` produces trees whose groups
 hold lists of trees.  The prelude gives them their usual names (`List`, `Nil`,
-`_::_`, `Syntax`, `Name`, and so on) with `%alias`.  In `%signature` and
+`_∷_`, `Syntax`, `Name`, and so on) with `%alias`.  In `%signature` and
 `%annotate`, a name that is not bound as a type is a type variable, quantified
 over the whole type.  In `%data` and type aliases, only the declared parameters
 may be variables, and any other unbound name is an error.  The unit type is
@@ -763,27 +763,27 @@ function.
 
 | Primitive | Type | Notes |
 |---|---|---|
-| `%integer.add` | `%integer -> %integer -> %integer` | |
-| `%integer.subtract` | `%integer -> %integer -> %integer` | |
-| `%integer.multiply` | `%integer -> %integer -> %integer` | |
-| `%integer.divide` | `%integer -> %integer -> %integer` | Truncates toward zero; aborts when the divisor is zero |
-| `%integer.remainder` | `%integer -> %integer -> %integer` | Has the sign of the dividend; aborts when the divisor is zero |
-| `%integer.toString` | `%integer -> %string` | Decimal |
-| `%float.add` | `%float -> %float -> %float` | IEEE 754 |
-| `%float.subtract` | `%float -> %float -> %float` | IEEE 754 |
-| `%float.multiply` | `%float -> %float -> %float` | IEEE 754 |
-| `%float.divide` | `%float -> %float -> %float` | IEEE 754; division by zero gives an infinity or NaN |
-| `%float.squareRoot` | `%float -> %float` | IEEE 754 |
-| `%float.fromInteger` | `%integer -> %float` | Nearest value, ties to even |
-| `%float.truncate` | `%float -> %integer` | Toward zero; aborts on NaN and infinities |
-| `%float.toString` | `%float -> %string` | Shortest decimal that reads back to the same value |
-| `%string.append` | `%string -> %string -> %string` | |
-| `%string.length` | `%string -> %integer` | Counts Unicode scalar values |
-| `%string.slice` | `%string -> %integer -> %integer -> %string` | Start and end indices in scalar values; aborts when out of range |
-| `%equal` | `a -> a -> %integer` | Structural; 1 when equal, 0 otherwise |
-| `%compare` | `a -> a -> %integer` | Structural; -1, 0 or 1 |
-| `%show` | `a -> %string` | Structural; prints the value in the standard surface's literal notation |
-| `%abort` | `%string -> a` | Ends the program with the message |
+| `%integer.add` | `%integer → %integer → %integer` | |
+| `%integer.subtract` | `%integer → %integer → %integer` | |
+| `%integer.multiply` | `%integer → %integer → %integer` | |
+| `%integer.divide` | `%integer → %integer → %integer` | Truncates toward zero; aborts when the divisor is zero |
+| `%integer.remainder` | `%integer → %integer → %integer` | Has the sign of the dividend; aborts when the divisor is zero |
+| `%integer.toString` | `%integer → %string` | Decimal |
+| `%float.add` | `%float → %float → %float` | IEEE 754 |
+| `%float.subtract` | `%float → %float → %float` | IEEE 754 |
+| `%float.multiply` | `%float → %float → %float` | IEEE 754 |
+| `%float.divide` | `%float → %float → %float` | IEEE 754; division by zero gives an infinity or NaN |
+| `%float.squareRoot` | `%float → %float` | IEEE 754 |
+| `%float.fromInteger` | `%integer → %float` | Nearest value, ties to even |
+| `%float.truncate` | `%float → %integer` | Toward zero; aborts on NaN and infinities |
+| `%float.toString` | `%float → %string` | Shortest decimal that reads back to the same value |
+| `%string.append` | `%string → %string → %string` | |
+| `%string.length` | `%string → %integer` | Counts Unicode scalar values |
+| `%string.slice` | `%string → %integer → %integer → %string` | Start and end indices in scalar values; aborts when out of range |
+| `%equal` | `a → a → %integer` | Structural; 1 when equal, 0 otherwise |
+| `%compare` | `a → a → %integer` | Structural; -1, 0 or 1 |
+| `%show` | `a → %string` | Structural; prints the value in the standard surface's literal notation |
+| `%abort` | `%string → a` | Ends the program with the message |
 
 `%equal`, `%compare` and `%show` accept only types that contain no functions and
 no `%lazy` values; comparing functions is a type error ([types](types.md)).
@@ -925,5 +925,5 @@ the reading of a group whose first item is not a form.  A program can still use
 every one of these words as an ordinary name.
 
 Everything else is a library binding that any scope can shadow, hide or replace:
-comment markers, `,`, `.`, `[`, `{`, `=`, `->`, `|`, `:`, `=>`, every operator
+comment markers, `,`, `.`, `[`, `{`, `=`, `→`, `|`, `:`, `⇒`, every operator
 and its fixity, `if`, `match`, `type`, `open`, `import` and `syntax` itself.

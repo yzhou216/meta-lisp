@@ -31,7 +31,7 @@ that every other surface can print, if necessary through the
 ## The standard surface
 
 The standard surface is defined in [prelude](prelude.md).  It reads like ML with
-significant indentation: `--` comments, definitions with `=`, lambdas with `=>`,
+significant indentation: `--` comments, definitions with `=`, lambdas with `⇒`,
 multi-clause lambdas with `|`, `type` declarations, records in braces, lists in
 brackets, infix operators with the precedences of the
 [operator table](prelude.md#operators), and mixfix names such as
@@ -40,10 +40,10 @@ brackets, infix operators with the precedences of the
 ```haskell
 type Shape = | Circle Float | Rectangle Float Float
 
-area : Shape -> Float
+area : Shape → Float
 area shape = match shape
-  | Circle radius => Float.(pi * radius * radius)
-  | Rectangle width height => Float.(width * height)
+  | Circle radius ⇒ Float.(pi * radius * radius)
+  | Rectangle width height ⇒ Float.(width * height)
 ```
 
 ## The Lisp surface
@@ -56,7 +56,7 @@ area shape = match shape
 ```scheme
 (type Shape (Circle Float) (Rectangle Float Float))
 
-(signature area (-> Shape Float))
+(signature area (→ Shape Float))
 (define (area shape)
   (match shape
     ((Circle radius) Float.(* pi radius radius))
@@ -93,7 +93,7 @@ the same time in one scope.
 `Lisp.Notation` contains `%mixfix off`.  In a scope with mixfix off, the
 notation parser reads every group as a prefix application, unless a syntax rule
 claims the group by its first literal, and it ignores fixity declarations.
-Operators are therefore written first: `(< a b)`, `(:: x rest)`.
+Operators are therefore written first: `(< a b)`, `(∷ x rest)`.
 
 Mixfix names still exist, and the Lisp surface reaches them through one
 resolution rule.  In a scope with mixfix off, a name `n` that is not bound
@@ -103,9 +103,9 @@ is `n`.
 | Written | Resolves to | Because |
 |---|---|---|
 | `<` | `_<_` | Its first part is `<` |
-| `::` | `_::_` | Its first part is `::` |
+| `∷` | `_∷_` | Its first part is `∷` |
 | `if` | `if_then_else_` | Its first part is `if` |
-| `\|>` | `_\|>_` | Its first part is `\|>` |
+| `▷` | `_▷_` | Its first part is `▷` |
 | `-` | `_-_` | Settled by a token alias in `Lisp.Notation` |
 | `negate` | `-_` | Settled by a token alias in `Lisp.Notation` |
 
@@ -123,7 +123,7 @@ ambiguity error that names both candidates.  The only such pair in `Standard` is
 ```scheme
 (%token alias "-" "_-_")          ; Binary subtraction
 (%token alias "negate" "-_")      ; Prefix minus
-(alias Cons _::_)                 ; List constructor
+(alias Cons _∷_)                 ; List constructor
 (alias pair _,_)                  ; Pair constructor, since "," reads badly in prefix position
 ```
 
@@ -134,8 +134,8 @@ once and keep it. `Cons` and `pair` name constructors that no module redefines,
 so ordinary aliases are enough for them.
 
 Aliases defined in a syntax layer are surface spellings.  The shared tree stores
-the name they stand for (`_::_`), and each surface prints its own spelling
-(`Cons` in Lisp, `::` in the standard surface).
+the name they stand for (`_∷_`), and each surface prints its own spelling
+(`Cons` in Lisp, `∷` in the standard surface).
 
 A Lisp file defines a mixfix operator with its full name:
 `(define (_<+>_ v w) ...)`.  Fixity declarations are written
@@ -145,24 +145,24 @@ code that opens the module parses `<+>` with that precedence.
 
 ### Variadic arithmetic and logic
 
-`+`, `*`, `++`, `and` and `or` are variadic forms that fold left over the binary
+`+`, `*`, `⧺`, `and` and `or` are variadic forms that fold left over the binary
 operators:
 
 | Form | Means |
 |---|---|
 | `(+ a b c)` | `(_+_ (_+_ a b) c)` |
 | `(* a b)` | `(_*_ a b)` |
-| `(++ "a" "b" "c")` | `(_++_ (_++_ "a" "b") "c")` |
-| `(and p q r)` | `(_&&_ (_&&_ p q) r)` |
-| `(or p q)` | `(_\|\|_ p q)` |
+| `(⧺ "a" "b" "c")` | `(_⧺_ (_⧺_ "a" "b") "c")` |
+| `(and p q r)` | `(_∧_ (_∧_ p q) r)` |
+| `(or p q)` | `(_∨_ p q)` |
 | `(+ a)` | `a` |
-| `(+)`, `(*)`, `(++)`, `(and)`, `(or)` | `0`, `1`, `""`, `True`, `False` |
+| `(+)`, `(*)`, `(⧺)`, `(and)`, `(or)` | `0`, `1`, `""`, `True`, `False` |
 
 They are recursive template rules, so they are invertible and the converter can
-print `a + b + c` as `(+ a b c)`.  The `+`, `*` and `++` rules take the operator
+print `a + b + c` as `(+ a b c)`.  The `+`, `*` and `⧺` rules take the operator
 from the call itself, so it resolves at the use site:
-`Float.(* pi radius radius)` multiplies floats. `and` and `or` expand to `_&&_`
-and `_||_`, which keep their `Lazy` right operand, so
+`Float.(* pi radius radius)` multiplies floats. `and` and `or` expand to `_∧_`
+and `_∨_`, which keep their `Lazy` right operand, so
 `(and (> n 0) (< (/ 100 n) 5))` never divides by zero.  Every other operator is
 binary: `(- a b)`, `(/ a b)`, `(== a b)`.
 
@@ -201,13 +201,13 @@ exactly the clauses that consecutive standard-surface clause lines produce.
 
 <!-- example: skip -->
 ```scheme
-(signature square (-> Integer Integer))
-(signature insert (-> Integer (Tree Integer) (Tree Integer)))
-(signature _&&_ (-> Boolean (Lazy Boolean) Boolean))
+(signature square (→ Integer Integer))
+(signature insert (→ Integer (Tree Integer) (Tree Integer)))
+(signature _∧_ (→ Boolean (Lazy Boolean) Boolean))
 ```
 
-In types, `->` is variadic and nests to the right, so `(-> a b c)` is
-`a -> b -> c`.  Type application is written as a group, `(Tree Integer)`, and a
+In types, `→` is variadic and nests to the right, so `(→ a b c)` is
+`a → b → c`.  Type application is written as a group, `(Tree Integer)`, and a
 pair type is `(Pair a b)`.
 
 ### Lambdas and matching
@@ -228,7 +228,7 @@ pair type is `(Pair a b)`.
 ```
 
 `(lambda (pattern...) body)` produces the shared form `lambda` with one clause,
-the same form as `pattern... => body`.  `(match subject clause...)` is a
+the same form as `pattern... ⇒ body`.  `(match subject clause...)` is a
 template rule that produces an application of the value `match` to the subject
 and a multi-clause lambda, which is the tree the standard surface builds for
 `match subject | ...`.  `(match-lambda clause...)` produces the multi-clause
@@ -245,7 +245,7 @@ Each clause is `(pattern body)` or `(pattern (when condition) body)`.
 | `_` | Anything, binding nothing |
 | `0`, `2.5`, `"text"` | That literal |
 | `Leaf`, `(Node left value right)` | That constructor, with sub-patterns for its fields |
-| `(Cons first rest)`, `(:: first rest)` | A non-empty list |
+| `(Cons first rest)`, `(∷ first rest)` | A non-empty list |
 | `(list a b)` | A list of exactly two elements; `(list)` matches the empty list |
 | `(pair a b)` | A pair |
 | `(record (name n) age)` | A record with at least these fields; `age` is punned |
@@ -267,7 +267,7 @@ A guard follows the pattern inside a clause:
 Whether a name in a pattern is a constructor or a new variable depends on scope,
 never on capitalization.  If a constructor of that name is in scope, the pattern
 matches that constructor; otherwise it binds a variable.  The standard surface
-uses the same rule, so `| Circle radius => ...` and `((Circle radius) ...)`
+uses the same rule, so `| Circle radius ⇒ ...` and `((Circle radius) ...)`
 resolve identically.
 
 The rule means a misspelled constructor silently becomes a variable that matches
@@ -349,7 +349,7 @@ group, and destructuring patterns are allowed, as in
 ```scheme
 (list 1 2 3)                                ; [1, 2, 3]
 (list)                                      ; []
-(Cons 0 numbers)                            ; 0 :: numbers
+(Cons 0 numbers)                            ; 0 ∷ numbers
 (pair "Ada" 36)                             ; ("Ada", 36)
 (record (name "Ada") (age 36))              ; { name = "Ada", age = 36 }
 (record name age)                           ; { name, age }
@@ -369,8 +369,8 @@ Projection and local open are the same rules as in the standard surface, kept in
 ```scheme
 (define Stack (import "stack"))
 (open Float)
-(hide _>>_ _<<_)
-(alias Cons _::_)
+(hide _⨾_ _∘_)
+(alias Cons _∷_)
 (syntax expression ("unless" condition:expression otherwise:expression then:expression)
   (if condition then otherwise))
 (macro (twice expression)
@@ -382,7 +382,7 @@ counterparts.  `(syntax category (piece...) template)` defines a rule.  With
 mixfix off, a rule's pieces always describe the contents of one parenthesized
 group that starts with the rule's first literal, so the rule above reads
 `(unless ready "wait" "go")`.  `(macro (name parameter) body)` defines a
-procedural macro of type `Syntax -> Syntax`; [macros](macros.md) covers quoting
+procedural macro of type `Syntax → Syntax`; [macros](macros.md) covers quoting
 and hygiene, and [notation](notation.md) covers rule pieces.
 
 `(annotate expression type)` is a type annotation, the shared form that the
@@ -399,17 +399,17 @@ standard surface writes as `(expression : type)`:
 | Function | `square x = x * x` | `(define (square x) (* x x))` |
 | Clauses | `size Leaf = 0` on consecutive lines | `(define size ([Leaf] 0) ...)` |
 | Guard | `f n when n > 0 = n` | `([n] (when (> n 0)) n)` |
-| Signature | `square : Integer -> Integer` | `(signature square (-> Integer Integer))` |
-| Lambda | `x => x * 2` | `(lambda (x) (* x 2))` |
-| Multi-clause lambda | `\| None => 0 \| Some v => v` | `(match-lambda (None 0) ((Some v) v))` |
-| Match | `match t \| Leaf => 0 \| _ => 1` | `(match t (Leaf 0) (_ 1))` |
+| Signature | `square : Integer → Integer` | `(signature square (→ Integer Integer))` |
+| Lambda | `x ⇒ x * 2` | `(lambda (x) (* x 2))` |
+| Multi-clause lambda | `\| None ⇒ 0 \| Some v ⇒ v` | `(match-lambda (None 0) ((Some v) v))` |
+| Match | `match t \| Leaf ⇒ 0 \| _ ⇒ 1` | `(match t (Leaf 0) (_ 1))` |
 | Data type | `type Option a = \| None \| Some a` | `(type (Option a) None (Some a))` |
 | Type alias | `type Point = { x : Float }` | `(type-alias Point (record (x Float)))` |
 | Condition | `if a then b else c` | `(if a b c)` |
 | Chained condition | `if a then b else if c then d else e` | `(cond (a b) (c d) (otherwise e))` |
 | Local bindings | Indented block lines | `(let ((x 1)) ...)` |
 | List | `[1, 2, 3]` | `(list 1 2 3)` |
-| Cons | `x :: rest` | `(Cons x rest)` or `(:: x rest)` |
+| Cons | `x ∷ rest` | `(Cons x rest)` or `(∷ x rest)` |
 | Pair | `(a, b)` | `(pair a b)` |
 | Record | `{ name = "Ada", age }` | `(record (name "Ada") age)` |
 | Update | `{ ada with age = 37 }` | `(update ada (age 37))` |
@@ -417,13 +417,13 @@ standard surface writes as `(expression : type)`:
 | Local open | `Float.(a * b)` | `Float.(* a b)` |
 | Arithmetic | `a + b + c` | `(+ a b c)` |
 | Negation | `- x` | `(negate x)` |
-| Pipeline | `items \|> map f` | `(\|> items (map f))` |
+| Pipeline | `items ▷ map f` | `(▷ items (map f))` |
 | Operator as value | `foldLeft _+_ 0 items` | `(foldLeft _+_ 0 items)` |
-| Mixfix definition | `x \|> f = f x` | `(define (_\|>_ x f) (f x))` |
+| Mixfix definition | `x ▷ f = f x` | `(define (_▷_ x f) (f x))` |
 | Fixity | `infix left 6 _<+>_` | `(infix left 6 _<+>_)` |
 | Open | `open Float` | `(open Float)` |
-| Hide | `hide _>>_` | `(hide _>>_)` |
-| Alias | `alias Cons _::_` | `(alias Cons _::_)` |
+| Hide | `hide _⨾_` | `(hide _⨾_)` |
+| Alias | `alias Cons _∷_` | `(alias Cons _∷_)` |
 | Where | `x * x where x = 3` | No form; see [fallback](#fallback) |
 | Annotation | `(items : List Integer)` | No form; see [fallback](#fallback) |
 | Syntax rule | `syntax expression "unless" ...` | `(syntax expression ("unless" ...) ...)` |
@@ -440,20 +440,20 @@ type Tree a =
   | Leaf
   | Node (Tree a) a (Tree a)
 
-insert : Integer -> Tree Integer -> Tree Integer
+insert : Integer → Tree Integer → Tree Integer
 insert item Leaf = Node Leaf item Leaf
 insert item (Node left value right) =
   if item < value then Node (insert item left) value right
   else if item > value then Node left value (insert item right)
   else Node left value right
 
-fromList : List Integer -> Tree Integer
-fromList items = foldLeft (tree item => insert item tree) Leaf items
+fromList : List Integer → Tree Integer
+fromList items = foldLeft (tree item ⇒ insert item tree) Leaf items
 
-toList : Tree a -> List a
+toList : Tree a → List a
 toList tree = match tree
-  | Leaf => []
-  | Node left value right => append (toList left) (value :: toList right)
+  | Leaf ⇒ []
+  | Node left value right ⇒ append (toList left) (value ∷ toList right)
 
 main =
   tree = fromList [5, 3, 8, 1, 4]
@@ -467,7 +467,7 @@ The same program in the Lisp surface:
 ; Binary search trees of integers
 (type (Tree a) Leaf (Node (Tree a) a (Tree a)))
 
-(signature insert (-> Integer (Tree Integer) (Tree Integer)))
+(signature insert (→ Integer (Tree Integer) (Tree Integer)))
 (define insert
   ([item Leaf] (Node Leaf item Leaf))
   ([item (Node left value right)]
@@ -476,11 +476,11 @@ The same program in the Lisp surface:
       ((> item value) (Node left value (insert item right)))
       (otherwise (Node left value right)))))
 
-(signature fromList (-> (List Integer) (Tree Integer)))
+(signature fromList (→ (List Integer) (Tree Integer)))
 (define (fromList items)
   (foldLeft (lambda (tree item) (insert item tree)) Leaf items))
 
-(signature toList (-> (Tree a) (List a)))
+(signature toList (→ (Tree a) (List a)))
 (define (toList tree)
   (match tree
     (Leaf (list))
@@ -505,8 +505,8 @@ kernel terms.  A function over the tree above, at all three levels:
 <!-- example: continues one-program-in-both-surfaces:1 -->
 ```haskell
 size tree = match tree
-  | Leaf => 0
-  | Node left _ right => size left + 1 + size right
+  | Leaf ⇒ 0
+  | Node left _ right ⇒ size left + 1 + size right
 ```
 
 <!-- example: continues one-program-in-both-surfaces:2 -->
@@ -562,7 +562,7 @@ import and export.  Each one has a fixed expansion into kernel terms.
 | `type`, `constructor` | `%data` |
 | `typeAlias` | None; the alias is substituted |
 | `record`, `field`, `update` | `%record`, `%field`, `%update` |
-| `list` | Applications of `_::_` ending in `Nil` |
+| `list` | Applications of `_∷_` ending in `Nil` |
 | `annotate` | `%annotate` |
 | `open`, `localOpen` | `%open`, `%let` with `%open` |
 | `hide`, `alias`, `fixity` | `%hide`, `%alias`, `%fixity` |
@@ -621,7 +621,7 @@ rates = Lisp.Notation.(
 ```
 
 ```scheme
-(define (scaled values) Standard.Notation.(map (x => x * 10) values))
+(define (scaled values) Standard.Notation.(map (x ⇒ x * 10) values))
 ```
 
 Four properties of the reader and the libraries make this work:
@@ -653,7 +653,7 @@ The trivial converter expands a file to kernel terms and prints them as
 s-expressions.  That is always correct, because kernel terms are the meaning,
 and it is what `mlisp expand` does.  It is unreadable as source: comments are
 gone, every `if` is an application of `if_then_else_`, every list is a chain of
-`_::_`, and the definitions of a module have become one nested `%let`.
+`_∷_`, and the definitions of a module have become one nested `%let`.
 
 Real conversion works one level higher, on the shared form tree.  The source
 surface's rules read the file into shared forms, and the target surface's rules
@@ -751,10 +751,10 @@ A Lisp source file:
 
 ```scheme
 ; Classify a reading.  Readings above the limit are reported.
-(signature classify (-> Integer Integer (Option String) (Option String)))
+(signature classify (→ Integer Integer (Option String) (Option String)))
 (define (classify reading limit then)
   (cond
-    ((> reading limit) (Some (++ "high: " (show reading))))
+    ((> reading limit) (Some (⧺ "high: " (show reading))))
     ((< reading 0) (Some "negative"))
     (otherwise then)))                      ; Parameter then holds the default answer
 ```
@@ -763,19 +763,19 @@ A Lisp source file:
 
 ```haskell
 -- Classify a reading.  Readings above the limit are reported.
-classify : Integer -> Integer -> Option String -> Option String
+classify : Integer → Integer → Option String → Option String
 classify reading limit then1 =
-  if reading > limit then Some ("high: " ++ show reading)
+  if reading > limit then Some ("high: " ⧺ show reading)
   else if reading < 0 then Some "negative"
-  else then1                                -- Parameter then holds the default answer
+  else then1 -- Parameter then holds the default answer
 ```
 
 The steps are:
 
 1. The comments become `--` comments attached to the same nodes.  Their text is
    unchanged, so the second comment still says `then`.
-2. `(-> Integer Integer (Option String) (Option String))` is a right-nested
-   arrow, printed with the type-level `_->_`.
+2. `(→ Integer Integer (Option String) (Option String))` is a right-nested
+   arrow, printed with the type-level `_→_`.
 3. `(define (classify reading limit then) ...)` is a `define` with one clause of
    three patterns, which the standard printer writes as a definition line.
 4. The parameter `then` fails the round-trip check, because the printed branch
@@ -784,8 +784,8 @@ The steps are:
 5. `cond` expands to nested `if_then_else_` applications.  The standard surface
    has no `cond` rule, and the shared tree is the `if` chain, so the printer
    writes `if ... else if ... else`.
-6. `(> reading limit)` resolved to `_>_` and `(++ "high: " (show reading))` to
-   `_++_` when the Lisp file was read, and the standard printer writes them
+6. `(> reading limit)` resolved to `_>_` and `(⧺ "high: " (show reading))` to
+   `_⧺_` when the Lisp file was read, and the standard printer writes them
    infix, adding parentheses only where precedence requires them.
 
 Converting the result back with `mlisp convert --to lisp` gives the original

@@ -9,7 +9,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 Meta Lisp has static types inferred by Hindley-Milner inference.  The type
 checker runs after notation and macros have been expanded, on kernel terms, so
 it never sees surface syntax and has no special knowledge of any library name.
-`if_then_else_`, `_&&_` and `match` are typed like any user function, and a
+`if_then_else_`, `_∧_` and `match` are typed like any user function, and a
 program in the Lisp surface gets exactly the types of its standard-surface
 translation.
 
@@ -34,30 +34,30 @@ The checker's data structures and algorithms are in
 ## Writing types
 
 Type notation comes from the prelude like all other notation.  The standard
-prelude binds `_->_` in the type namespace to the kernel's `%arrow` and declares
-`infix right 1 _->_`.  It binds `Integer`, `Float`, `String` and `Lazy` to
+prelude binds `_→_` in the type namespace to the kernel's `%arrow` and declares
+`infix right 1 _→_`.  It binds `Integer`, `Float`, `String` and `Lazy` to
 `%integer`, `%float`, `%string` and `%lazy`.  A scope can shadow or hide any of
 these names, and code compiled with `prelude = "none"` writes the kernel names
 directly.
 
 | Construct | Standard surface | Lisp surface |
 |---|---|---|
-| Function | `Integer -> Boolean` | `(-> Integer Boolean)` |
-| Curried function | `a -> b -> c` | `(-> a b c)` |
+| Function | `Integer → Boolean` | `(→ Integer Boolean)` |
+| Curried function | `a → b → c` | `(→ a b c)` |
 | Applied type constructor | `Result String Integer` | `(Result String Integer)` |
 | Pair | `(Integer, String)` | `(Pair Integer String)` |
 | Closed record | `{ age : Integer, name : String }` | `(record (age Integer) (name String))` |
 | Open record | `{ name : String \| rest }` | `(record (name String) \| rest)` |
 | Unit | `{}` | `(record)` |
-| Lazy parameter | `Lazy Boolean -> Boolean` | `(-> (Lazy Boolean) Boolean)` |
-| Constrained type | `Equatable a => a -> List a -> Boolean` | `(=> (Equatable a) (-> a (List a) Boolean))` |
+| Lazy parameter | `Lazy Boolean → Boolean` | `(→ (Lazy Boolean) Boolean)` |
+| Constrained type | `Equatable a ⇒ a → List a → Boolean` | `(⇒ (Equatable a) (→ a (List a) Boolean))` |
 | Type alias | `type Name = String` | `(type-alias Name String)` |
-| Signature | `size : Tree a -> Integer` | `(signature size (-> (Tree a) Integer))` |
+| Signature | `size : Tree a → Integer` | `(signature size (→ (Tree a) Integer))` |
 | Annotation | `([] : List String)` | `(annotate (list) (List String))` |
 
-Application binds tighter than `->`, and `->` is right associative, so
-`a -> b -> c` is `a -> (b -> c)`: every function takes one argument, and a
-function of several arguments is curried.  The Lisp form `(-> a b c)` lists the
+Application binds tighter than `→`, and `→` is right associative, so
+`a → b → c` is `a → (b → c)`: every function takes one argument, and a
+function of several arguments is curried.  The Lisp form `(→ a b c)` lists the
 parameter types in order with the result last.  `_,_` at level 0 builds pair
 types as well as pairs.  The empty record type `{}` is the unit type, and its
 only value is also written `{}`.
@@ -68,7 +68,7 @@ A name in a type refers to the type constructor or alias of that name if one is
 in scope.  Any other name is a type variable.  This is the scope rule that
 decides between constructors and variables in patterns, and capitalization plays
 no part in either.  In a signature the type variables are universally quantified
-over the whole signature, so `size : Tree a -> Integer` promises that `size`
+over the whole signature, so `size : Tree a → Integer` promises that `size`
 works for every type `a`.
 
 A misspelled type name therefore becomes a type variable.  The mistake surfaces
@@ -84,7 +84,7 @@ Internal names such as `t17` never appear in messages.
 ### Kinds and namespaces
 
 Every type has kind `Type` and every row has kind `Row`.  `List` has kind
-`Type -> Type` and `Result` has kind `Type -> Type -> Type`.  In version 1 every
+`Type → Type` and `Result` has kind `Type → Type → Type`.  In version 1 every
 type parameter and type variable has kind `Type` or `Row`, a type constructor is
 always applied to all its arguments, and programs never write kinds.  Higher
 kinds arrive with
@@ -121,15 +121,15 @@ by patterns in lambdas, clauses and `match` are monomorphic in their scope.
 
 ```haskell
 identity x = x
--- identity : a -> a
+-- identity : a → a
 
 compose f g x = f (g x)
--- compose : (a -> b) -> (c -> a) -> c -> b
+-- compose : (a → b) → (c → a) → c → b
 
 map f list = match list
-  | [] => []
-  | first :: rest => f first :: map f rest
--- map : (a -> b) -> List a -> List b
+  | [] ⇒ []
+  | first ∷ rest ⇒ f first ∷ map f rest
+-- map : (a → b) → List a → List b
 
 both =
   wrap x = [x]
@@ -167,7 +167,7 @@ side:
 
 ```haskell
 identities = map identity
--- identities : List a -> List a
+-- identities : List a → List a
 ```
 
 Equality constraints need no evidence at run time, so nothing like Haskell's
@@ -185,10 +185,10 @@ inferred type, and the definition then has the signature's type.  It may not be
 more general:
 
 ```haskell
-pick : Integer -> String -> Integer
+pick : Integer → String → Integer
 pick x _ = x
 
-broken : a -> a
+broken : a → a
 broken x = x + 1
 ```
 
@@ -197,13 +197,13 @@ type-mismatch
 
   error: the definition of broken is less general than its signature
    ╭─[source/example.mlisp:5:12]
- 4 │ broken : a -> a
+ 4 │ broken : a → a
  5 │ broken x = x + 1
    ·            ──┬──
    ·              ╰─┤ The signature on line 4 says broken works for every type a.
    ·                │ The definition passes x to the operator _+_ (written x + 1), which needs an Integer.
    ╰────
-  help: change the signature to broken : Integer -> Integer.
+  help: change the signature to broken : Integer → Integer.
 ```
 
 Signatures are also how a program asks for what inference never produces: lazy
@@ -215,7 +215,7 @@ scope in that definition's body, so an annotation can refer to them.  Any other
 type variable in an annotation stands for some type that inference fills in.
 
 ```haskell
-withEmpty : a -> (a, List a)
+withEmpty : a → (a, List a)
 withEmpty x = (x, ([] : List a))
 ```
 
@@ -255,10 +255,10 @@ its data type.  A constructor without fields is a value of the data type.
 
 <!-- example: continues algebraic-data-types:1 -->
 ```haskell
--- Circle : Float -> Shape
--- Rectangle : Float -> Float -> Shape
+-- Circle : Float → Shape
+-- Rectangle : Float → Float → Shape
 -- Leaf : Tree a
--- Node : Tree a -> a -> Tree a -> Tree a
+-- Node : Tree a → a → Tree a → Tree a
 
 circles = map Circle [1.0, 2.5]
 -- circles : List Shape
@@ -275,9 +275,9 @@ position, and a fixity declaration lets code write it infix:
 ```haskell
 type List a =
   | Nil
-  | _::_ a (List a)
+  | _∷_ a (List a)
 
-infix right 5 _::_
+infix right 5 _∷_
 
 type Pair a b =
   | _,_ a b
@@ -287,9 +287,9 @@ The prelude's `List` behaves exactly as this declaration says, although the
 kernel owns its actual definition so that `%quote` can build lists of trees
 ([kernel](kernel.md)).
 
-`1 :: 2 :: Nil` builds a list and the pattern `first :: rest` takes one apart.
-`_::_` is also an ordinary curried function, as in `foldRight _::_ Nil`.  The
-Lisp surface has mixfix off and writes `(:: 1 Nil)`, or uses its alias
+`1 ∷ 2 ∷ Nil` builds a list and the pattern `first ∷ rest` takes one apart.
+`_∷_` is also an ordinary curried function, as in `foldRight _∷_ Nil`.  The
+Lisp surface has mixfix off and writes `(∷ 1 Nil)`, or uses its alias
 `(Cons 1 Nil)`.
 
 ### Type aliases
@@ -366,19 +366,19 @@ record patterns, so programs take records apart by projection.
 
 ```haskell
 horizontal point = point.x
--- horizontal : { x : a | rest } -> a
+-- horizontal : { x : a | rest } → a
 
 moveRight distance point = { point with x = point.x + distance }
--- moveRight : Integer -> { x : Integer | rest } -> { x : Integer | rest }
+-- moveRight : Integer → { x : Integer | rest } → { x : Integer | rest }
 
 relabel label item = { item with label }
--- relabel : a -> { label : b | rest } -> { label : a | rest }
+-- relabel : a → { label : b | rest } → { label : a | rest }
 
 summary list =
   count = length list
   total = foldLeft _+_ 0 list
   { count, total }
--- summary : List Integer -> { count : Integer, total : Integer }
+-- summary : List Integer → { count : Integer, total : Integer }
 ```
 
 The `greet` function from [goals](goals.md) shows the steps:
@@ -386,15 +386,15 @@ The `greet` function from [goals](goals.md) shows the steps:
 ```haskell
 greet person =
   title = if person.formal then "Dr. " else ""
-  name  = title ++ person.name
-  "Hello, " ++ name ++ "!"
--- greet : { formal : Boolean, name : String | rest } -> String
+  name = title ⧺ person.name
+  "Hello, " ⧺ name ⧺ "!"
+-- greet : { formal : Boolean, name : String | rest } → String
 ```
 
 `person` starts with a fresh type `p`.  `person.formal` unifies `p` with
 `{ formal : f | r1 }`, and checking it as the first argument of `if_then_else_`
 makes `f` equal `Boolean`.  `person.name` finds no `name` in
-`{ formal : Boolean | r1 }`, so it binds `r1` to `{ name : n | r2 }`, and `_++_`
+`{ formal : Boolean | r1 }`, so it binds `r1` to `{ name : n | r2 }`, and `_⧺_`
 makes `n` equal `String`.  Generalizing `r2` gives `rest`.  The call
 `greet { formal = True, name = "Ada", born = 1815 }` instantiates `rest` to
 `{ born : Integer }`, and `greet { name = "Grace" }` is an error that says the
@@ -402,9 +402,9 @@ record has no field `formal` and that `greet` needs one because it reads
 `person.formal`.
 
 A closed record type in a signature accepts exactly the listed fields.  With
-`distance : { x : Integer, y : Integer } -> Integer`, the call
+`distance : { x : Integer, y : Integer } → Integer`, the call
 `distance { x = 1, y = 2, z = 3 }` is an error, and the signature
-`{ x : Integer, y : Integer | rest } -> Integer` accepts it.  The Lisp surface
+`{ x : Integer, y : Integer | rest } → Integer` accepts it.  The Lisp surface
 writes the same operations as `(record (name "Ada") (age 36))` and
 `person.name`; [surfaces](surfaces.md) gives its update form.
 
@@ -416,12 +416,12 @@ in the style of Standard ML equality types. `Equatable a` says values of type
 
 <!-- example: skip -->
 ```haskell
-_==_ : Equatable a => a -> a -> Boolean
-_!=_ : Equatable a => a -> a -> Boolean
-_<_  : Comparable a => a -> a -> Boolean
+_==_ : Equatable a ⇒ a → a → Boolean
+_≠_ : Equatable a ⇒ a → a → Boolean
+_<_  : Comparable a ⇒ a → a → Boolean
 ```
 
-`_<=_`, `_>_` and `_>=_` have the type of `_<_`.  The prelude defines them with
+`_≤_`, `_>_` and `_≥_` have the type of `_<_`.  The prelude defines them with
 the kernel's structural `%equal` and `%compare` (see [kernel](kernel.md)), whose
 types carry the constraints, and binds `Equatable` and `Comparable` to the
 kernel's two built-in constraints.  In version 1 both constraints admit the same
@@ -439,7 +439,7 @@ types:
 | Type variable | When the constraint is part of its type scheme |
 
 Admission for a recursive data type is a fixed point over its definition, so
-`List (Integer -> Integer)` does not admit equality and `List String` does.  A
+`List (Integer → Integer)` does not admit equality and `List String` does.  A
 phantom parameter does not matter: `type Tagged tag = | Tagged Integer` always
 admits both.  An abstract type never admits either constraint, because
 structural comparison would expose its representation: two sets built in
@@ -452,16 +452,16 @@ their constructors are declared and then field by field from left to right, so
 `False < True` and `None < Some 0`.  Records compare field by field in label
 order.  Floats follow the kernel's definition of `%compare`.
 
-Constraints appear in inferred types before a `=>`:
+Constraints appear in inferred types before a `⇒`:
 
 ```haskell
 member x list = match list
-  | [] => False
-  | first :: rest => first == x || member x rest
--- member : Equatable a => a -> List a -> Boolean
+  | [] ⇒ False
+  | first ∷ rest ⇒ first == x ∨ member x rest
+-- member : Equatable a ⇒ a → List a → Boolean
 
 largest first second = if first < second then second else first
--- largest : Comparable a => a -> a -> a
+-- largest : Comparable a ⇒ a → a → a
 ```
 
 `Comparable a` implies `Equatable a`, so a type that needs both prints only
@@ -472,10 +472,10 @@ variable means every field of that row admits it.  A constraint on a variable
 that occurs nowhere else in the type is dropped: `[] == []` is `True` for every
 element type, and the comparison needs no evidence at run time, so nothing
 depends on which type it is.  A signature has to state the constraints its
-definition needs; for `contains : a -> List a -> Boolean` defined as
+definition needs; for `contains : a → List a → Boolean` defined as
 `contains x list = member x list`, the error says that `contains` compares
 values of type `a` and suggests
-`contains : Equatable a => a -> List a -> Boolean`.
+`contains : Equatable a ⇒ a → List a → Boolean`.
 
 Comparing functions is a type error, never a run-time error:
 
@@ -488,26 +488,26 @@ same = increment == successor
 ```text
 compare-functions
 
-  error: values of type Integer -> Integer cannot be compared
+  error: values of type Integer → Integer cannot be compared
    ╭─[source/example.mlisp:3:8]
  2 │ successor x = 1 + x
  3 │ same = increment == successor
    ·        ───────────┬──────────
    ·                   ╰─┤ The operator _==_ (from Standard, written a == b) needs a type that admits equality.
-   ·                     │ Integer -> Integer is a function type, and function types never admit equality.
+   ·                     │ Integer → Integer is a function type, and function types never admit equality.
    ╰────
   help: compare their results, for example increment 0 == successor 0.
 ```
 
 When the function is nested, the message names where it is, as in "the elements
-of this `List (Integer -> Integer)` are functions".
+of this `List (Integer → Integer)` are functions".
 
 ## Lazy
 
 Evaluation is strict, with one exception that the type system controls.  When a
 parameter's declared type is `Lazy t`, the call site wraps the argument in a
 thunk, and when a `Lazy t` value is used where a `t` is expected, the thunk is
-forced.  This is how `if_then_else_`, `_&&_` and `_||_` are ordinary library
+forced.  This is how `if_then_else_`, `_∧_` and `_∨_` are ordinary library
 functions, and why the type checker needs no special case for any of them.
 
 ### Elaboration
@@ -564,21 +564,21 @@ order of its tests stays unobservable.
 A thunk is evaluated at most once, the first time it is forced, and later forces
 return the stored value (call-by-need).  Purity makes this safe: the value
 cannot depend on when it is computed, so memoization changes only running time.
-In `twiceOf n = n + n` with the signature `twiceOf : Lazy Integer -> Integer`,
+In `twiceOf n = n + n` with the signature `twiceOf : Lazy Integer → Integer`,
 both uses of `n` force the same thunk and the argument is evaluated once.
 
 ### Examples
 
-The standard prelude defines `if_then_else_` and `_&&_` with lazy parameters:
+The standard prelude defines `if_then_else_` and `_∧_` with lazy parameters:
 
 ```haskell
-if_then_else_ : Boolean -> Lazy a -> Lazy a -> a
-if True  then t else _ = t
+if_then_else_ : Boolean → Lazy a → Lazy a → a
+if True then t else _ = t
 if False then _ else e = e
 
-_&&_ : Boolean -> Lazy Boolean -> Boolean
-True  && b = b
-False && _ = False
+_∧_ : Boolean → Lazy Boolean → Boolean
+True ∧ b = b
+False ∧ _ = False
 ```
 
 In the first clause of `if_then_else_`, `t` has type `Lazy a` and the body is
@@ -589,8 +589,8 @@ branches, and neither function below can abort with a division by zero:
 safeRatio x = if x == 0 then 0 else 100 / x
 -- Elaborates to if_then_else_ (x == 0) (delay 0) (delay (100 / x))
 
-positiveRatio x = x != 0 && 100 / x > 1
--- Elaborates to _&&_ (x != 0) (delay (100 / x > 1))
+positiveRatio x = x ≠ 0 ∧ 100 / x > 1
+-- Elaborates to _∧_ (x ≠ 0) (delay (100 / x > 1))
 ```
 
 A user-defined conditional shows why the signature is required.  With it,
@@ -600,7 +600,7 @@ forcing them or creating new thunks (rule 1):
 ```haskell
 infix right 1 _?_:_
 
-_?_:_ : Boolean -> Lazy a -> Lazy a -> a
+_?_:_ : Boolean → Lazy a → Lazy a → a
 condition ? yes : no = if condition then yes else no
 
 ratio x = x == 0 ? 0 : 100 / x
@@ -608,11 +608,11 @@ ratio x = x == 0 ? 0 : 100 / x
 ```
 
 ```scheme
-(signature _?_:_ (-> Boolean (Lazy a) (Lazy a) a))
+(signature _?_:_ (→ Boolean (Lazy a) (Lazy a) a))
 (define (_?_:_ condition yes no) (if condition yes no))
 ```
 
-Without the signature, inference gives `_?_:_` the type `Boolean -> a -> a -> a`
+Without the signature, inference gives `_?_:_` the type `Boolean → a → a → a`
 (rule 3).  Every call then evaluates both branches first, and `ratio 0` aborts
 with a division by zero.  Inside the definition, `yes` and `no` are then
 ordinary values, and rule 1 wraps each in an already evaluated thunk when it is
@@ -622,12 +622,12 @@ Rule 5 lets a definition take its lazy parameters one at a time, in nested
 lambdas, as well as all at once:
 
 ```haskell
-choose : Boolean -> Lazy a -> Lazy a -> a
-choose = condition => whenTrue => whenFalse => if condition then whenTrue else whenFalse
+choose : Boolean → Lazy a → Lazy a → a
+choose = condition ⇒ whenTrue ⇒ whenFalse ⇒ if condition then whenTrue else whenFalse
 ```
 
 The outer lambda takes `condition` at `Boolean`, and its body is checked against
-`Lazy a -> Lazy a -> a`, so the lambdas it returns take `whenTrue` and
+`Lazy a → Lazy a → a`, so the lambdas it returns take `whenTrue` and
 `whenFalse` lazily.
 
 ### Lazy constructor fields
@@ -641,12 +641,12 @@ type Stream a =
   | More a (Lazy (Stream a))
 
 countFrom n = More n (countFrom (n + 1))
--- countFrom : Integer -> Stream Integer
+-- countFrom : Integer → Stream Integer
 
 take 0 _ = []
 take _ End = []
-take n (More first rest) = first :: take (n - 1) rest
--- take : Integer -> Stream a -> List a
+take n (More first rest) = first ∷ take (n - 1) rest
+-- take : Integer → Stream a → List a
 ```
 
 `countFrom` needs no signature, because the laziness belongs to the known type
@@ -656,15 +656,15 @@ of `More`.  The recursive call is delayed, so `countFrom 1` returns at once.  In
 A self-referential value such as `ones = More 1 ones` is still rejected; see
 [recursive values](#recursive-values).  A partial application of a constructor
 keeps its lazy fields as a function keeps its lazy parameters, so `More 1` has
-the type `Lazy (Stream Integer) -> Stream Integer` and delays the argument it is
+the type `Lazy (Stream Integer) → Stream Integer` and delays the argument it is
 given later.
 
 ### Functions with lazy parameters as values
 
 Lazy parameters are part of a function's type, and a partial application keeps
 the ones it leaves, since its type is what is left of the function's type.  With
-`pick : Boolean -> Lazy a -> Lazy a -> a`, the definition
-`pickFirst = pick True` has the type `Lazy a -> Lazy a -> a`, and
+`pick : Boolean → Lazy a → Lazy a → a`, the definition
+`pickFirst = pick True` has the type `Lazy a → Lazy a → a`, and
 `pickFirst 1 (abort "never")` delays both arguments, as
 `pick True 1 (abort "never")` does.  Dropping the laziness instead would put an
 evaluated value where the type promises a thunk.  The same holds wherever the
@@ -673,13 +673,13 @@ type has the same lazy parameters.
 
 <!-- example: value ("first", "first") -->
 ```haskell
-pick : Boolean -> Lazy a -> Lazy a -> a
+pick : Boolean → Lazy a → Lazy a → a
 pick condition whenTrue whenFalse = if condition then whenTrue else whenFalse
 
-firstOf : (Lazy String -> Lazy String -> String) -> String
+firstOf : (Lazy String → Lazy String → String) → String
 firstOf choice = choice "first" (abort "never runs")
 
-main = (firstOf (pick True), firstOf (whenTrue _ => whenTrue))
+main = (firstOf (pick True), firstOf (whenTrue _ ⇒ whenTrue))
 -- ("first", "first")
 ```
 
@@ -690,21 +690,21 @@ A function with lazy parameters can be passed around, but not where a type
 variable would have to stand for a `Lazy` type:
 
 ```haskell
-all list = foldRight _&&_ True list
+all list = foldRight _∧_ True list
 ```
 
 ```text
 type-mismatch
 
-  error: _&&_ takes its second argument lazily and cannot be used as an ordinary function here
+  error: _∧_ takes its second argument lazily and cannot be used as an ordinary function here
    ╭─[source/example.mlisp:1:22]
- 1 │ all list = foldRight _&&_ True list
-   ·                      ──┬─
-   ·                        ╰─┤ foldRight expects a function of type a -> b -> b.
-   ·                          │ _&&_ has type Boolean -> Lazy Boolean -> Boolean, and b cannot stand for Lazy Boolean.
+ 1 │ all list = foldRight _∧_ True list
+   ·                      ─┬─
+   ·                       ╰─┤ foldRight expects a function of type a → b → b.
+   ·                         │ _∧_ has type Boolean → Lazy Boolean → Boolean, and b cannot stand for Lazy Boolean.
    ╰────
   help: pass a lambda, which receives both arguments evaluated:
-          foldRight (left right => left && right) True list
+          foldRight (left right ⇒ left ∧ right) True list
 ```
 
 ## Recursion
@@ -718,8 +718,8 @@ isEven 0 = True
 isEven n = isOdd (n - 1)
 isOdd 0 = False
 isOdd n = isEven (n - 1)
--- isEven : Integer -> Boolean
--- isOdd : Integer -> Boolean
+-- isEven : Integer → Boolean
+-- isOdd : Integer → Boolean
 ```
 
 When a group is evaluated, its functions are created first.  Its other
@@ -739,7 +739,7 @@ type Nested a =
   | Flat a
   | Nest (Nested (List a))
 
-depth : Nested a -> Integer
+depth : Nested a → Integer
 depth (Flat _) = 0
 depth (Nest inner) = 1 + depth inner
 ```
@@ -755,11 +755,11 @@ infinite-type
  5 │ depth (Flat _) = 0
  6 │ depth (Nest inner) = 1 + depth inner
    ·                          ─────┬─────
-   ·                               ╰─┤ Inside its own definition depth has type Nested a -> Integer, but this call passes inner, of type Nested (List a).
+   ·                               ╰─┤ Inside its own definition depth has type Nested a → Integer, but this call passes inner, of type Nested (List a).
    ·                                 │ A definition that calls itself at another type needs a signature.
    ╰────
   help: add this signature before the definition:
-          depth : Nested a -> Integer
+          depth : Nested a → Integer
 ```
 
 ### Recursive values
@@ -777,10 +777,10 @@ recursive-value
 
   error: ones is defined in terms of itself, but it is not a function
    ╭─[source/example.mlisp:1:1]
- 1 │ ones = 1 :: ones
-   · ────────┬───────
-   ·         ╰─┤ Evaluation is strict, so ones would be needed before it exists.
-   ·           │ Only functions may refer to themselves or to each other in a cycle.
+ 1 │ ones = 1 ∷ ones
+   · ───────┬───────
+   ·        ╰─┤ Evaluation is strict, so ones would be needed before it exists.
+   ·          │ Only functions may refer to themselves or to each other in a cycle.
    ╰────
   help: build the value with a function that takes the length as an argument.
 ```
@@ -792,7 +792,7 @@ counting; [implementation](implementation.md) explains the memory design.
 
 ## Pattern matching
 
-Every `%lambda` with clauses is a match.  That covers `| ... => ...` clause
+Every `%lambda` with clauses is a match.  That covers `| ... ⇒ ...` clause
 lambdas, `match` (which applies such a lambda to its subject), clause-style
 definitions, lambdas with patterns, and destructuring bindings, which are
 one-clause matches.  All are checked the same way.
@@ -802,7 +802,7 @@ one-clause matches.  All are checked the same way.
 A bare name in a pattern is a constructor pattern if a constructor of that name
 is in scope in the value namespace at that point.  Otherwise it binds a new
 variable.  A name applied to arguments, a mixfix pattern such as
-`first :: rest`, and a qualified name such as `Shapes.Circle radius` must
+`first ∷ rest`, and a qualified name such as `Shapes.Circle radius` must
 resolve to a constructor applied to all its fields, or the pattern is an error
 that suggests constructors with close spellings. `_` matches anything without
 binding, `as` binds a name to the whole value a pattern matched, and an `or`
@@ -864,8 +864,8 @@ variable:
 
 ```haskell
 value option = match option
-  | Nnoe => 0
-  | Some x => x
+  | Nnoe ⇒ 0
+  | Some x ⇒ x
 ```
 
 ```text
@@ -873,9 +873,9 @@ unreachable-clause
 
   error: the second clause can never match
    ╭─[source/example.mlisp:3:5]
- 2 │   | Nnoe => 0
- 3 │   | Some x => x
-   ·     ─────┬─────
+ 2 │   | Nnoe ⇒ 0
+ 3 │   | Some x ⇒ x
+   ·     ─────┬────
    ·          ╰─┤ The first clause's pattern Nnoe is a variable, so it matches every value.
    ·            │ No constructor named Nnoe is in scope.
    ╰────
@@ -891,9 +891,9 @@ when unguarded clauses above it cover its patterns.
 
 ```haskell
 sign n = match n
-  | x when x > 0 => 1
-  | x when x < 0 => - 1
-  | 0 => 0
+  | x when x > 0 ⇒ 1
+  | x when x < 0 ⇒ - 1
+  | 0 ⇒ 0
 ```
 
 ```text
@@ -905,10 +905,10 @@ non-exhaustive-match
    ·          ───┬───
    ·             ╰─┤ Clauses with a when guard do not count toward covering the cases, because the guard may be False.
    ·               │ The unguarded clauses cover only 0.
- 2 │   | x when x > 0 => 1
+ 2 │   | x when x > 0 ⇒ 1
    ╰────
   help: make the last clause cover the rest, for example:
-          | _ => 0
+          | _ ⇒ 0
 ```
 
 ## Syntax trees and macros
@@ -931,7 +931,7 @@ matches, and the usual exhaustiveness rules apply.
 `quote` has type `Syntax`.  Its contents are syntax and are not type checked,
 and each `unquote` inside it must have type `Syntax`.  A procedural macro is a
 binding `macro name (argument : Syntax) : Syntax = body`, and its function must
-have exactly the type `Syntax -> Syntax`, or `Context -> Syntax -> Syntax` when
+have exactly the type `Syntax → Syntax`, or `Context → Syntax → Syntax` when
 it takes the read-only description of scope.  The checker verifies this when it
 checks the module that defines the macro, before any other module uses it.  A
 macro's name in an expression is a call to be expanded, so a macro is not a
@@ -969,9 +969,9 @@ type QueueSignature =
   {
     type Queue a,
     empty : Queue a,
-    isEmpty : Queue a -> Boolean,
-    push : a -> Queue a -> Queue a,
-    pop : Queue a -> Option (a, Queue a)
+    isEmpty : Queue a → Boolean,
+    push : a → Queue a → Queue a,
+    pop : Queue a → Option (a, Queue a)
   }
 ```
 
@@ -980,9 +980,9 @@ type QueueSignature =
   (record
     (type (Queue a))
     (empty (Queue a))
-    (isEmpty (-> (Queue a) Boolean))
-    (push (-> a (Queue a) (Queue a)))
-    (pop (-> (Queue a) (Option (Pair a (Queue a)))))))
+    (isEmpty (→ (Queue a) Boolean))
+    (push (→ a (Queue a) (Queue a)))
+    (pop (→ (Queue a) (Option (Pair a (Queue a)))))))
 ```
 
 Abstract types come from sealing.  A signature line on a definition whose value
@@ -996,10 +996,10 @@ Queue =
   empty = Halves [] []
   isEmpty (Halves [] []) = True
   isEmpty _ = False
-  push item (Halves front back) = Halves front (item :: back)
+  push item (Halves front back) = Halves front (item ∷ back)
   pop (Halves [] []) = None
   pop (Halves [] back) = pop (Halves (reverse back) [])
-  pop (Halves (first :: rest) back) = Some (first, Halves rest back)
+  pop (Halves (first ∷ rest) back) = Some (first, Halves rest back)
 ```
 
 Sealing checks the module against the signature and then hides what the
@@ -1083,7 +1083,7 @@ between them with explicit functions from `Float`.
 
 Type classes, as in Haskell, would make `Equatable` and `Comparable` classes
 with instances derived for function-free types, and would let `_+_` have a type
-like `Number a => a -> a -> a`.  Abstract types could provide their own
+like `Number a ⇒ a → a → a`.  Abstract types could provide their own
 instances, so a set could be compared as a set.  The costs are global instances
 in a language where every other binding is scoped and overridable, the coherence
 and orphan-instance rules that global instances need, and dictionary passing,
@@ -1091,7 +1091,7 @@ which recomputes constrained non-function definitions unless something like the
 monomorphism restriction returns.
 
 Modular implicits (White, Bour and Yallop, 2014) would pass modules as implicit
-arguments, as in `add : {N : Number} -> N.Value -> N.Value -> N.Value`, where
+arguments, as in `add : {N : Number} → N.Value → N.Value → N.Value`, where
 the module argument is found by searching the implicit modules in lexical scope.
 Resolution is scoped like everything else in Meta Lisp, a caller can always pass
 the module explicitly, and `open Float` would correspond to bringing an implicit
@@ -1120,7 +1120,7 @@ Type errors follow these principles:
   so the compiler keeps the origin of every term (syntax rule, module and source
   span) through expansion.
 - Types print in the surface of the file being reported on,
-  `(-> Integer Boolean)` in a Lisp-surface file, with the aliases the program
+  `(→ Integer Boolean)` in a Lisp-surface file, with the aliases the program
   used, type variables named `a`, `b` and so on, and row variables named `rest`.
 - Kernel names such as `%lambda` appear only when the code was written with
   them.
