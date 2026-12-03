@@ -29,7 +29,8 @@ use crate::{
         start_in, with_unplaced,
     },
     grouped, hole_count, is_arrow, local_open, opens_lisp_notation, operator, print_module,
-    spelling, unconvertible, without_empty_blocks, written_as_value,
+    spelling, unconvertible, without_empty_blocks, written_as_local_open, written_as_value,
+    written_as_where,
 };
 
 /// Marker of the standard surface's line comments
@@ -565,12 +566,22 @@ impl Printer<'_> {
                 .collect::<String>()
         };
         match without_empty_blocks(value) {
+            // A local open stays one, and is printed as an expression
             Expression::Let {
                 fragments, body, ..
-            } => Ok((
-                under(self.block(fragments, body, inner, comments)?, inner),
-                Vec::new(),
-            )),
+            } if !written_as_local_open(self.source, fragments, body) => {
+                let written = written_as_where(self.source, fragments, body)
+                    .then(|| self.where_lines(fragments, body, indent, header, comments))
+                    .transpose()?
+                    .flatten();
+                match written {
+                    Some(written) => Ok(written),
+                    None => Ok((
+                        under(self.block(fragments, body, inner, comments)?, inner),
+                        Vec::new(),
+                    )),
+                }
+            }
             other => {
                 let flat = self.expression(other, Position::Line, inner)?;
                 if indent + header + 1 + flat.len() <= WIDTH && !self.broken_in_source(other) {
@@ -591,6 +602,174 @@ impl Printer<'_> {
         }
     }
 
+    /// A definition's right side written as a `where`: the expression, on the line of the left
+    /// side when it fits and otherwise on a line of its own, then its bindings after `where`.
+    /// When formatting, a `where` that the source puts on the line of the expression stays
+    /// there if it fits, as one that fits does in a conversion.  Otherwise `where` starts the
+    /// next line, further in than the expression's own line, followed by its binding when
+    /// there is one that fits there, or by each binding on a line of its own further in.  The
+    /// comments inside go among the bindings, and a single comment at the end of the
+    /// expression's line stays there.  There is no such layout, and so nothing, when the
+    /// expression does not fit on a line or the source breaks it across lines.
+    fn where_lines(
+        &self,
+        fragments: &[Fragment],
+        body: &Expression,
+        indent: usize,
+        header: usize,
+        comments: &[Comment],
+    ) -> Outcome<Option<(String, Vec<Comment>)>> {
+        let inner = indent + 2;
+        let expression = self.expression(
+            body,
+            Position::Operand(Neighbors {
+                after: Some(WHERE),
+                ..Neighbors::default()
+            }),
+            inner,
+        )?;
+        let on_left_line = indent + header + 1 + expression.len() <= WIDTH;
+        if !(on_left_line || inner + expression.len() <= WIDTH) || self.broken_in_source(body) {
+            return Ok(None);
+        }
+        // Where the expression starts, and the indentation of `where` under it
+        let (opening, at) = if on_left_line {
+            (" ".to_owned(), inner)
+        } else {
+            (format!("\n{}", indentation(inner)), inner + 2)
+        };
+        let origins = std::iter::once(Origin::of_expression(self.source, body))
+            .chain(
+                fragments
+                    .iter()
+                    .map(|fragment| Origin::of_fragment(self.source, fragment)),
+            )
+            .collect::<Vec<_>>();
+        let placed = place(comments, &origins);
+        let body_comments = placed.leading[0]
+            .iter()
+            .chain(&placed.inner[0])
+            .cloned()
+            .collect::<Vec<_>>();
+        // A single binding without comments on lines of their own, on one line
+        let single = match (fragments, &placed.leading[1..]) {
+            ([fragment], [leading]) if leading.is_empty() && placed.trailing.is_empty() => self
+                .fragment(fragment, at + "where ".len(), &placed.inner[1])?
+                .filter(|text| !text.contains('\n')),
+            _ => None,
+        };
+        let line =
+            |origin: Option<Origin>| origin.map(|origin| self.source.location(origin.start).line);
+        let written_on_one_line = self.mode == Mode::Convert
+            || line(origins[0]).is_some_and(|body| line(origins[1]) == Some(body));
+        let one_line = single.as_ref().filter(|text| {
+            on_left_line
+                && written_on_one_line
+                && body_comments.is_empty()
+                && indent + header + 1 + expression.len() + " where ".len() + text.len() <= WIDTH
+        });
+        if let Some(text) = one_line {
+            return Ok(Some((format!(" {expression} where {text}"), Vec::new())));
+        }
+        // A single comment at the end of the expression's line stays there
+        let (ending, unplaced) = match &body_comments[..] {
+            [comment] if !comment.own_line && !comment.body.contains('\n') => {
+                (format!(" {MARKER}{}", comment.body.trim_end()), Vec::new())
+            }
+            _ => (String::new(), body_comments),
+        };
+        let first = format!("{opening}{expression}{ending}\n{}where", indentation(at));
+        match single.filter(|text| at + "where ".len() + text.len() <= WIDTH) {
+            Some(text) => Ok(Some((format!("{first} {text}"), unplaced))),
+            None => {
+                let further = at + 2;
+                let (_, lines) = self.binding_lines(
+                    fragments,
+                    &origins[1..],
+                    &placed.leading[1..],
+                    &placed.inner[1..],
+                    further,
+                )?;
+                let lines = lines
+                    .into_iter()
+                    .chain(comment_lines(&placed.trailing))
+                    .map(|line| {
+                        if line.is_empty() {
+                            "\n".to_owned()
+                        } else {
+                            format!("\n{}{line}", indentation(further))
+                        }
+                    })
+                    .collect::<String>();
+                Ok(Some((format!("{first}{lines}"), unplaced)))
+            }
+        }
+    }
+
+    /// A blank line where the source has one before a line of a block, or before its
+    /// comments, unless the line starts on the line where the one before it starts, as the
+    /// bindings and the expression of a Lisp `let` can.
+    fn blank_line(
+        &self,
+        leading: &[Comment],
+        origin: Option<Origin>,
+        previous: Option<Origin>,
+    ) -> Option<String> {
+        let line = |offset: usize| self.source.location(offset).line;
+        leading
+            .first()
+            .map(|comment| comment.start)
+            .or(origin.map(|origin| origin.start))
+            .filter(|first| previous.is_none_or(|previous| line(*first) > line(previous.start)))
+            .is_some_and(|first| blank_line_before(self.source, first))
+            .then(String::new)
+    }
+
+    /// The lines of the bindings of a block, each after the comments before it and after a
+    /// blank line where the source has one between two bindings, and the printer for what
+    /// follows them, since a step changes the notation for the lines after it.  `origins`,
+    /// `leading` and `inner` give each binding's place in the source and its comments.
+    fn binding_lines(
+        &self,
+        fragments: &[Fragment],
+        origins: &[Option<Origin>],
+        leading: &[Vec<Comment>],
+        inner: &[Vec<Comment>],
+        indent: usize,
+    ) -> Outcome<(Self, Vec<String>)> {
+        fragments.iter().enumerate().try_fold(
+            (self.clone(), Vec::new()),
+            |(printer, lines), (index, fragment)| -> Outcome<_> {
+                let printed = printer
+                    .fragment(fragment, indent, &inner[index])?
+                    .map(|text| {
+                        after_leading(
+                            self.source,
+                            &leading[index],
+                            Self::start_of(origins[index]),
+                            text,
+                            indent,
+                            MARKER,
+                        )
+                    });
+                let blank = printed
+                    .as_ref()
+                    .and(index.checked_sub(1))
+                    .and_then(|previous| {
+                        self.blank_line(&leading[index], origins[index], origins[previous])
+                    });
+                Ok((
+                    printer.after(fragment),
+                    lines
+                        .into_iter()
+                        .chain(blank)
+                        .chain(printed)
+                        .collect::<Vec<_>>(),
+                ))
+            },
+        )
+    }
+
     /// The lines of a block, with the comments inside it: its bindings, then the expression it
     /// ends with.  A step changes the notation for the lines after it.  Each string is one
     /// line, or one binding whose later lines carry their own indentation; an empty string is
@@ -608,42 +787,14 @@ impl Printer<'_> {
             .chain(std::iter::once(Origin::of_expression(self.source, body)))
             .collect::<Vec<_>>();
         let placed = place(comments, &origins);
-        // A blank line in the source before a line of the block, or before its comments, stays
-        let separated = |index: usize| {
-            let first = placed.leading[index]
-                .first()
-                .map(|comment| comment.start)
-                .or(origins[index].map(|origin| origin.start));
-            (index > 0 && first.is_some_and(|first| blank_line_before(self.source, first)))
-                .then(String::new)
-        };
-        let (printer, lines) = fragments.iter().enumerate().try_fold(
-            (self.clone(), Vec::new()),
-            |(printer, lines), (index, fragment)| -> Outcome<_> {
-                let printed = printer
-                    .fragment(fragment, indent, &placed.inner[index])?
-                    .map(|text| {
-                        after_leading(
-                            self.source,
-                            &placed.leading[index],
-                            Self::start_of(origins[index]),
-                            text,
-                            indent,
-                            MARKER,
-                        )
-                    });
-                let blank = printed.as_ref().and_then(|_| separated(index));
-                Ok((
-                    printer.after(fragment),
-                    lines
-                        .into_iter()
-                        .chain(blank)
-                        .chain(printed)
-                        .collect::<Vec<_>>(),
-                ))
-            },
-        )?;
         let last = fragments.len();
+        let (printer, lines) = self.binding_lines(
+            fragments,
+            &origins[..last],
+            &placed.leading[..last],
+            &placed.inner[..last],
+            indent,
+        )?;
         let (body_lines, unplaced) = printer.lines(body, indent, &placed.inner[last])?;
         let body_lines = match &unplaced[..] {
             [single] if !single.own_line && !single.body.contains('\n') => {
@@ -665,9 +816,13 @@ impl Printer<'_> {
                 .chain(body_lines)
                 .collect::<Vec<_>>(),
         };
+        // A blank line in the source before the last line, or before its comments, stays
+        let blank = last.checked_sub(1).and_then(|previous| {
+            self.blank_line(&placed.leading[last], origins[last], origins[previous])
+        });
         Ok(lines
             .into_iter()
-            .chain(separated(last))
+            .chain(blank)
             .chain(leading_lines(
                 self.source,
                 &placed.leading[last],

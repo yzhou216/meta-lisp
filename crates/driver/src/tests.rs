@@ -1216,6 +1216,51 @@ fn data_declarations_keep_their_lines() {
     assert_eq!(assert_formats(Surface::Standard, flat), flat);
 }
 
+/// A `where` and a local open stay as written instead of becoming blocks, and a `where` that
+/// the source puts on the line of its expression stays there.
+#[test]
+fn where_and_local_opens_keep_their_form() {
+    let program = "sumOfSquares a b = square a + square b
+  where square x = x * x
+
+short a = double a where double x = x + x
+
+cost order = subtotal + shipping -- the total
+  where
+    subtotal = foldLeft _+_ 0 order.prices
+    -- Free above 100
+    shipping = if subtotal > 100 then 0 else 10
+
+longer someArgument anotherArgument =
+  someArgument + anotherArgument + helperFunction someArgument
+    where helperFunction x = x * x * x * x
+
+circleArea radius = Float.(pi * radius * radius)
+
+main = (sumOfSquares 3 4, short 2, cost { prices = [60, 50] }, longer 1 2, circleArea 1.0)
+";
+    assert_eq!(assert_formats(Surface::Standard, program), program);
+    assert_eq!(
+        assert_formats(
+            Surface::Standard,
+            "single x = y\n  where\n    y = x\nmain = single 1\n"
+        ),
+        "single x = y\n  where y = x\nmain = single 1\n"
+    );
+    assert_round_trip(Surface::Standard, program);
+    let lisp = converted(
+        &compiled_in(
+            Surface::Lisp,
+            "(define (circleArea radius) Float.(* pi radius radius))\n(define (single x) (let ((y x)) y))\n(define main (pair (circleArea 1.0) (single 1)))\n",
+        ),
+        Surface::Standard,
+    );
+    assert_eq!(
+        lisp,
+        "circleArea radius = Float.(pi * radius * radius)\nsingle x =\n  y = x\n  y\nmain = (circleArea 1.0, single 1)\n"
+    );
+}
+
 /// Formatting keeps each name as written, since the aliases it was written with are in scope
 /// where it is printed again, while a conversion spells a name by what it refers to.
 #[test]

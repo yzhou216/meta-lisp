@@ -184,6 +184,47 @@ pub(crate) fn local_open(fragments: &[Fragment]) -> Option<&Syntax> {
     }
 }
 
+/// Where a span is in the source, when it is in this source file.
+fn range_in(source: &SourceFile, span: Option<&Span>) -> Option<std::ops::Range<usize>> {
+    span.filter(|span| std::ptr::eq(span.source().as_ref(), source))
+        .map(|span| span.start()..span.end())
+}
+
+/// Whether a block of the standard surface was written as a local open, `M.(body)`, rather
+/// than as lines that open `M` and end in `body`.  The local open rule builds the `open` step
+/// from its template, so the step has the span of the whole rule use and covers the body; an
+/// `open` line ends before the line after it.
+pub(crate) fn written_as_local_open(
+    source: &SourceFile,
+    fragments: &[Fragment],
+    body: &Expression,
+) -> bool {
+    let step = match fragments {
+        [fragment] if local_open(fragments).is_some() => range_in(source, fragment.span()),
+        _ => None,
+    };
+    match (step, comments::start_in(source, body.span())) {
+        (Some(step), Some(body)) => step.contains(&body),
+        _ => false,
+    }
+}
+
+/// Whether a block was written as a `where`, which puts its bindings after the expression it
+/// ends with, rather than as lines that end in that expression.
+pub(crate) fn written_as_where(
+    source: &SourceFile,
+    fragments: &[Fragment],
+    body: &Expression,
+) -> bool {
+    let first = fragments
+        .first()
+        .and_then(|fragment| comments::start_in(source, fragment.span()));
+    match (comments::start_in(source, body.span()), first) {
+        (Some(body), Some(first)) => body < first,
+        _ => false,
+    }
+}
+
 /// Whether a type is the function type `a -> b`, however the surface spelled the arrow.
 pub(crate) fn is_arrow(head: &TypeSyntax) -> bool {
     matches!(head, TypeSyntax::Name(name) if matches!(&*name.name, "_→_" | "→" | "%arrow"))

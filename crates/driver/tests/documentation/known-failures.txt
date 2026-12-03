@@ -17,11 +17,6 @@ tour.md#if-is-a-function:4  unformatted  mlisp format writes a Lisp cond as its 
 tour.md#the-lisp-surface-and-mixing-surfaces:1  unformatted  mlisp format writes a Lisp cond as its expansion
 
 # Other layout that the printers do not keep
-prelude.md#where:2  unformatted  the printer writes a where as a block
-surfaces.md#fallback:1  unformatted  the printer writes a where as a block
-tour.md#definitions-and-blocks:2  unformatted  the printer writes a where as a block
-tour.md#if-is-a-function:3  unformatted  the printer writes a where as a block
-tour.md#modules:2  unformatted  the printer writes the local open Float.( ... ) as a block that opens Float
 prelude.md#type-declarations:2  unformatted  the printer writes the pair type (key, value) as _,_ key value
 types.md#version-1:2  unformatted  the Lisp printer writes the arrows of a record type as %arrow
 
