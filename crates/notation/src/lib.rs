@@ -289,4 +289,34 @@ mod tests {
             "(%define (area s) (match s (%lambda (%clause (Circle r) (_*_ r r)) (%clause (Square w) w))))"
         );
     }
+
+    /// Found while fuzzing: a rule that reads a whole group and then fails, as an annotation
+    /// rule does on a group without `:`, left the plain reading to read every group inside it
+    /// again, so each level of nesting doubled the time.  Forty levels would take hours.
+    #[test]
+    fn nested_groups_are_read_once() {
+        let annotation = |scope: &NotationScope, open: &str, close: &str| {
+            rule(
+                scope,
+                "expression",
+                vec![
+                    literal(open),
+                    hole("subject", "expression", Repeat::One),
+                    literal(":"),
+                    hole("annotation", "type", Repeat::One),
+                    literal(close),
+                ],
+                "(%annotate subject annotation)",
+            )
+        };
+        let scope = with_rules(standard());
+        let scope = scope
+            .apply(&annotation(&scope, "(", ")"))
+            .apply(&annotation(&scope, "[", "]"));
+        let depth = 40;
+        let parenthesized = format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
+        assert_eq!(shows(&scope, &parenthesized), "(1)");
+        let bracketed = format!("{}1{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(shows(&scope, &bracketed).starts_with("(%list (%list"));
+    }
 }

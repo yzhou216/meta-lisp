@@ -12,7 +12,7 @@
 //! Every function takes a cursor and returns a new one, so trying a rule and falling back to
 //! another is a matter of keeping the old cursor.
 
-use std::{cmp::Reverse, sync::Arc};
+use std::{cell::RefCell, cmp::Reverse, collections::HashMap, sync::Arc};
 
 use imbl::HashSet;
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
@@ -63,7 +63,7 @@ type Stops = HashSet<Symbol>;
 
 /// A parse that did not match, with the source offset it reached.  When alternatives all fail,
 /// the one that got furthest explains the problem best.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Failure {
     pub(crate) diagnostic: Box<Diagnostic>,
     pub(crate) offset: usize,
@@ -79,7 +79,7 @@ fn furthest(first: Failure, second: Failure) -> Failure {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Mode {
     Expression,
     Pattern,
@@ -223,13 +223,45 @@ fn hole_names(pieces: &[Piece]) -> Vec<Symbol> {
         .collect()
 }
 
+/// A group of a line, named by its file, its span and the mode it is read in.
+type GroupKey = (usize, usize, usize, Mode);
+
 pub(crate) struct Parser<'context> {
     context: &'context Context,
+    /// Groups already read.  A group reads the same wherever it appears, since it starts a new
+    /// expression with no stops from outside.  A rule that fails after reading the group it
+    /// starts with leaves the next rule to read that group again, so without this record the
+    /// time to read nested groups grows exponentially with their depth.
+    groups: RefCell<HashMap<GroupKey, Result<Term, Failure>>>,
 }
 
 impl<'context> Parser<'context> {
     pub(crate) fn new(context: &'context Context) -> Self {
-        Self { context }
+        Self {
+            context,
+            groups: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// A group read once, and taken from the record of groups after that.
+    fn remembered(
+        &self,
+        span: &Span,
+        mode: Mode,
+        read: impl FnOnce() -> Result<Term, Failure>,
+    ) -> Result<Term, Failure> {
+        let key = (
+            Arc::as_ptr(span.source()) as usize,
+            span.start(),
+            span.end(),
+            mode,
+        );
+        let known = self.groups.borrow().get(&key).cloned();
+        known.unwrap_or_else(|| {
+            let term = read();
+            self.groups.borrow_mut().insert(key, term.clone());
+            term
+        })
     }
 
     fn scope(&self) -> &NotationScope {
@@ -486,7 +518,7 @@ impl<'context> Parser<'context> {
                 Ok((Term::atom(syntax), cursor.advance()))
             }
             Some(Item::Parenthesized { items, span }) => self
-                .parenthesized(items, span, mode)
+                .remembered(span, mode, || self.parenthesized(items, span, mode))
                 .map(|term| (term, cursor.advance())),
             Some(Item::Bracketed {
                 open,
@@ -494,7 +526,9 @@ impl<'context> Parser<'context> {
                 close,
                 span,
             }) => self
-                .bracketed(open, items, close, span, mode)
+                .remembered(span, mode, || {
+                    self.bracketed(open, items, close, span, mode)
+                })
                 .map(|term| (term, cursor.advance())),
             Some(Item::Nested(_)) | None => self.fail(&cursor, "expected an expression"),
         }
