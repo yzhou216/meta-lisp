@@ -10,8 +10,9 @@
 //!   data type the certificate mentions, with the constructors it uses, and give, with
 //!   `(%assume name scheme)`, the scheme of every value the module uses from earlier modules.
 //! - A definition is `(%define name scheme value)` and sees only the definitions before it.
-//!   Functions that refer to each other are grouped as `(%recursive definition ...)`.  The
-//!   definitions of a block come in the order of their dependencies.
+//!   A function that refers to itself, and functions that refer to each other, are grouped as
+//!   `(%recursive definition ...)`.  The definitions of a block come in the order of their
+//!   dependencies.
 //! - A scheme is a type, or `(%forall (variable ...) type)`, where a variable whose instances
 //!   must admit equality is written `(%equatable variable)`.
 //! - A lambda is `(%lambda (parameter-type ...) result-type clause ...)`.
@@ -20,8 +21,9 @@
 //! - Types are written as in the kernel: `%integer`, `(%arrow a b)`, `(%list a)`, `(%lazy a)`,
 //!   `(%record (label type) ... rest)`, and data types by name.
 //!
-//! Every name is spelled once per binding: when two bindings share a name, the later ones get
-//! a suffix such as `#2`, so the checker needs no scope rules beyond shadowing.
+//! Every binding has a spelling of its own: when two bindings share a name, the one printed
+//! first keeps it and the others get a suffix such as `#2`, so the checker needs no scope rules
+//! beyond shadowing.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
