@@ -29,10 +29,18 @@ num-bigint = "0.4"
 num-integer = "0.1"
 num-traits = "0.2"
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
+proc-macro2 = { version = "1.0", default-features = false, features = [
+  "span-locations",
+] }
 proptest = "1.12"
 pulldown-cmark = { version = "0.13", default-features = false }
 rayon = "1.12"
 serde = { version = "1.0", features = ["derive", "rc"] }
+syn = { version = "3.0", default-features = false, features = [
+  "full",
+  "parsing",
+  "visit",
+] }
 terminal_size = "0.4"
 time = { version = "0.3", default-features = false, features = ["std"] }
 toml = "1.2"

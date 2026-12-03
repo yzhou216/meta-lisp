@@ -737,10 +737,12 @@ dependencies = [
  "meta-lisp-tree",
  "meta-lisp-types",
  "postcard",
+ "proc-macro2",
  "proptest",
  "pulldown-cmark",
  "rayon",
  "serde",
+ "syn",
  "toml",
 ]
 
