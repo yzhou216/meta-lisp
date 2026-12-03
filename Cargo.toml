@@ -28,9 +28,9 @@ miette = { version = "7.6", default-features = false }
 num-bigint = "0.4"
 num-integer = "0.1"
 num-traits = "0.2"
+postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
 rayon = "1.12"
-postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 terminal_size = "0.4"
 time = { version = "0.3", default-features = false, features = ["std"] }
