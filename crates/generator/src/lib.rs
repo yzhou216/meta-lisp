@@ -14,7 +14,7 @@
 //! binary writes a fixed corpus of them for the model's differential check.
 //!
 //! A program is generated from a stream of numbers, which is what the strategy produces and
-//! what `proptest` shrinks; the `choices` module explains why that shrinks the program as well.
+//! what `proptest` shrinks; the `choices` module explains how that shrinks the program as well.
 
 mod choices;
 mod generator;
@@ -23,7 +23,6 @@ mod types;
 use std::fmt;
 
 use proptest::{
-    collection::vec,
     prelude::*,
     test_runner::{RngAlgorithm, TestRng},
 };
@@ -101,7 +100,8 @@ impl fmt::Debug for Program {
 
 /// A strategy for programs with the features given.
 pub fn programs(features: Features) -> impl Strategy<Value = Program> + Clone {
-    vec(any::<u32>(), 0..CHOICES).prop_map(move |choices| Program::generate(&choices, features))
+    choices::Streams { longest: CHOICES }
+        .prop_map(move |choices| Program::generate(&choices, features))
 }
 
 /// A random number generator for `proptest` that depends only on the seed, so that a run with
