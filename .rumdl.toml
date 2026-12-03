@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[global]
+disable = ["MD064"] # Until https://github.com/rvben/rumdl/pull/1041
+line-length = 80
+
+[MD013]
+reflow = true
+reflow-sentence-double-space = true

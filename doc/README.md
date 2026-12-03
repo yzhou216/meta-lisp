@@ -6,11 +6,12 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Meta Lisp design documentation
 
-Meta Lisp is a pure functional language with ML semantics and Lisp structure. Programs are
-statically typed with inferred types, built from algebraic data types and pattern matching, and
-evaluated strictly. Every program reads into one syntax tree that macros can inspect and build.
-The compiler reserves no keywords and no operators: `if`, `=`, `->`, `match`, `type` and even
-`syntax` are defined by an ordinary library, and any scope can shadow or replace them.
+Meta Lisp is a pure functional language with ML semantics and Lisp structure.
+Programs are statically typed with inferred types, built from algebraic data
+types and pattern matching, and evaluated strictly.  Every program reads into
+one syntax tree that macros can inspect and build.  The compiler reserves no
+keywords and no operators: `if`, `=`, `->`, `match`, `type` and even `syntax`
+are defined by an ordinary library, and any scope can shadow or replace them.
 
 The same function in the two surfaces the standard library provides:
 
@@ -34,9 +35,9 @@ insert x (Node left value right) =
 
 Both expand to the same kernel terms, and one program can mix them.
 
-The compiler and interpreter implement most of the design; [status](status.md) says what
-works. Source files use the extension `.mlisp`, packages are described by
-`mlisp.toml`, and the command-line tool is `mlisp`.
+The compiler and interpreter implement most of the design; [status](status.md)
+says what works.  Source files use the extension `.mlisp`, packages are
+described by `mlisp.toml`, and the command-line tool is `mlisp`.
 
 ## Reading order
 
@@ -55,25 +56,29 @@ works. Source files use the extension `.mlisp`, packages are described by
 | [Open questions](open-questions.md) | Decisions not yet made, and provisional ones to confirm |
 | [Status](status.md) | What the implementation does today, and where it departs from these documents |
 
-The reference documents (kernel through macros) are the specification. Where the tour and a
-reference document disagree, the reference document is right and the tour has a bug.
+The reference documents (kernel through macros) are the specification.  Where
+the tour and a reference document disagree, the reference document is right and
+the tour has a bug.
 
-Standard-surface examples use Haskell highlighting and Lisp-surface examples use Scheme
-highlighting, since neither highlighter knows Meta Lisp.
+Standard-surface examples use Haskell highlighting and Lisp-surface examples use
+Scheme highlighting, since neither highlighter knows Meta Lisp.
 
 ## The name
 
-"ML" originally stood for "Meta Language", the language Robin Milner's group built for the LCF
-theorem prover. "Meta Lisp" names both parents: ML semantics and Lisp structure.
+"ML" originally stood for "Meta Language", the language Robin Milner's group
+built for the LCF theorem prover.  "Meta Lisp" names both parents: ML semantics
+and Lisp structure.
 
-Earlier projects have used similar names, and Meta Lisp continues some of their ideas:
+Earlier projects have used similar names, and Meta Lisp continues some of their
+ideas:
 
-- MLISP, written at Stanford by Horace Enea and reimplemented by David Canfield Smith in the late
-  1960s and early 1970s, put an Algol-like syntax over Lisp. Its successor MLISP 2 added an
-  extensible syntax description language and pattern matching, and LISP70 later offered two
-  notations for the same programs, one Algol-like and one fully parenthesized. Meta Lisp's
-  standard and Lisp surfaces are the same idea, with a static type system underneath.
-- M-LISP (also called MetaLISP), Robert Muller's 1989 to 1992 research dialect, combined
-  M-expression Lisp with Scheme.
-- META Lisp is a small, statically typed, Lisp-like hobby language on GitHub, unrelated to this
-  project.
+- MLISP, written at Stanford by Horace Enea and reimplemented by David Canfield
+  Smith in the late 1960s and early 1970s, put an Algol-like syntax over Lisp.
+  Its successor MLISP 2 added an extensible syntax description language and
+  pattern matching, and LISP70 later offered two notations for the same
+  programs, one Algol-like and one fully parenthesized.  Meta Lisp's standard
+  and Lisp surfaces are the same idea, with a static type system underneath.
+- M-LISP (also called MetaLISP), Robert Muller's 1989 to 1992 research dialect,
+  combined M-expression Lisp with Scheme.
+- META Lisp is a small, statically typed, Lisp-like hobby language on GitHub,
+  unrelated to this project.

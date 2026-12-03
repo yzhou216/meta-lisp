@@ -29,6 +29,7 @@
         projectRootFile = "flake.nix";
         programs = {
           nixfmt.enable = true;
+          rumdl-format.enable = true;
           rustfmt = {
             enable = true;
             package = rustfmt;
