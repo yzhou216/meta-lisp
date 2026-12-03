@@ -22,7 +22,8 @@ The output has this shape:
 - The module is `(%let (binding ...) body)`.  Its first bindings are `%data` declarations of
   the data types it mentions, with the constructors it uses, and `(%assume name scheme)` for
   each value it uses from an earlier module.  The data types become the context's data types
-  and the assumptions its values.
+  and the assumptions its values.  A field of an earlier module's record is assumed like a
+  value, and a module's record used as a value is a record of such fields.
 - A binding is `(%define name scheme value)`, a group of one value, or
   `(%recursive (%define name scheme value) ...)`, a group of functions.
 - A scheme is a type or `(%forall (variable ...) type)`, where `(%equatable variable)` marks a
