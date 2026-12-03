@@ -8,11 +8,7 @@
 # script fails when this list and what it finds differ, so a change in coverage is a change to
 # this file.
 
-library/standard/syntax.mlisp: skipped: syntax trees
-tests/macros/debug/debugging.mlisp: skipped: syntax trees
-tests/macros/hygiene/logic.mlisp: skipped: syntax trees
 tests/macros/runaway-steps/main.mlisp: rejected by mlisp
-tests/macros/runaway/loops.mlisp: skipped: syntax trees
 tests/macros/runaway/main.mlisp: rejected by mlisp
 tests/macros/same-module.mlisp: rejected by mlisp
 tests/modules/cycle/lexer.mlisp: rejected by mlisp

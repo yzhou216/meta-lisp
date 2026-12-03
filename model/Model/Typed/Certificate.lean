@@ -5,7 +5,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
 import Model.Sexp
-import Model.Typed.Check
+import Model.Typed.Erase
+import Model.Typed.Quotation
 
 /-!
 # Certificates
@@ -42,13 +43,24 @@ The output has this shape:
 The kernel's syntax trees are the data type `%tree`, whose constructors `%name`,
 `%integerLiteral`, `%floatLiteral`, `%textLiteral` and `%group` take a string, an integer, a
 float, a string and a list of trees, and floats are the data type `%float`, which has no
-constructors.  The reader declares both, and lists, when the certificate does not.
+constructors.  The reader declares both, and lists, when the certificate does not.  A
+certificate declares only the constructors that its module uses, so the reader adds the
+kernel's constructors that a declaration of one of these types leaves out.
 
 The model does not compute with floats, so it treats them as opaque: a float literal is read as
 `%abort` at `%float`, and a float primitive as a function of the primitive's type that aborts.
 The checker then checks every use of a float against the primitives' types, and type safety
-holds of the module with its float computations replaced by aborts.  Float patterns and the
-functions on syntax trees stay outside the core.
+holds of the module with its float computations replaced by aborts.  Float patterns stay
+outside the core.
+
+A quotation `(%quote "template" splice ...)`, whose template the certificate writes as a string,
+is read as the term of `Model.Typed.Quotation` that builds the template's tree from its splices'
+trees, and the checker checks it as it checks any term.  The model's trees leave out the hygiene
+scopes that the interpreter's trees carry, so `%introduce`, which gives a tree the scopes of a
+macro call, is read as the function that gives its tree as it is.  `%render`, which writes a
+tree as standard-surface text, is opaque like the float primitives, a function of its type that
+aborts.  A template that holds a block of bindings, which the certificate shows only by its
+position in the source, stays outside the core.
 
 A module's body, the record of what it exports, uses its polymorphic values at type variables
 that no scheme generalizes.  The module is checked where these variables admit equality, as a
@@ -60,10 +72,10 @@ when the types of the set and the parameters do, and the checker checks the resu
 
 Every name in the output is bound once, so names need no scope rules beyond shadowing.
 
-The typed core lacks some of the language.  A certificate that uses float patterns, the
-functions on syntax trees, quotations, modules as such, or-patterns whose alternatives bind
-names, or recursive groups with values that are not functions is reported as outside the core
-with the reason, and never as checked.
+The typed core lacks some of the language.  A certificate that uses float patterns, quotations
+of blocks of bindings, modules as such, or-patterns whose alternatives bind names, or recursive
+groups with values that are not functions is reported as outside the core with the reason, and
+never as checked.
 -/
 
 namespace Model.Typed.Certificate
@@ -96,21 +108,31 @@ def Tables.isData (tables : Tables) (name : String) : Bool :=
 def Tables.isConstructor (tables : Tables) (name : String) : Bool :=
   tables.constructors.contains name
 
-/-- The kernel's names for syntax trees, which the typed core does not cover. -/
-def syntaxTreeNames : List String :=
-  ["%introduce", "%render"]
-
 /-- The kernel's data types that a certificate may use without declaring them: lists, syntax
 trees, and floats, which have no constructors in the core. -/
 def builtinData : List DataType :=
-  let tree : Ty := .data "%tree" .nil
   [{ name := "%list", parameters := ["a"],
      constructors := [("%nil", []), ("%cons", [.variable "a", .data "%list" (.ofList [.variable "a"])])] },
    { name := "%float", parameters := [], constructors := [] },
    { name := "%tree", parameters := [],
      constructors := [("%name", [.string]), ("%integerLiteral", [.integer]),
-       ("%floatLiteral", [.data "%float" .nil]), ("%textLiteral", [.string]),
-       ("%group", [.data "%list" (.ofList [tree])])] }]
+       ("%floatLiteral", [floatType]), ("%textLiteral", [.string]), ("%group", [treesType])] }]
+
+/-- A declared data type with the constructors of the kernel's data type of its name that it
+leaves out, their fields written with the declaration's parameters.  A certificate declares
+only the constructors that its module uses, and a quotation builds lists with both of the
+kernel's. -/
+def withKernelConstructors (type : DataType) : DataType :=
+  match builtinData.find? (·.name == type.name) with
+  | some kernel =>
+    if kernel.parameters.length = type.parameters.length then
+      let substitution := kernel.parameters.zip (type.parameters.map .variable)
+      let missing := kernel.constructors.filter fun (name, _) =>
+        !type.constructors.any (·.1 == name)
+      { type with constructors := type.constructors ++
+          missing.map fun (name, fields) => (name, fields.map (·.substitute substitution)) }
+    else type
+  | none => type
 
 /-- An integer written as a name, as a negative literal is. -/
 def negative? (name : String) : Option Int :=
@@ -208,16 +230,8 @@ partial def pattern (tables : Tables) : Sexp → Reading Pattern
   | .group (.atom name :: arguments) =>
     if tables.isConstructor name then do
       .ok (.constructor name (← arguments.mapM (pattern tables)))
-    else if syntaxTreeNames.contains name then unsupported "syntax trees"
     else malformed s!"`{name}` is not a constructor"
   | _ => malformed "this is not a pattern"
-
-/-- The term that stands for a float computation the model does not perform, of the type
-`type`: an abort that names it. -/
-def uncomputed (what : String) (type : Ty) : Term :=
-  .apply (.primitive "%abort" [type]) [.text s!"the model does not compute {what}"]
-
-def floatType : Ty := .data "%float" .nil
 
 /-- The parameter and result types of the float primitives. -/
 def floatPrimitive : String → Option (List Ty × Ty)
@@ -229,13 +243,36 @@ def floatPrimitive : String → Option (List Ty × Ty)
   | "%float.toString" => some ([floatType], .string)
   | _ => none
 
-/-- A float primitive as an opaque function of its type. -/
+/-- A primitive that the model does not compute as an opaque function of its type. -/
 def opaquePrimitive (name : String) (parameters : List Ty) (result : Ty) : Term :=
   .lambda parameters result [.plain (parameters.map fun _ => .wildcard) (uncomputed s!"`{name}`" result)]
 
-/-- A float literal as an opaque value. -/
-def floatLiteral (spelling : String) : Term :=
-  uncomputed s!"the float `{spelling}`" floatType
+/-- `%introduce`, which gives a tree the scopes of the macro call that its first argument
+describes.  The model's trees have no scopes, so it gives its tree as it is. -/
+def introduce : Term :=
+  .lambda [treeType, treeType] treeType [.plain [.wildcard, .variable "tree"] (.variable "tree" [])]
+
+/-- The primitives on syntax trees: `%introduce`, and `%render`, which the model does not
+compute. -/
+def treePrimitive : String → Option Term
+  | "%introduce" => some introduce
+  | "%render" => some (opaquePrimitive "%render" [treeType] .string)
+  | _ => none
+
+/-- The template of a quotation with `count` splices, from the tree that its string holds.  A
+placeholder `(%splice n)` refers to the splice at position `n`; one without such a splice stays
+in the tree, as in the interpreter.  A block of bindings, which the string shows only by its
+position in the source, is outside the core. -/
+partial def template (count : Nat) : Sexp → Reading Template
+  | .atom spelling => .ok (.name spelling)
+  | .integer value => .ok (.integer value)
+  | .float spelling => .ok (.float spelling)
+  | .text value => .ok (.text value)
+  | .group [.atom "%splice", .integer index] =>
+    if index < count then .ok (.splice index.toNat)
+    else .ok (.group [.name "%splice", .integer index])
+  | .group (.atom "%block" :: _) => unsupported "quotations of blocks of bindings"
+  | .group items => do .ok (.group (← items.mapM (template count)))
 
 /-- A name, with the types its scheme's variables stand for: a constructor, a primitive or a
 variable. -/
@@ -250,9 +287,11 @@ def named (tables : Tables) (name : String) (instantiation : List Ty) : Reading 
         if instantiation.isEmpty then .ok (opaquePrimitive name parameters result)
         else malformed s!"`{name}` is not polymorphic"
       | none =>
-      if name.startsWith "%float." then malformed s!"`{name}` is not a primitive the model knows"
-      else if syntaxTreeNames.contains name then unsupported "syntax trees"
-      else malformed s!"`{name}` is not a primitive the model knows"
+      match treePrimitive name with
+      | some primitive =>
+        if instantiation.isEmpty then .ok primitive
+        else malformed s!"`{name}` is not polymorphic"
+      | none => malformed s!"`{name}` is not a primitive the model knows"
   else .ok (.variable name instantiation)
 
 mutual
@@ -283,7 +322,13 @@ mutual
     | .group [.atom "%delay", inner] => do .ok (.delay (← term tables inner))
     | .group [.atom "%force", inner] => do .ok (.force (← term tables inner))
     | .group (.atom "%module" :: _) => unsupported "modules"
-    | .group (.atom "%quote" :: _) => unsupported "syntax trees"
+    | .group (.atom "%quote" :: .text text :: splices) => do
+      let tree ← match Sexp.read text with
+        | .ok tree => .ok tree
+        | .error message => malformed s!"the template of a quotation is not a tree: {message}"
+      .ok (quotation (← template splices.length tree) (← splices.mapM (term tables)))
+    | .group (.atom "%quote" :: _) =>
+      malformed "a quotation is `(%quote template splice ...)`, with its template as a string"
     | .group [_] => malformed "an application needs arguments"
     | .group (function :: arguments) => do
       .ok (.apply (← term tables function) (← arguments.mapM (term tables)))
@@ -355,18 +400,14 @@ def module (sexp : Sexp) : Reading (Context × Term) :=
     let declared := bindings.filterMap dataParts
     let builtins := builtinData.filter fun type =>
       !declared.any fun (name, _, _) => name == type.name
-    let tables : Tables :=
+    let arities : Tables :=
       { data := declared.map (fun (name, parameters, _) => (name, parameters.length)) ++
           builtins.map fun type => (type.name, type.parameters.length),
-        constructors := declared.flatMap (fun (_, _, constructors) =>
-          constructors.filterMap fun
-            | .atom constructor => some constructor
-            | .group (.atom constructor :: _) => some constructor
-            | _ => none) ++
-          builtins.flatMap fun type => type.constructors.map (·.1) }
+        constructors := [] }
     let data ← declared.mapM fun (name, parameters, constructors) =>
-      dataType tables name parameters constructors
-    let data := withEquality (data ++ builtins)
+      dataType arities name parameters constructors
+    let data := withEquality (data.map withKernelConstructors ++ builtins)
+    let tables := { arities with constructors := data.flatMap (·.constructors.map (·.1)) }
     let values ← (bindings.filterMap (assumption tables)).mapM id
     let definitions := bindings.filter fun binding =>
       (dataParts binding).isNone && (assumption tables binding).isNone
@@ -505,6 +546,21 @@ def notCertificate (text : String) : Bool :=
   | .malformed _ => true
   | _ => false
 
+/-- What a certificate's module computes when its erasure runs in the untyped evaluator, as the
+interpreter shows a value, or how it ends without one. -/
+def evaluate (text : String) : String :=
+  match Sexp.read text with
+  | .error message => s!"not read: {message}"
+  | .ok sexp =>
+    match module sexp with
+    | .error _ => "not read"
+    | .ok (context, term) =>
+      match Model.eval Model.fuel [] (term.erase context.data) with
+      | .ok value => Model.display value
+      | .error (.abort message) => s!"aborted: {message}"
+      | .error (.stuck message) => s!"stuck: {message}"
+      | .error .outOfFuel => "out of fuel"
+
 -- A polymorphic identity, used at two types, and a recursive function on lists
 #guard checks "(%let ((%data %list (a) (%cons a (%list a)) %nil)
   (%define identity (%forall (b) (%arrow b b)) (%lambda (b) b (%clause (x) x)))
@@ -593,6 +649,51 @@ def notCertificate (text : String) : Bool :=
 
 -- Syntax trees are a data type of the kernel
 #guard checks "(%let () ((%at %equal %tree) (%name \"x\") (%integerLiteral 1)))"
+
+-- A quotation is a tree when its splices are, as a macro builds one
+#guard checks "(%let () (%lambda (%tree %tree) %tree
+  (%clause (first second) (%quote \"(if_then_else_ (%splice 0) (%splice 0) (%splice 1))\"
+    first second))))"
+
+-- A template holds names, integers, strings and groups, and may have no splices
+#guard checks "(%let () (%quote \"(f x 1 \\\"text\\\" (g))\"))"
+
+-- A splice that is not a tree does not check, even one that no placeholder refers to
+#guard fails "(%let () (%quote \"(f (%splice 0))\" 1))"
+#guard fails "(%let () (%quote \"x\" \"text\"))"
+
+-- A quotation is a tree and nothing else
+#guard fails "(%let () (%integer.add (%quote \"x\") 1))"
+
+-- A placeholder without a splice of its position stays in the tree, as in the interpreter
+#guard checks "(%let () (%quote \"(%splice 1)\" (%name \"x\")))"
+
+-- A template holding a block of bindings is outside the core, and one that is not a tree, or
+-- not a string, is not a certificate
+#guard skips "(%let () (%quote \"(f (%block at 12))\"))"
+#guard notCertificate "(%let () (%quote \"(f\"))"
+#guard notCertificate "(%let () (%quote (f x)))"
+
+-- A quotation builds lists with both of the kernel's constructors, whichever the certificate
+-- declares
+#guard checks "(%let ((%data %list (b) %nil)) (%quote \"(f x)\"))"
+#guard checks "(%let ((%data %list (b) (%cons b (%list b))))
+  (%record (empty (%at %nil %integer)) (tree (%quote \"(f x)\"))))"
+
+-- The primitives on trees check at their types
+#guard checks "(%let () (%string.append (%render (%introduce (%name \"context\") (%name \"it\")))
+  \"!\"))"
+#guard fails "(%let () (%render \"text\"))"
+#guard fails "(%let () (%introduce (%name \"context\") \"it\"))"
+#guard fails "(%let () (%integer.add (%render (%name \"x\")) 1))"
+
+-- A quotation's erasure builds the tree with the splice's tree in place of its placeholder,
+-- `%introduce` gives its tree as it is, since the model keeps no scopes, and `%render` aborts
+#guard evaluate "(%let () (%quote \"(f (%splice 0) 1 \\\"text\\\")\"
+  (%introduce (%name \"context\") (%name \"x\"))))" ==
+  "%group [%name \"f\", %name \"x\", %integerLiteral 1, %textLiteral \"text\"]"
+#guard evaluate "(%let () (%render (%name \"x\")))" ==
+  "aborted: the model does not compute `%render`"
 
 -- Floats are opaque: literals and primitives check at their types
 #guard checks "(%let ((%define half (%arrow %float %float)
