@@ -1014,24 +1014,50 @@ inputs, so the language server can wrap the same functions as salsa queries.
 [Modules](modules.md) places one pair of files per source file in the `build` directory next to
 the manifest, mirroring the source path: `build/source/score.interface` and
 `build/source/score.code`; bundled library modules are cached the same way under
-`build/bundled/`. Both files start with a header (the tag `mlisp-interface` or `mlisp-code`, a
-format version and the compiler version) followed by a `postcard` encoding of a `serde` struct;
-`postcard`'s wire format is documented and stable. The interface holds the items listed there,
-in these Rust forms:
+`build/bundled/`, and a file outside the project under `build/external/`. Each file starts with
+a header line (the tag `mlisp-interface` or `mlisp-code`, a format version, and the compiler
+version with a fingerprint of the sources the compiler was built from), then the `blake3` hash
+of the rest, then a `postcard` encoding of a `serde` struct; `postcard`'s wire format is
+documented and stable. A file with another header, a hash that does not match, or contents
+that do not decode is ignored, and the module compiles from source. The interface holds the
+items listed there, in these Rust forms:
 
-- the cache key: `blake3` hashes of the source text, of the manifest settings that affect the
-  module, and of the interface of each direct import,
-- the type scheme of every module-level binding, hidden ones included, with the exported names,
-  type members, data types with their constructors, and each data type's equality admission,
-- the notation in declaration order: `SyntaxRule` values with pieces, templates as `Syntax`
-  with scope sets and `RuleProvenance`, fixities, token rules and the mixfix setting,
-- macro bindings, as references into the code file plus the modules that code depends on,
-- the module-level part of the binding table, and the spans of exported bindings.
+- the cache key: `blake3` hashes of the module's path and source text, of the manifest settings
+  that affect the module (the prelude, the source directories and the expansion limits), and
+  of the interface of each module of its starting scope and each import, with the path the
+  import was asked for, so that a path that now finds another file invalidates the key,
+- the hash of the code that the module's macros run,
+- the module's `ModuleExports`: exported names and type members, the notation in declaration
+  order (`SyntaxRule` values with pieces, templates as `Syntax` with scope sets and
+  provenance, fixities, token rules and the mixfix setting), macro bindings as the variables
+  of their functions in the code file, and the module-level part of the binding table with
+  the spans of its bindings,
+- the type scheme of every field of the module's record, and what the module adds to the type
+  environment: the scheme of every module-level binding, hidden ones included, its data types
+  with their constructors, arities and equality admission,
+- the lazy parameters of its functions, the modules it imports in order, and its warnings,
+  which are reported again whenever it is loaded.
 
-The code file holds the `LoweredModule`. A module is recompiled when its key changes, and its
-importers only when its interface hash changes, so editing a function body without changing its
-type or any notation recompiles one module (early cutoff). Importers link to the new code by
-name when it loads.
+Hash maps are encoded with their entries sorted, so equal modules give equal files. A span
+refers to its whole source file, so each file holds a table of the source files its spans
+name, each by its path and the hash of its text, and a span is a position in that table and a
+byte range. A module is loaded only after every module its key names, so the files a table
+names have all been read; a table entry that matches no file read is a miss like any other.
+
+The code file holds the module's resolved terms. Loading a module runs them in the
+interpreter, which gives the module its value and defines its macros' functions for the
+modules that expand calls of them, and `mlisp build` lowers them to LLVM IR as it lowers a
+module compiled from source. A module is recompiled when its key changes, and its importers
+only when its interface hash changes, so editing a function body without changing its type,
+any notation or any macro recompiles one module (early cutoff). Importers link to the new code
+by name when it loads. The files a command names are always compiled from source, and their
+interfaces are written like any other.
+
+Reads go through the driver's `Cache` trait and the files to write are part of what a session
+produces, so the driver stays free of the file system. The command-line tool writes each file
+under a temporary name and renames it into place, so two commands that run at once never see
+half a file, and a file that cannot be written, as in a read-only source tree, is skipped
+without an error.
 
 ## Driver and the `mlisp` tool
 

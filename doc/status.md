@@ -24,7 +24,7 @@ describe the target, and the entries below say what the code does today.
 | Lisp surface | `library/lisp/notation.mlisp`, selected with `prelude = "lisp"` or by opening it in a standard-surface file |
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
-| Modules | `import`, `open`, notation export, cycle detection, and parallel compilation of independent files |
+| Modules | `import`, `open`, notation export, cycle detection, parallel compilation of independent files, and a cache of interfaces and code under `build/` that later commands load imported modules from |
 | Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, `quote` and `unquote`, syntax trees as values that keep their scopes, `Syntax.introduceAtUseSite` |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
@@ -39,8 +39,13 @@ programs that the milestones name are files under `tests/`, in the suites `kerne
 runs each against golden output, which holds diagnostics and warnings and, for `types`, the
 schemes `mlisp types` prints. It checks that every program that reads is formatted, that the
 standard and Lisp versions under `tests/surfaces/` expand to the same kernel terms, and, on
-Unix, that the programs of `kernel`, `standard` and `types` behave the same natively. `nix flake
-check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
+Unix, that the programs of `kernel`, `standard` and `types` behave the same natively. These
+runs keep the cache under each suite's `build/`, so a second run of the tests loads the
+imported modules from it. `crates/driver/src/tests/cache.rs` runs every program outside
+`kernel` twice against an empty cache and checks that what each command prints, and the files
+it writes, are the same both times, and that the cache is invalidated by edits, a changed
+macro, an import path that finds another file and damaged files. `nix flake check` builds the
+tool, runs the tests, and checks clippy, REUSE and formatting.
 
 ## Departures from the design
 
@@ -116,7 +121,19 @@ check` builds the tool, runs the tests, and checks clippy, REUSE and formatting.
   as designed, but a non-function value of a group that holds a closure of the group keeps the
   group alive. Such values are rare and are only leaked.
 - **One error per compilation.** Compilation stops at the first error.
-- **No interface cache.** Every run compiles every module again.
+- **The interface cache records all of a module's code.** Every command writes each module
+  it compiles from source to `build/<path>.interface` and `build/<path>.code`, as
+  [implementation](implementation.md#incrementality-and-caching) describes, and loads an
+  imported module from them when their key still matches; the files a command names always
+  compile from source. The interface holds the hash of the whole code file rather than of the
+  code its macros run, so any change to a module's code recompiles its importers, and there is
+  no early cutoff for an edit that keeps the module's types and notation. Variables and scopes
+  are named by the positions that bind them, so nearly every edit changes the interface
+  anyway; an edit that gives the same files, or a cache file that was damaged and is compiled
+  again, leaves the importers alone. A module loaded from the cache still runs its code when
+  it loads, since the interpreter needs its value and its macros. The compiler is identified
+  by its version and a hash of the sources it was built from, so any change to the compiler
+  invalidates every file.
 
 ### Macros
 
@@ -279,9 +296,10 @@ over ten million.
 - **Objects cached by their IR.** Each module, the bundled library's included, compiles to
   `build/<path>.ll` and `build/<path>.o` next to the manifest, mirroring the source path, with
   the library under `build/bundled/` and the entry module that initializes the modules in order
-  in `build/<main path>.entry.ll`. There is no interface cache yet, so every build reads,
-  checks, lowers and prints every module again, and an object is reused when the IR in the
-  cache, with a first line that names the `clang` and its flags, is the IR printed now. A
+  in `build/<main path>.entry.ll`. Imported modules come from the interface cache, but every
+  build lowers and prints the IR of every module again, from the resolved terms in its code
+  file, and an object is reused when the IR in the cache, with a first line that names the
+  `clang` and its flags, is the IR printed now. A
   module's IR names other modules only through their symbols, so a change to a function's body
   recompiles its module alone, and its importers only when their own IR changes, as when a new
   constructor moves the others in their type. `mlisp build --emit-llvm` writes the main
@@ -395,7 +413,7 @@ with Lake and runs both scripts.
 
 ## Not started
 
-The interface cache, the language server, and effects. Certificate checking covers 25 of the
+The language server and effects. Certificate checking covers 25 of the
 53 modules under `tests/` and `library/`; widening the typed core to floats, rows with
 variables, the equality admission of data types, syntax trees and modules would cover the
 rest.
