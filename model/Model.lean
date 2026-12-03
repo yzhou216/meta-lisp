@@ -10,6 +10,7 @@ import Model.Eval
 import Model.Typed.Syntax
 import Model.Typed.Check
 import Model.Typed.Typing
+import Model.Typed.Quotation
 import Model.Typed.Erase
 import Model.Typed.Examples
 import Model.Typed.Safety
