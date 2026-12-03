@@ -302,8 +302,8 @@ impl Checker<'_> {
                     state,
                 ))
             }
-            // The annotation is the type expected of the term, which guides its laziness; the
-            // typed elaboration carries the type anyway
+            // Annotation gives the type expected of the term, which guides its laziness; the typed
+            // elaboration carries the type anyway
             Term::Annotate {
                 term: annotated,
                 annotation,

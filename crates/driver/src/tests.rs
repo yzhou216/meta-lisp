@@ -455,8 +455,8 @@ main = (pickFirst \"one\" (abort \"never\"), choices.first \"two\" (abort \"neve
 
 #[test]
 fn laziness_that_the_types_do_not_carry_is_rejected() {
-    // A function with lazy parameters where one that takes its arguments evaluated is
-    // expected, and the other way around
+    // Function with lazy parameters where one that takes its arguments evaluated is expected,
+    // and the other way around
     assert_eq!(
         standard_error("all list = foldLeft _&&_ True list\nmain = all [True]"),
         "lazy-type-variable"
@@ -474,7 +474,7 @@ main = firstOf same"
         ),
         "lazy-type-variable"
     );
-    // A call of a function that its recursive group defines later, without a signature
+    // Call of a function that its recursive group defines later, without a signature
     assert_eq!(
         error_code(
             "(%signature pick (%arrow %integer (%arrow (%lazy %string) %string)))

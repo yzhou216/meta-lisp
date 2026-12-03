@@ -792,8 +792,7 @@ impl<'sources> Session<'sources> {
         let expanded = expand_module(id.clone(), source, starting, self)?;
         let resolved = resolve_module(id.clone(), &expanded.body, &expanded.exports.bindings)?;
         let known_types = lock(&self.types).clone();
-        // The checked terms carry the delays and forces of laziness, which every later stage
-        // reads
+        // Checked terms carry the delays and forces of laziness, which every later stage reads
         let (types, resolved) = check_types(&resolved, &expanded.exports.values, &known_types)?;
         let added_types = added_types(&types.environment, &known_types);
         {

@@ -955,7 +955,7 @@ impl<'a> Generator<'a> {
                 .collect::<Vec<_>>()
         };
         let functions = scope.all().flat_map(partials_of).collect::<Vec<_>>();
-        // The constructor is always there, so it only comes now and then when a function is
+        // Constructor is always there, so it comes only now and then when a function is too
         let constructor = partials_of(&Binding::constructor(
             &Type::Delayed.constructors()[1],
             &Type::Delayed,

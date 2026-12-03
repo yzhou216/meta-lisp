@@ -273,8 +273,8 @@ impl State {
         admission: &Admission,
         span: Option<&Span>,
     ) -> Result<State, Box<Diagnostic>> {
-        // A type variable never stands for a lazy type, so code that is polymorphic in a type
-        // never receives a thunk where it expects a value
+        // Type variables never stand for lazy types, so polymorphic code never receives a thunk
+        // where it expects a value
         if let Type::Lazy(_) = type_ {
             return Err(with_lazy_notes(
                 Diagnostic::error(
