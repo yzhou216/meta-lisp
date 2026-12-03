@@ -341,17 +341,31 @@ check builds the model with Lake and runs it.
   use, and the primitives on integers and strings. It has the typing relation, an executable
   checker with a proof that the checker is sound with respect to the relation, and an erasure
   to the untyped terms that the evaluator runs, with examples that run when the model is built.
-  `type_safety` proves that a well-typed monomorphic term, run as its erasure in the untyped
-  evaluator, gives a value of its type, aborts or runs out of fuel, and never gets stuck. The
-  build fails if a proof uses anything beyond Lean's standard axioms. Polymorphic definitions
-  need a substitution lemma that is still to come. Rows with variables, floats, the equality
-  admission of data types, syntax trees and modules are not in the core yet, and
-  `mlisp expand --typed` and certificate checking are still to come.
+  `type_safety` proves that a well-typed term over well-formed data types, run as its erasure
+  in the untyped evaluator, gives a value of its type, aborts or runs out of fuel, and never
+  gets stuck, polymorphic definitions included. `HasType.substitute` proves that substituting
+  types for type variables preserves typing, up to renaming the variables of inner definitions
+  apart, and gives a term of the same erasure. A runtime environment holds a value of every
+  instance of each scheme: since erasure forgets types, the one value that a definition
+  computes is a value of each instance, and a function of a group runs, at each instance, clauses
+  that erase to the ones the group keeps. The build fails if a proof uses anything beyond Lean's
+  standard axioms. Rows with variables, floats, the equality admission of data types, syntax
+  trees and modules are not in the core yet, and `mlisp expand --typed` and certificate checking
+  are still to come.
+- **Generalization and well-formed data.** The typing relation and the checker let a definition
+  generalize only type variables that are not free in its context, as Hindley and Milner's
+  system does. Without the condition the checker accepted a program that gets stuck: inside
+  `f : a -> Integer`, whose parameter `x` has the type `a`, a local `y = x` could claim a scheme
+  that generalizes `a` and be used as an integer, and `f "s"` added a string to an integer.
+  Type safety also assumes that each constructor's fields mention only its type's parameters
+  (`dataWellFormed`); a field of another variable would let a pattern give the value it binds
+  any type. Certificate checking must check both, and `mlisp expand --typed` must name a
+  definition's generalized variables apart from the variables its context fixes.
 - **Blocks.** A block's functions see each other and the block's values computed before the
   call, through a value that rebuilds the group's functions on each call instead of a cyclic
   environment.
 
 ## Not started
 
-Type safety for polymorphic programs and certificate checking in the Lean model (the rest of
-L2), the interface cache, the language server, and effects.
+Certificate checking in the Lean model (the rest of L2), the interface cache, the language
+server, and effects.
