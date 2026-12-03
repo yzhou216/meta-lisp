@@ -170,6 +170,7 @@ struct Printer<'module> {
     bindings: &'module BindingTable,
     /// Source of the module, where its spans point
     source: &'module SourceFile,
+    mode: Mode,
 }
 
 /// Prints a module.  The comments inside a top-level item go just before it, except a single
@@ -178,6 +179,7 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
     let printer = Printer {
         bindings: &module.exports.bindings,
         source: &module.source,
+        mode,
     };
     print_module(
         module,
@@ -210,8 +212,12 @@ impl Printer<'_> {
     /// such as `+` for `_+_`, is kept only where it cannot mean anything else: where it is
     /// bound to the operator itself, or unbound and settled by the first-part rule or by one of
     /// the Lisp layer's aliases.  Elsewhere, as where a program defines its own `pair`, the
-    /// operator keeps its mixfix name.
+    /// operator keeps its mixfix name.  Formatting keeps each name as written, since the
+    /// aliases of the surface it was written in, such as `otherwise`, are in scope there.
     fn name(&self, identifier: &Identifier) -> Sexp {
+        if self.mode == Mode::Format {
+            return atom(&*identifier.name);
+        }
         let spelling = canonical(self.bindings, identifier);
         let short = lisp_spelling(&spelling);
         // Outside the head of a call, a macro's name has no value

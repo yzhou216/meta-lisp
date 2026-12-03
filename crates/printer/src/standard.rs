@@ -23,13 +23,13 @@ use meta_lisp_tree::{
 };
 
 use crate::{
-    Mode, Surface, Unit, WIDTH, canonical,
+    Mode, Surface, Unit, WIDTH,
     comments::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
     grouped, hole_count, is_arrow, local_open, opens_lisp_notation, operator, print_module,
-    unconvertible, without_empty_blocks, written_as_value,
+    spelling, unconvertible, without_empty_blocks, written_as_value,
 };
 
 /// Marker of the standard surface's line comments
@@ -348,7 +348,7 @@ impl Printer<'_> {
     }
 
     fn spelling(&self, identifier: &Identifier) -> Symbol {
-        canonical(self.bindings, identifier)
+        spelling(self.bindings, identifier, self.mode)
     }
 
     /// A name as an expression or a pattern, in parentheses when its spelling is also a

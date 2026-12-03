@@ -1216,6 +1216,18 @@ fn data_declarations_keep_their_lines() {
     assert_eq!(assert_formats(Surface::Standard, flat), flat);
 }
 
+/// Formatting keeps each name as written, since the aliases it was written with are in scope
+/// where it is printed again, while a conversion spells a name by what it refers to.
+#[test]
+fn formatting_keeps_aliases_as_written() {
+    let program = "alias Yes True\nalias plus _+_\nmain = (Yes, plus 1 2)\n";
+    assert_eq!(assert_formats(Surface::Standard, program), program);
+    assert_eq!(
+        converted(&compiled_in(Surface::Standard, program), Surface::Lisp),
+        "(alias Yes True)\n(alias plus _+_)\n(define main (pair True (_+_ 1 2)))\n"
+    );
+}
+
 #[test]
 fn lisp_arithmetic_and_logic_are_variadic() {
     assert_eq!(

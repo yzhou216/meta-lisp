@@ -203,6 +203,16 @@ pub(crate) fn target(bindings: &BindingTable, identifier: &Identifier) -> Option
     }
 }
 
+/// How the printers spell a name.  Formatting prints a name where the source has it, in the
+/// same surface, so the spelling it was written with means the same thing there and is kept.
+/// A conversion spells it by `canonical`.
+pub(crate) fn spelling(bindings: &BindingTable, identifier: &Identifier, mode: Mode) -> Symbol {
+    match mode {
+        Mode::Format => identifier.name.clone(),
+        Mode::Convert => canonical(bindings, identifier),
+    }
+}
+
 /// How a name is spelled where the aliases of the surface it was written in may be missing.
 /// An operator is spelled by its mixfix name and an alias of a constructor by the
 /// constructor's own name, when exactly that spelling refers to the same thing at the same
