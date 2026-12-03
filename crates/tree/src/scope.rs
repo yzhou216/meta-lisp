@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Hygiene scopes in the sets-of-scopes model of Flatt, "Binding as Sets of Scopes" (POPL
-//! 2016).  A scope is named by a hash of where it came from, such as a module path or the span
-//! of a binding form, so the same program always gets the same scopes and no counter has to be
-//! threaded through the expander.
+//! 2016).  A scope is named by a hash of where it came from, such as a module path, a line of a
+//! block or the line a rule is used on, so the same program always gets the same scopes and no
+//! counter has to be threaded through the expander.  The names avoid byte offsets, so text
+//! that only moves keeps its scopes, and with them the interfaces of the modules that hold
+//! them.
 
 use std::{
     fmt,

@@ -243,21 +243,26 @@ impl SyntaxRule {
     /// The scope that names this rule's expansion at `use_span`, which every name its
     /// template introduces there carries.  Introduced names are placed at the use, so a
     /// printer can tell from a name's scopes and span whether this rule introduced it.
+    ///
+    /// The scope is named by what the rule is, never by where its text lies, and by the
+    /// use's place within its line, with the line named by its text.  An edit to other lines,
+    /// such as a comment, a blank line or a changed function body, therefore leaves the scopes
+    /// of an expansion alone, so the interface of a module whose templates or definitions hold
+    /// them stays the same.
     pub fn introduction(&self, use_span: &Span) -> Scope {
-        let origin = self.origin.as_ref().map(|origin| {
-            (
-                origin.source().path().to_owned(),
-                origin.start(),
-                origin.end(),
-            )
-        });
+        let (line, column) = use_span.source().anchor(use_span.start());
         Scope::named((
             "introduction",
-            origin,
+            self.origin
+                .as_ref()
+                .map(|origin| origin.source().path().to_owned()),
+            &self.category,
             self.literals(),
+            &self.definition_scopes,
             use_span.source().path().to_owned(),
-            use_span.start(),
-            use_span.end(),
+            line,
+            column,
+            use_span.end() - use_span.start(),
         ))
     }
 
@@ -477,7 +482,7 @@ pub fn rule_continuation_index(rule: &SyntaxRule) -> Option<&str> {
 
 /// An indented block that has not been read yet.  The expander reads it with the notation
 /// that was in scope where the block starts, which is where its owner line starts.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct BlockReference {
     #[serde(with = "meta_lisp_diagnostics::source_reference")]
     pub source: Arc<SourceFile>,
@@ -487,6 +492,44 @@ pub struct BlockReference {
     pub notation: Arc<NotationScope>,
     /// A block of bindings with no final expression, as a `bindings` hole reads it
     pub bindings_only: bool,
+}
+
+/// A block as it is encoded, in the same layout that `BlockReference` decodes from.
+#[derive(Serialize)]
+struct EncodedBlock<'block> {
+    #[serde(with = "meta_lisp_diagnostics::source_reference")]
+    source: Arc<SourceFile>,
+    start: usize,
+    end: usize,
+    column: usize,
+    notation: &'block Arc<NotationScope>,
+    bindings_only: bool,
+}
+
+/// A block is encoded by its place in its file, or by its text when positions are left out, so
+/// that a block that only moved encodes the same.
+impl Serialize for BlockReference {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if meta_lisp_diagnostics::positions_omitted() {
+            (
+                self.source.text().get(self.start..self.end),
+                self.column,
+                &self.notation,
+                self.bindings_only,
+            )
+                .serialize(serializer)
+        } else {
+            EncodedBlock {
+                source: self.source.clone(),
+                start: self.start,
+                end: self.end,
+                column: self.column,
+                notation: &self.notation,
+                bindings_only: self.bindings_only,
+            }
+            .serialize(serializer)
+        }
+    }
 }
 
 #[cfg(test)]
