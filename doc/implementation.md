@@ -912,10 +912,14 @@ interface.
 ### Values
 
 Every value is one 64-bit word. A word whose lowest bit is 1 is a small integer of 63 bits. A
-word ending in the bits `10` is a constructor without fields, with its tag in the upper bits.
-Any other word points to an 8-byte-aligned heap object. A heap object starts with a header
-holding its reference count, its kind or constructor tag, and its size. Floats are boxed in the
-first version.
+word ending in the bits `10` is a constructor without fields: the address of its descriptor,
+which is aligned to 8, plus 2. Any other word points to an 8-byte-aligned heap object. A heap
+object starts with a header holding its reference count and its kind, and a constructed value
+then points to its constructor's descriptor, whose arity gives its size. A descriptor holds the
+constructor's name, its arity and its position in its type, which orders values and which a
+match switches on. Identifying a constructor by its descriptor's address, instead of a number,
+lets modules compile separately: no table numbers every constructor of the program. Floats are
+boxed in the first version.
 
 `Integer` keeps its arbitrary precision. Arithmetic on two small integers is inline and uses
 `llvm.sadd.with.overflow.i64` and its relatives; on overflow, or when either operand is a
@@ -975,10 +979,25 @@ does. The driver embeds the compiled runtime archive the way it embeds `library/
 
 Each module compiles to its own `.ll` and object file, cached next to its interface in
 `build/`. An exported definition's symbol is built from its package, module path and name, with
-every character outside ASCII letters and digits written as its hexadecimal code point, so
-`foldLeft` in `standard/list` becomes `metalisp.standard.list.foldLeft`. The first supported
-targets are x86-64 and AArch64 on Linux and macOS. Debug information (DWARF line tables built
-from spans) is later work.
+every character outside ASCII letters and digits written as its hexadecimal code point between
+two `_`, so `foldLeft` in `standard/list` becomes `metalisp.standard.list.foldLeft` and `_+_`
+becomes `_5f__2b__5f_`. The bundled library's package is `metalisp`. A `$` never appears in
+those parts, so it marks the symbols the compiler adds: `metalisp.standard.list$module` holds
+the module's record, `$initialize` and `$release` name the functions that compute it and free
+its globals, and `metalisp.standard.prelude.Some$descriptor` is a constructor's descriptor.
+
+A definition the module hides has internal linkage, unless the module exports syntax rules or
+macros: their expansions in an importer can name the module's hidden definitions, so every
+top-level definition of such a module has an external symbol. A module's functions have
+internal linkage, and calls between modules go through the generic application path. What
+several modules need, the descriptors of the constructors they use, the `ml_apply` helpers and
+the functions that make constructors and primitives values, each module emits with
+`linkonce_odr` linkage under one name, and the linker keeps one copy, so a constructor has one
+descriptor however many modules use it. A small entry module, made for each program, hands the
+runtime's entry point a function that runs the module initializers in import order.
+
+The first supported targets are x86-64 and AArch64 on Linux and macOS. Debug information (DWARF
+line tables built from spans) is later work.
 
 Macros still run in the interpreter, so phase separation and the expansion limits are
 unchanged. Later, macro modules could be compiled natively and loaded through LLVM's ORC JIT.

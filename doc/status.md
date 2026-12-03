@@ -9,9 +9,9 @@ SPDX-License-Identifier: GPL-3.0-or-later
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
 [implementation](implementation.md#milestones), the Lisp surface, mixing, surface conversion
 and the formatter from M4, the procedural macros of M5 with the limits listed below, the
-native code of M6 except separate compilation, and the Lean model's first milestone, L1. This
-page lists what works and every place where the code departs from the design documents. Where it departs, the documents describe the
-target, and the entries below say what the code does today.
+native code of M6, and the Lean model's first milestone, L1. This page lists what works and
+every place where the code departs from the design documents. Where it departs, the documents
+describe the target, and the entries below say what the code does today.
 
 ## What works
 
@@ -228,17 +228,19 @@ local open, `Cons`, and a variadic `->`.
 
 ### Native code
 
-`crates/lowering` turns resolved modules into first-order functions with flat closures,
-`crates/code-generation` prints them as one LLVM IR module, and `crates/runtime` is the static
-library they link against, the one crate that uses `unsafe`. Every function uses the calling
+`crates/lowering` turns each resolved module into first-order functions with flat closures,
+`crates/code-generation` prints each module as an LLVM IR module of its own, which `mlisp build`
+compiles to an object file cached under `build/`, and `crates/runtime` is the static library
+the objects link against, the one crate that uses `unsafe`. Every function uses the calling
 convention `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`. A call of a known function calls it
 directly, and any other call goes through a generated `ml_apply.N` function that tail calls
 the callee, so tail calls take no stack whether the callee is known or not. The tests in
 `crates/command-line/tests/native.rs` build programs and compare them with the interpreter,
-check that no object is alive at exit, and run ten million mutually recursive tail calls in
-constant memory and a million-element list natively. `tests/kernel/even-odd.mlisp` makes a
-million calls rather than the ten million of the milestone, since the interpreter's debug build
-would take minutes over ten million.
+check that no object is alive at exit, run ten million mutually recursive tail calls in
+constant memory and a million-element list natively, and check that a second build compiles no
+module whose code did not change. `tests/kernel/even-odd.mlisp` makes a million calls rather
+than the ten million of the milestone, since the interpreter's debug build would take minutes
+over ten million.
 
 - **Reference counting, not Perceus.** Objects count their references and are freed through a
   work list, so a long list frees without recursion. The counts are not the precise ones of
@@ -259,27 +261,54 @@ would take minutes over ten million.
   are inline, through LLVM's intrinsics that report overflow, and so are `%equal` of two words
   without objects and `%compare` of two small integers; anything else, overflow included,
   calls the runtime.
-- **Direct calls of known functions.** A call of a function that a recursive group defines,
-  with as many arguments as the function takes, calls the function's code directly. A member
-  of a group calls the group's other members with its own closure, since they share one
-  environment, so such a call allocates nothing. Any other call goes through a generated
-  `ml_apply` function, which checks what it was given and handles partial and excess
-  application.
+- **Direct calls of known functions.** A call of a function that a recursive group of the same
+  module defines, with as many arguments as the function takes, calls the function's code
+  directly. A member of a group calls the group's other members with its own closure, since
+  they share one environment, so such a call allocates nothing. Any other call goes through a
+  generated `ml_apply` function, which checks what it was given and handles partial and excess
+  application. A call of another module's function is such a call, since a module's functions
+  have internal linkage and only its globals have symbols.
 - **Decision trees.** A match compiles to a decision tree in the manner of Maranget, so each
-  constructor and literal is tested once. A constructor test is one `switch` on the descriptor,
-  a test of small integers is one `switch` on the word, and other literals are compared one
-  after another. Each clause body is emitted once, and the tree branches to it. A clause whose
-  guard fails goes on with the tree of the clauses after it. The tree tests the first column
-  that the first clause tests, without the heuristics that Maranget compares.
-- **One module, one file.** The whole program, the library included, is one LLVM module built
-  every time; there is no separate compilation or symbol scheme per module.
+  constructor and literal is tested once. A constructor test is one `switch` on the
+  constructor's position in its type, a test of small integers is one `switch` on the word,
+  and other literals are compared one after another. Each clause body is emitted once, and the
+  tree branches to it. A clause whose guard fails goes on with the tree of the clauses after
+  it. The tree tests the first column that the first clause tests, without the heuristics that
+  Maranget compares.
+- **Objects cached by their IR.** Each module, the bundled library's included, compiles to
+  `build/<path>.ll` and `build/<path>.o` next to the manifest, mirroring the source path, with
+  the library under `build/bundled/` and the entry module that initializes the modules in order
+  in `build/<main path>.entry.ll`. There is no interface cache yet, so every build reads,
+  checks, lowers and prints every module again, and an object is reused when the IR in the
+  cache, with a first line that names the `clang` and its flags, is the IR printed now. A
+  module's IR names other modules only through their symbols, so a change to a function's body
+  recompiles its module alone, and its importers only when their own IR changes, as when a new
+  constructor moves the others in their type. `mlisp build --emit-llvm` writes the main
+  module's IR.
+- **Symbols.** A top-level definition's global is named by its package, module path and name,
+  as [implementation](implementation.md#symbols-and-separate-compilation) describes, with
+  `program` for a project whose manifest names no package and `metalisp` for the bundled
+  library; a module's record is `<module>$module`, and its initializer and releaser
+  `<module>$initialize` and `<module>$release`. An exported definition has external linkage
+  and a hidden one internal linkage, except in a module that exports syntax rules or macros,
+  whose expansions in an importer may name its hidden definitions, so all of its definitions are
+  external. Names that two top-level definitions of a module share get `$2`, `$3` and so on.
+- **Constructors by the address of their descriptor.** A constructor without fields is the
+  address of its descriptor plus 2, and a constructed object points to its descriptor, instead
+  of numbering every constructor of the program. Every module that uses a constructor emits its
+  descriptor as `<declaring module>.<name>$descriptor` with `linkonce_odr` linkage, and the
+  linker keeps one, so modules agree on it without knowing each other's tables; a match
+  switches on the constructor's position in its type. The application helpers and the
+  wrappers that make constructors and primitives values are `linkonce_odr` the same way. The
+  runtime knows the kernel's list constructors by their names, `%nil` and `%cons`.
 - **A large stack.** The runtime runs the program on a thread with a 1 GiB stack, so recursion
   that is not in tail position, such as `range` over a million elements, works as it does in
   the interpreter.
 - **Groups.** A recursive group's functions share one environment, which also has a place for
   each of the group's other values that the functions use; the place is filled once the value
   is computed, as the interpreter's group cells are. Top-level definitions are LLVM globals,
-  which the modules after them read, as the interpreter's table of globals lets them.
+  which the later groups of the module and the modules after it read, as the interpreter's
+  table of globals lets them.
 - **No syntax trees at run time.** Quotations and the primitives on trees abort with a message
   if a native program runs them; macros still run in the interpreter while compiling.
 - **Unix only.** `mlisp build` links with `clang -lm -lpthread -ldl`, which works on GNU/Linux
@@ -324,5 +353,5 @@ check builds the model with Lake and runs it.
 
 ## Not started
 
-Separate compilation for native code (the rest of M6), type safety for polymorphic programs and
-certificate checking in the Lean model (the rest of L2), the language server, and effects.
+Type safety for polymorphic programs and certificate checking in the Lean model (the rest of
+L2), the interface cache, the language server, and effects.
