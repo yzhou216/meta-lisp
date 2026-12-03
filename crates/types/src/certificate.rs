@@ -19,7 +19,10 @@
 //!   must admit equality is written `(%equatable variable)`.
 //! - A lambda is `(%lambda (parameter-type ...) result-type clause ...)`.
 //! - A use of a variable, constructor or primitive whose scheme has variables is
-//!   `(%at name type ...)`, with the types its scheme's variables stand for there.
+//!   `(%at name type ...)`, with the types its scheme's variables stand for there.  A row
+//!   variable stands for a row, which is written as the record type of its fields, ending in
+//!   the row's own row variable when it has one, or as that variable alone when the row adds
+//!   no fields.
 //! - Types are written as in the kernel: `%integer`, `(%arrow a b)`, `(%list a)`, `(%lazy a)`,
 //!   `(%record (label type) ... rest)`, and data types by name.
 //!
@@ -312,9 +315,32 @@ impl<'elaboration> Printer<'elaboration> {
         } else {
             Node::form(
                 "%at",
-                std::iter::once(head)
-                    .chain(instantiation.iter().map(|type_| self.type_node(type_))),
+                std::iter::once(head).chain(
+                    instantiation
+                        .iter()
+                        .map(|type_| self.instantiation_node(type_)),
+                ),
             )
+        }
+    }
+
+    /// What a scheme's variable stands for at a use.  A row variable that inference bound to a
+    /// row stands for the row: the record type of its fields, ending in the row's own row
+    /// variable, or that variable alone when the row adds no fields.  The record that a
+    /// variable ends resolves to that row, and to the variable itself when it is not bound to
+    /// a row, so other variables are written as before.
+    fn instantiation_node(&self, type_: &Type) -> Node {
+        match self.state.shallow(type_) {
+            Type::Variable(variable) => {
+                match self.state.resolve(&Type::record([], Some(variable))) {
+                    Type::Record(row) => match (row.fields.is_empty(), row.rest) {
+                        (true, Some(rest)) => self.type_node(&Type::Variable(rest)),
+                        _ => self.type_node(&Type::Record(row)),
+                    },
+                    other => self.type_node(&other),
+                }
+            }
+            _ => self.type_node(type_),
         }
     }
 

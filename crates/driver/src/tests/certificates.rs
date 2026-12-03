@@ -4,8 +4,9 @@
 
 //! Golden tests of the explicitly typed kernel terms that `mlisp expand --typed` prints, the
 //! certificates that the Lean model checks.  Each snapshot shows one part of the elaboration:
-//! instantiations at uses, schemes at definitions, types at lambdas, recursive groups, rigid
-//! signature variables, laziness, and the declarations and assumptions a module needs.
+//! instantiations at uses, rows at row variables, schemes at definitions, types at lambdas,
+//! recursive groups, rigid signature variables, laziness, and the declarations and
+//! assumptions a module needs.
 
 use super::*;
 
@@ -101,6 +102,17 @@ fn a_block_and_its_records_keep_their_types() {
         "(%define point (%record (x 1) (y 2)))
 (%define moved (%update point (x 3)))
 (%define main (%let ((%define sum (%integer.add (%field moved x) (%field point y)))) sum))"
+    ));
+}
+
+/// A row variable stands for the row a use gives it: a closed row, a row with fields and a row
+/// variable of its own, or a row variable alone.
+#[test]
+fn a_row_variable_is_instantiated_at_the_row_it_stands_for() {
+    insta::assert_snapshot!(certificate(
+        "(%define getX (%lambda (%clause (p) (%field p x))))
+(%define both (%lambda (%clause (p) (%integer.add (getX p) (%field p y)))))
+(%define main (%record (alone (getX (%record (x 1)))) (more (getX (%record (x 2) (y 3)))) (both both)))"
     ));
 }
 

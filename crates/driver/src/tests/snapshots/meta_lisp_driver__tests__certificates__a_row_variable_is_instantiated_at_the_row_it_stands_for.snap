@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%define getX (%lambda (%clause (p) (%field p x))))\n(%define both (%lambda (%clause (p) (%integer.add (getX p) (%field p y)))))\n(%define main (%record (alone (getX (%record (x 1)))) (more (getX (%record (x 2) (y 3)))) (both both)))\")"
+---
+(%let ((%define getX (%forall (a b) (%arrow (%record (x a) b) a)) (%lambda ((%record (x a) b)) a (%clause (p) (%field p x)))) (%define both (%forall (c) (%arrow (%record (x %integer) (y %integer) c) %integer)) (%lambda ((%record (x %integer) (y %integer) c)) %integer (%clause (p#2) (%integer.add ((%at getX %integer (%record (y %integer) c)) p#2) (%field p#2 y))))) (%define main (%forall (d) (%record (alone %integer) (both (%arrow (%record (x %integer) (y %integer) d) %integer)) (more %integer))) (%record (alone ((%at getX %integer (%record)) (%record (x 1)))) (more ((%at getX %integer (%record (y %integer))) (%record (x 2) (y 3)))) (both (%at both d))))) (%record (getX (%at getX e f)) (both (%at both g)) (main (%at main h))))
