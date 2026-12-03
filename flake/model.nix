@@ -2,14 +2,17 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# The kernel model in Lean, its differential check against the interpreter and native code, and
-# certificate checking of every module under tests/ and library/
+# The kernel model in Lean, its differential check against the interpreter and native code on
+# the programs under tests/kernel and on generated ones, and certificate checking of every module
+# under tests/ and library/
 {
   perSystem =
     {
       config,
       lib,
       pkgs,
+      rustPlatform,
+      workspace,
       ...
     }:
     let
@@ -45,6 +48,31 @@
           mainProgram = "model";
         };
       };
+      # The writer of generated kernel programs, built alone, whose tests run with the workspace's
+      # in the mlisp package
+      generator = rustPlatform.buildRustPackage {
+        pname = "meta-lisp-generator";
+        inherit (workspace) version;
+        src = lib.fileset.toSource {
+          root = ../.;
+          fileset = lib.fileset.unions [
+            ../Cargo.toml
+            ../Cargo.lock
+            ../crates
+          ];
+        };
+        cargoLock.lockFile = ../Cargo.lock;
+        cargoBuildFlags = [
+          "--package"
+          "meta-lisp-generator"
+        ];
+        doCheck = false;
+        meta = {
+          description = "Writer of random well-typed Meta Lisp kernel programs";
+          license = lib.licenses.gpl3Plus;
+          mainProgram = "generate-kernel-programs";
+        };
+      };
       kernelPrograms = lib.fileset.toSource {
         root = ../tests/kernel;
         fileset = ../tests/kernel;
@@ -59,18 +87,22 @@
     in
     {
       packages.model = model;
-      # The model, the interpreter and native code agree on every program under tests/kernel,
-      # and the model type checks what `mlisp expand --typed` prints for every module it covers
+      # The model, the interpreter and native code agree on every program under tests/kernel and
+      # on 40 generated ones, the same on every run, and the model type checks what
+      # `mlisp expand --typed` prints for every module it covers
       checks.model =
         pkgs.runCommand "model-differential"
           {
             nativeBuildInputs = [
               config.packages.mlisp
+              generator
               model
             ];
           }
           ''
             bash ${../model/differential.sh} ${kernelPrograms}
+            generate-kernel-programs --seed 0 --count 40 generated
+            bash ${../model/differential.sh} generated
             bash ${../model/certificates.sh} ${modules} ${../model/certificates.expected}
             touch "$out"
           '';
