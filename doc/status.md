@@ -31,7 +31,7 @@ target, and the entries below say what the code does today.
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
-| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
+| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
 | Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with a proof of type safety, whose checker type checks what `mlisp expand --typed` prints for every module the core covers (milestone L2) |
 
@@ -49,8 +49,8 @@ kernel terms, and, on Unix, that the programs of `kernel`, `standard` and
 against an empty cache and checks that what each command prints, and the files
 it writes, are the same both times, and that the cache is invalidated by edits,
 a changed macro, an import path that finds another file and damaged files.
-`nix flake check` builds the tool, runs the tests, and checks clippy, REUSE and
-formatting.
+`nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
+formatting, and that groff draws the manual pages without a warning.
 
 ## Departures from the design
 
@@ -289,6 +289,21 @@ local open, `Cons`, and a variadic `->`.
   as one call.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair`
   means `_,_`.
+
+### Manifest
+
+- **Fewer settings.** `mlisp.toml` holds the `name`, `version`, `prelude`,
+  `source-directories` and `main` keys of `[package]` and the `[expansion]` and
+  `[format]` tables, which mlisp.toml(5) describes.  The `library` key and the
+  `[dependencies]` table of [modules](modules.md#the-manifest) are refused as
+  unknown, and `prelude` takes a single string, so neither a list of preludes
+  nor the name of a dependency works.
+- **Every key is optional.** Nothing checks the form of `name`, and a package
+  without one is called `program` in the symbols of native code. `version` is
+  read but unused, and `main` has no default, so `mlisp run` needs a file when
+  the manifest names none.  `source-directories` defaults to `[".", "source"]`.
+  A `prelude` key at the top level is read as well, and wins over the one in
+  `[package]`.
 
 ### Diagnostics
 
