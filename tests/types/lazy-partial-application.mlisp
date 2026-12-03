@@ -1,0 +1,21 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A partial application of a function with lazy parameters has a type with the parameters left,
+-- still lazy, so a call of it delays those arguments, wherever the function comes from: a name, a
+-- record field, or a parameter whose type is a function with lazy parameters.
+ifPositive : Integer → Lazy String → Lazy String → String
+ifPositive count whenPositive otherwise = if count > 0 then whenPositive else otherwise
+
+forOne = ifPositive 1
+
+forZero = ifPositive 0
+
+choices = { one = forOne, zero = forZero }
+
+firstOf : (Lazy String → Lazy String → String) → String
+firstOf choice = choice "first" (abort "never runs")
+
+main =
+  (forOne "one" (abort "never runs"), choices.zero (abort "nor this") "zero", firstOf forOne)

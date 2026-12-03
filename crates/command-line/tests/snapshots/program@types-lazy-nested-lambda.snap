@@ -1,0 +1,12 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/types/lazy-nested-lambda.mlisp
+---
+status: Some(0)
+stdout:
+("yes", ("no", "none"))
+types:
+choose : Boolean → Lazy String → Lazy String → String
+main : (String, (String, String))
+orNone : Integer → Lazy String → String

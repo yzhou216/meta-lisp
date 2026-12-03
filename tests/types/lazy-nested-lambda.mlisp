@@ -1,0 +1,14 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A lambda checked against a type with lazy parameters takes them lazily even when nested
+-- lambdas take them one at a time, so the arguments that would abort are never evaluated.
+choose : Boolean → Lazy String → Lazy String → String
+choose = condition ⇒ whenTrue ⇒ whenFalse ⇒ if condition then whenTrue else whenFalse
+
+orNone : Integer → Lazy String → String
+orNone count = text ⇒ if count > 0 then text else "none"
+
+main =
+  (choose True "yes" (abort "never runs"), choose False (abort "nor this") "no", orNone 0 (abort "nor this one"))

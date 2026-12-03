@@ -1,0 +1,26 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A constructor field of type `Lazy t` delays its argument, which gives lazy data structures in
+-- a strict language.  `countFrom` builds a stream without end, of which `take` computes only
+-- what it asks for, and a field that would abort aborts only when it is forced.
+type Stream a =
+  | End
+  | More a (Lazy (Stream a))
+
+countFrom n = More n (countFrom (n + 1))
+
+take 0 _ = []
+take _ End = []
+take n (More first rest) = first ∷ take (n - 1) rest
+
+type Later a = | Later (Lazy a)
+
+force (Later value) = value
+
+isLater (Later _) = True
+
+pending = Later (abort "never forced")
+
+main = (take 3 (countFrom 1), force (Later 3), isLater pending)

@@ -1,0 +1,15 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/types/lazy-partial-application.mlisp
+---
+status: Some(0)
+stdout:
+("one", ("zero", "first"))
+types:
+choices : { one : Lazy String → Lazy String → String, zero : Lazy String → Lazy String → String }
+firstOf : (Lazy String → Lazy String → String) → String
+forOne : Lazy String → Lazy String → String
+forZero : Lazy String → Lazy String → String
+ifPositive : Integer → Lazy String → Lazy String → String
+main : (String, (String, String))

@@ -1,0 +1,32 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Laziness through a constructor field, lazy parameters that a nested lambda takes, and a
+; partial application of a function with lazy parameters, bound to a name and passed on.  No
+; lazy argument aborts, so evaluating them eagerly, as the model does, gives the same value.
+(%data Later (a) (Later (%lazy a)))
+(%data Choice () First Second)
+
+(%define force (%lambda (%clause ((Later value)) value)))
+
+(%signature pick (%arrow Choice (%arrow (%lazy %string) (%arrow (%lazy %string) %string))))
+(%define pick
+  (%lambda
+    (%clause (First) (%lambda (%clause (first _) first)))
+    (%clause (Second) (%lambda (%clause (_ second) second)))))
+
+(%define first (pick First))
+
+(%signature both (%arrow (%arrow (%lazy %string) (%arrow (%lazy %string) %string)) %string))
+(%define both
+  (%lambda (%clause (choose) (%string.append (choose "a" "b") (choose "c" "d")))))
+
+(%define main
+  (%list
+    (force (Later "later"))
+    (force (Later (pick Second "no" "yes")))
+    (first "one" "two")
+    (both first)
+    (both (pick Second))))
