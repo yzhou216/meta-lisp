@@ -487,26 +487,46 @@ constructed values.
   terms and printing are `partial` definitions, which proofs cannot unfold; they
   terminate on the finite input they are given.
 - **The typed kernel (L2, in progress).** `Model/Typed/` has the explicitly
-  typed core: integers, strings, functions by clauses, data types, closed
-  records, laziness, blocks as groups of recursive functions or single values,
-  type schemes with an instantiation at every use, or-patterns whose
-  alternatives bind nothing, the primitives on integers and strings, and
-  comparisons at equality types.  It has the typing relation, an executable
-  checker with a proof that the checker is sound with respect to the relation,
-  and an erasure to the untyped terms that the evaluator runs, with examples
-  that run when the model is built.  `type_safety` proves that a well-typed term
-  over well-formed data types, run as its erasure in the untyped evaluator,
-  gives a value of its type, aborts or runs out of fuel, and never gets stuck,
-  polymorphic definitions included. `HasType.substitute` proves that
+  typed core: integers, strings, functions by clauses, data types, records,
+  closed or with a row variable, laziness, blocks as groups of recursive
+  functions or single values, type schemes with an instantiation at every use,
+  or-patterns whose alternatives bind nothing, the primitives on integers and
+  strings, and comparisons at equality types.  It has the typing relation, an
+  executable checker with a proof that the checker is sound with respect to the
+  relation, and an erasure to the untyped terms that the evaluator runs, with
+  examples that run when the model is built.  `type_safety` proves that a
+  well-typed term over well-formed data types, run as its erasure in the untyped
+  evaluator, gives a value of its type, aborts or runs out of fuel, and never
+  gets stuck, polymorphic definitions included. `HasType.substitute` proves that
   substituting types for type variables preserves typing, up to renaming the
   variables of inner definitions apart, and gives a term of the same erasure.  A
   runtime environment holds a value of every instance of each scheme: since
   erasure forgets types, the one value that a definition computes is a value of
   each instance, and a function of a group runs, at each instance, clauses that
   erase to the ones the group keeps.  The build fails if a proof uses anything
-  beyond Lean's standard axioms.  Rows with variables, floats as values, the
-  functions on syntax trees and modules as values of their own are not in the
-  core yet.
+  beyond Lean's standard axioms.  Floats as values, the functions on syntax
+  trees and modules as values of their own are not in the core yet.
+- **Records with a row variable.** A record type that ends in a row variable,
+  `(%record (label type) ... rest)`, is a type of its own beside the closed
+  record type, and field access and update through it see the fields it names.
+  An instantiation gives a row variable the row it stands for as a record type,
+  closed or ending in a row variable of its own, or as a type variable, and
+  substitution merges the row's fields into the record's with `mergeFields`,
+  which sorts them by label and keeps each label once, the record's own field
+  winning.  Substitution sorts only where it replaces a row variable by a row,
+  so it is still the identity where it replaces nothing.  The substitution lemma
+  needs two facts of the merge, that it commutes with substitution and that it
+  is associative, and both follow from one lemma in `Model/Typed/Rows.lean`:
+  two lists sorted by label, each label greater than the one before, that find
+  the same field for every label are equal.  No value has a record type with a
+  row variable, as no value has a type variable as its type, so type safety
+  holds of such records through the substitution lemma alone: a function on
+  them runs at the instances that its uses give.  A record with a row variable
+  admits equality when its fields and its row variable do, so a scheme marks
+  the row variable, and a use must give it a row whose fields admit equality.
+  A row that names a label the record already has cannot change that field's
+  type, since the record's own field wins; inference never builds such a row,
+  as its rows have no label twice.
 - **Equality types.** Comparisons follow Standard ML.  A scheme marks the
   variables whose instances must admit equality, as `(%equatable a)` in a
   certificate; a definition is checked where its marked variables admit
@@ -541,17 +561,22 @@ constructed values.
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
   `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 53
-  modules, 34 check, the standard prelude among them; `mlisp` rejects 13, the
-  corpus's error tests; and 6 use something outside the typed core and are
+  modules, 36 check, the standard prelude among them; `mlisp` rejects 13, the
+  corpus's error tests; and 4 use something outside the typed core and are
   skipped with the reason.  `model/certificates.expected` lists the modules that
   are not checked, and the check fails when the list changes, so coverage
   changes in review.
-  - A module that uses records with a row variable, the functions on syntax
-    trees or quotations, float patterns, or-patterns whose alternatives bind
-    names, or a recursive group with a value that is not a function, is skipped.
-    The skipped modules are `tests/kernel/records` and `tests/types/rows`, for
-    row variables, and `library/standard/syntax` and four macro tests, for
-    syntax trees.
+  - A module that uses the functions on syntax trees or quotations, float
+    patterns, or-patterns whose alternatives bind names, or a recursive group
+    with a value that is not a function, is skipped.  The skipped modules are
+    `library/standard/syntax` and three macro tests, all for syntax trees.
+  - A use of a function on records with a row variable is printed with the row
+    that the variable stands for there:
+    `(%at birthday (%record (name %string)))` in `tests/kernel/records`, where
+    `birthday` updates the `age` of any record that has one, and
+    `(%at greet (%record (born %integer)))` in `tests/types/rows`.  A row that
+    adds no fields to a row variable is printed as that variable, and an unbound
+    row variable as a type variable, as before.
   - Comparisons are checked at every type: at a function or lazy type, at a data
     type with such a field, or at a type variable that its scheme does not mark,
     the certificate fails.  The reader computes which data types admit equality
@@ -581,15 +606,8 @@ constructed values.
     checked to be well formed but not against the source, so whether a data type
     admits equality is decided from the constructors the certificate declares.
     The skip rules decide what the model sees, and a skipped module proves
-    nothing.
-  - Rows with variables remain outside the core because record types keep their
-    fields sorted by label: substituting a row for a row variable must merge it
-    into the fields before it, and a substitution that sorts is no longer the
-    identity on rows that are not sorted, which the substitution lemma uses
-    throughout.  Covering them needs either an invariant that every type of a
-    derivation is sorted or a typing relation up to the order of fields.  The
-    printer would also need to print the row that each row variable of a scheme
-    stands for, which it now prints as a type variable.
+    nothing.  Rows add nothing to this: the row at each use of a row variable is
+    printed and checked like any other instantiation.
   - The definitions of a block are printed in the order of their dependencies,
     signatures included, and functions that call each other form one recursive
     group, which may be a different grouping from the one inference used; the
@@ -601,6 +619,7 @@ constructed values.
 
 ## Not started
 
-The language server and effects.  Certificate checking covers 34 of the 53
-modules under `tests/` and `library/`; widening the typed core to rows with
-variables and the functions on syntax trees would cover the rest.
+The language server and effects.  Certificate checking covers 36 of the 53
+modules under `tests/` and `library/`; the 13 that `mlisp` rejects are error
+tests, and widening the typed core to the functions on syntax trees would cover
+the other 4.
