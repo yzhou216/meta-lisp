@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The cache of compiled modules under `build/`, as `mlisp` keeps it on disk: a second run
-//! reads an unchanged import's files without writing them again, a damaged file is compiled
-//! again, and a project whose directory cannot be written runs as if there were no cache.
+//! reads an unchanged import's files without writing them again, an edit that keeps a
+//! module's interface rewrites only that module's files, a damaged file is compiled again, and
+//! a project whose directory cannot be written runs as if there were no cache.
 
 #![cfg(unix)]
 
@@ -49,6 +50,10 @@ impl Project {
 
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.path(name), text).expect("a project file can be written");
     }
 
     /// Runs the project's main module and returns what it printed, checking it succeeded.
@@ -108,6 +113,42 @@ fn a_second_run_reads_an_unchanged_import_from_the_cache() {
         "the edited module was not compiled"
     );
     assert_eq!(inode(&prelude), before[2]);
+}
+
+#[test]
+fn an_edit_that_keeps_the_interface_leaves_the_importers_files_alone() {
+    let project = Project::new("cutoff");
+    project.write(
+        "main.mlisp",
+        "Middle = import \"./middle\"\nmain = Middle.value\n",
+    );
+    project.write(
+        "middle.mlisp",
+        "Helper = import \"./helper\"\nvalue = Helper.twice 21\n",
+    );
+    assert_eq!(project.run(), "42\n");
+    let helper = project.path("build/helper.interface");
+    let middle = [
+        project.path("build/middle.interface"),
+        project.path("build/middle.code"),
+    ];
+    let before = (inode(&helper), middle.each_ref().map(|path| inode(path)));
+    project.write(
+        "helper.mlisp",
+        "-- One more than before\ntwice : Integer → Integer\ntwice x = 2 * x + 1\n",
+    );
+    // The importer's cached code runs against the new definition
+    assert_eq!(project.run(), "43\n");
+    assert_ne!(
+        inode(&helper),
+        before.0,
+        "the edited module was not compiled"
+    );
+    assert_eq!(
+        middle.each_ref().map(|path| inode(path)),
+        before.1,
+        "an importer that sees no change was compiled again"
+    );
 }
 
 #[test]

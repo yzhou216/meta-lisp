@@ -5,7 +5,8 @@
 //! Native code against the interpreter: each program built with `mlisp build` prints the same
 //! output and exits with the same status as under `mlisp run`, and a program that finishes
 //! leaves no object alive once its globals are released.  A second build reuses the object
-//! files of the modules whose code did not change.
+//! files of the modules whose code did not change, and an importer read from the interface
+//! cache links to the new code of a module whose interface stayed the same.
 //!
 //! The tests need `clang`, or the compiler `MLISP_CLANG` names, and the runtime library next to
 //! the `mlisp` that cargo built for them, which a build of the whole workspace makes.
@@ -365,5 +366,65 @@ fn builds_reuse_the_objects_of_unchanged_modules() {
     run("[4, 4]\n");
     let fourth = objects(&build);
     assert_eq!(changed(&third, &fourth), ["main.o", "shapes.o"]);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn an_importer_from_the_interface_cache_links_to_the_new_code_of_its_import() {
+    let directory = directory("cutoff");
+    std::fs::write(
+        directory.join("mlisp.toml"),
+        "[package]\nname = \"cutoff\"\n",
+    )
+    .expect("the manifest can be written");
+    let write = |name: &str, text: &str| {
+        std::fs::write(directory.join(name), text).expect("a module can be written")
+    };
+    write(
+        "main.mlisp",
+        "Middle = import \"middle\"\n\nmain = Middle.value\n",
+    );
+    write(
+        "middle.mlisp",
+        "Helper = import \"helper\"\n\nvalue = Helper.twice 21\n",
+    );
+    write(
+        "helper.mlisp",
+        "twice : Integer → Integer\ntwice x = x + x\n",
+    );
+    let main = directory.join("main.mlisp");
+    let executable = directory.join("main");
+    let build = directory.join("build");
+    let run = |expected: &str| {
+        let output = built(&main, &executable);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{}",
+            shown(&output)
+        );
+    };
+    run("42\n");
+    let first = objects(&build);
+    let interface = std::fs::metadata(build.join("middle.interface"))
+        .expect("the importer's interface was written")
+        .ino();
+
+    // The body changes and the scheme does not, so `middle` comes from the interface cache,
+    // and its code, which names `twice` by its symbol, calls the new definition
+    write(
+        "helper.mlisp",
+        "-- One more than double\ntwice : Integer → Integer\ntwice x = 2 * x + 1\n",
+    );
+    run("43\n");
+    let second = objects(&build);
+    assert_eq!(changed(&first, &second), ["helper.o"]);
+    assert_eq!(
+        std::fs::metadata(build.join("middle.interface"))
+            .expect("the importer's interface is still there")
+            .ino(),
+        interface,
+        "the importer was compiled again"
+    );
     let _ = std::fs::remove_dir_all(&directory);
 }
