@@ -721,6 +721,9 @@ impl Printer<'_> {
             Pattern::Wildcard(_) => Ok(atom("_")),
             Pattern::Literal(value, _) => Ok(literal(value)),
             Pattern::Group(items, span) => match items.split_first() {
+                // Parentheses around one pattern only group it, as the standard surface's
+                // `(then)` does, though formatting keeps them, since the kernel terms do
+                Some((single, [])) if self.mode == Mode::Convert => self.pattern(single),
                 Some((head, rest)) => self.led_by(
                     self.pattern(head)?,
                     rest.iter()

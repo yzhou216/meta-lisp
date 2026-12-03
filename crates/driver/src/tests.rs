@@ -1304,6 +1304,22 @@ fn formatting_keeps_aliases_as_written() {
     );
 }
 
+/// Parentheses around one pattern only group it, so a conversion to the Lisp surface leaves
+/// out those of a parameter that the standard surface writes as `(then)`.
+#[test]
+fn a_parenthesized_parameter_converts_to_lisp_without_its_parentheses() {
+    let lisp = "(define (choose flag then) (if flag then 0))\n(define main (choose True 1))\n";
+    let standard = converted(&compiled_in(Surface::Lisp, lisp), Surface::Standard);
+    assert_eq!(
+        standard,
+        "choose flag (then) = if flag then (then) else 0\nmain = choose True 1\n"
+    );
+    assert_eq!(
+        converted(&compiled_in(Surface::Standard, &standard), Surface::Lisp),
+        lisp
+    );
+}
+
 /// The pair type and the function types of a type alias are written in each surface's own
 /// spelling.
 #[test]
