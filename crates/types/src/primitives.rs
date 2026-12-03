@@ -5,8 +5,7 @@
 //! The types of the kernel's primitives and constructors.
 
 use imbl::HashMap;
-use meta_lisp_kernel::{ConstructorId, KernelConstructor, KernelType, Primitive};
-use meta_lisp_tree::Symbol;
+use meta_lisp_kernel::{ConstructorId, KernelConstructor, Primitive};
 
 use crate::types::{Scheme, Type, TypeVariable};
 
@@ -55,13 +54,6 @@ pub(crate) fn primitive_scheme(primitive: Primitive) -> Scheme {
         Primitive::Introduce => monomorphic(vec![Type::tree(), Type::tree()], Type::tree()),
         Primitive::Render => monomorphic(vec![Type::tree()], string()),
     }
-}
-
-/// The fields of `%integer`, `%float` or `%string` and their types.
-pub(crate) fn record_of_primitives(record: KernelType) -> Vec<(Symbol, Scheme)> {
-    Primitive::of_record(record)
-        .map(|(primitive, field)| (Symbol::from(field), primitive_scheme(primitive)))
-        .collect()
 }
 
 /// The types of the kernel's list and syntax tree constructors.

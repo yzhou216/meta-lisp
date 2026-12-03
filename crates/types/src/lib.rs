@@ -7,7 +7,9 @@
 //! polymorphic recursion where a signature is written.  The language is pure, so every `let`
 //! generalizes and there is no value restriction.
 
+mod certificate;
 mod convert;
+mod elaboration;
 mod infer;
 mod primitives;
 mod state;
@@ -19,17 +21,19 @@ use meta_lisp_kernel::Target;
 use meta_lisp_resolver::ResolvedModule;
 use meta_lisp_tree::Symbol;
 
+pub use elaboration::Elaboration;
 pub use infer::Environment;
 pub use types::{Constant, Row, Scheme, Type, TypeVariable};
 
 use crate::{infer::Checker, primitives::primitive_scheme, state::State};
 
-/// The types a module adds: its environment after its top-level groups, and the types of the
-/// fields of its record.
+/// The types a module adds: its environment after its top-level groups, the types of the
+/// fields of its record, and its elaboration, which `mlisp expand --typed` prints.
 #[derive(Clone, Debug)]
 pub struct ModuleTypes {
     pub environment: Environment,
     pub record: OrdMap<Symbol, Scheme>,
+    pub elaboration: Elaboration,
 }
 
 /// The environment every module starts from: the kernel's constructors.
@@ -49,11 +53,25 @@ pub fn check_module(
     let checker = Checker {
         bindings: &module.bindings,
     };
-    let (environment, state) = module.groups.iter().try_fold(
-        (environment.clone(), State::default()),
-        |(environment, state), group| checker.group(group, &environment, 0, state),
+    let (inner, groups, state) = module.groups.iter().try_fold(
+        (environment.clone(), Vec::new(), State::default()),
+        |(inner, groups, state), group| {
+            let (inner, typed, state) = checker.group(group, &inner, 0, state)?;
+            Ok::<_, Box<meta_lisp_diagnostics::Diagnostic>>((
+                inner,
+                groups.into_iter().chain([typed]).collect::<Vec<_>>(),
+                state,
+            ))
+        },
     )?;
-    let _ = checker.infer(&module.body, &environment, 0, state)?;
+    let (_, body, state) = checker.infer(&module.body, &inner, 0, state)?;
+    let elaboration = Elaboration {
+        groups: groups.into(),
+        body: body.into(),
+        state,
+        environment: environment.clone(),
+    };
+    let environment = inner;
     let record = exports
         .iter()
         .filter_map(|(name, target)| {
@@ -78,5 +96,6 @@ pub fn check_module(
     Ok(ModuleTypes {
         environment,
         record,
+        elaboration,
     })
 }

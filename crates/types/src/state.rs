@@ -489,27 +489,43 @@ impl State {
 
     /// A scheme's body with fresh variables for its quantified ones.
     pub(crate) fn instantiate(self, scheme: &Scheme, level: u32) -> (Type, State) {
-        let (mapping, state) = scheme.quantified.iter().fold(
-            (std::collections::HashMap::new(), self),
-            |(mapping, state), (variable, admits)| {
-                let (fresh, state) = state.fresh_variable(level);
-                let state = if *admits {
-                    State {
-                        equality: state.equality.update(fresh),
-                        ..state
-                    }
-                } else {
-                    state
-                };
-                let mut mapping = mapping;
-                mapping.insert(*variable, fresh);
-                (mapping, state)
-            },
-        );
+        let (type_, _, state) = self.instantiation(scheme, level);
+        (type_, state)
+    }
+
+    /// A scheme's body with fresh variables for its quantified ones, and those variables in
+    /// the order the scheme quantifies them, which an elaborated use records.
+    pub(crate) fn instantiation(self, scheme: &Scheme, level: u32) -> (Type, Vec<Type>, State) {
+        let (fresh, state) =
+            scheme
+                .quantified
+                .iter()
+                .fold((Vec::new(), self), |(fresh, state), (_, admits)| {
+                    let (variable, state) = state.fresh_variable(level);
+                    let state = if *admits {
+                        State {
+                            equality: state.equality.update(variable),
+                            ..state
+                        }
+                    } else {
+                        state
+                    };
+                    (
+                        fresh.into_iter().chain([variable]).collect::<Vec<_>>(),
+                        state,
+                    )
+                });
+        let mapping: std::collections::HashMap<TypeVariable, TypeVariable> = scheme
+            .quantified
+            .iter()
+            .map(|(variable, _)| *variable)
+            .zip(fresh.iter().copied())
+            .collect();
         (
             replace(&scheme.body, &|variable| {
                 mapping.get(&variable).map(|fresh| Type::Variable(*fresh))
             }),
+            fresh.into_iter().map(Type::Variable).collect(),
             state,
         )
     }

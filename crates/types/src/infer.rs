@@ -9,15 +9,16 @@ use std::{collections::HashMap as StandardMap, sync::Arc};
 use imbl::{HashMap, OrdMap};
 use meta_lisp_diagnostics::{Diagnostic, Span};
 use meta_lisp_kernel::{
-    BindingTable, ConstructorId, DataDeclaration, KernelType, Literal, ModuleId, Resolution,
-    TypeId, TypeTarget, VariableId,
+    BindingTable, ConstructorId, DataDeclaration, KernelType, Literal, ModuleId, Primitive,
+    Resolution, TypeId, TypeTarget, VariableId,
 };
 use meta_lisp_resolver::{Clause, Group, Lambda, Pattern, Term};
 use meta_lisp_tree::Symbol;
 
 use crate::{
     convert::{Conversion, Names, Unbound},
-    primitives::{primitive_scheme, record_of_primitives},
+    elaboration::{Typed, TypedClause, TypedDefinition, TypedGroup, TypedLambda},
+    primitives::primitive_scheme,
     state::{Admission, Inferred, State},
     types::{Constant, Scheme, Type, TypeVariable},
 };
@@ -124,16 +125,28 @@ impl Checker<'_> {
         state.unify(expected, found, &environment.admission, span)
     }
 
+    /// A term's type and its elaboration.
     pub(crate) fn infer(
         &self,
         term: &Term,
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Inferred<Type> {
+    ) -> Elaborated {
         match term {
             Term::Variable { id, name, span } => match environment.values.get(id) {
-                Some(scheme) => Ok(state.instantiate(scheme, level)),
+                Some(scheme) => {
+                    let (type_, instantiation, state) = state.instantiation(scheme, level);
+                    Ok((
+                        type_,
+                        Typed::Variable {
+                            id: *id,
+                            name: name.clone(),
+                            instantiation,
+                        },
+                        state,
+                    ))
+                }
                 None => Err(error(
                     "internal",
                     format!("`{name}` has no type"),
@@ -141,16 +154,24 @@ impl Checker<'_> {
                 )),
             },
             Term::Constructor(info, span) => match environment.constructors.get(&info.id) {
-                Some(scheme) => Ok(state.instantiate(scheme, level)),
+                Some(scheme) => {
+                    let (type_, instantiation, state) = state.instantiation(scheme, level);
+                    Ok((
+                        type_,
+                        Typed::Constructor {
+                            info: info.clone(),
+                            instantiation,
+                        },
+                        state,
+                    ))
+                }
                 None => Err(error(
                     "internal",
                     format!("the constructor `{}` has no type", info.name),
                     span.as_ref(),
                 )),
             },
-            Term::Primitive(primitive, _) => {
-                Ok(state.instantiate(&primitive_scheme(*primitive), level))
-            }
+            Term::Primitive(primitive, _) => Ok(self.primitive(*primitive, level, state)),
             Term::PrimitiveRecord(record) => Ok(self.primitive_record(*record, level, state)),
             Term::Module(id) => {
                 let fields = environment.modules.get(id).cloned().unwrap_or_default();
@@ -164,29 +185,35 @@ impl Checker<'_> {
                                 state,
                             )
                         });
-                Ok((Type::record(fields, None), state))
+                Ok((Type::record(fields, None), Typed::Module(id.clone()), state))
             }
-            Term::Literal(literal, _) => Ok((literal_type(literal), state)),
+            Term::Literal(literal, _) => Ok((
+                literal_type(literal),
+                Typed::Literal(literal.clone()),
+                state,
+            )),
             Term::Apply {
                 function,
                 arguments,
                 ..
             } => {
-                let (function_type, state) = self.infer(function, environment, level, state)?;
-                arguments
+                let (function_type, typed_function, state) =
+                    self.infer(function, environment, level, state)?;
+                let (result, typed_arguments, state) = arguments
                     .iter()
-                    .try_fold((function_type, state), |(function_type, state), argument| {
-                        let (argument_type, state) = self.infer(argument, environment, level, state)?;
+                    .try_fold((function_type, Vec::new(), state), |(function_type, typed_arguments, state), argument| {
+                        let (argument_type, typed_argument, state) = self.infer(argument, environment, level, state)?;
+                        let typed_arguments = typed_arguments.into_iter().chain([typed_argument]).collect::<Vec<_>>();
                         match state.shallow(&function_type) {
                             Type::Arrow(parameter, result) => {
                                 let state = self.unify(&parameter, &argument_type, environment, argument.span(), state)?;
-                                Ok(((*result).clone(), state))
+                                Ok(((*result).clone(), typed_arguments, state))
                             }
                             Type::Variable(_) => {
                                 let (result, state) = state.fresh(level);
                                 let expected = Type::arrow(argument_type.clone(), result.clone());
                                 let state = self.unify(&expected, &function_type, environment, function.span(), state)?;
-                                Ok((result, state))
+                                Ok((result, typed_arguments, state))
                             }
                             other => Err(error(
                                 "not-a-function",
@@ -194,31 +221,51 @@ impl Checker<'_> {
                                 function.span(),
                             )),
                         }
-                    })
+                    })?;
+                Ok((
+                    result,
+                    Typed::Apply {
+                        function: Arc::new(typed_function),
+                        arguments: typed_arguments.into(),
+                    },
+                    state,
+                ))
             }
             Term::Lambda(lambda) => self.lambda(lambda, environment, level, state),
             Term::Let { groups, body } => {
-                let (environment, state) = groups.iter().try_fold(
-                    (environment.clone(), state),
-                    |(environment, state), group| self.group(group, &environment, level, state),
-                )?;
-                self.infer(body, &environment, level, state)
-            }
-            Term::Record { fields, .. } => {
-                let (fields, state) = fields.iter().try_fold(
-                    (Vec::new(), state),
-                    |(fields, state), (label, value)| {
-                        let (field, state) = self.infer(value, environment, level, state)?;
+                let (environment, typed_groups, state) = groups.iter().try_fold(
+                    (environment.clone(), Vec::new(), state),
+                    |(environment, typed_groups, state), group| {
+                        let (environment, typed_group, state) =
+                            self.group(group, &environment, level, state)?;
                         Ok::<_, Box<Diagnostic>>((
-                            fields
+                            environment,
+                            typed_groups
                                 .into_iter()
-                                .chain([(label.clone(), field)])
+                                .chain([typed_group])
                                 .collect::<Vec<_>>(),
                             state,
                         ))
                     },
                 )?;
-                Ok((Type::record(fields, None), state))
+                let (type_, typed_body, state) = self.infer(body, &environment, level, state)?;
+                Ok((
+                    type_,
+                    Typed::Let {
+                        groups: typed_groups.into(),
+                        body: Arc::new(typed_body),
+                    },
+                    state,
+                ))
+            }
+            Term::Record { fields, .. } => {
+                let (fields, typed_fields, state) =
+                    self.labeled(fields, environment, level, state)?;
+                Ok((
+                    Type::record(fields, None),
+                    Typed::Record(typed_fields.into()),
+                    state,
+                ))
             }
             Term::Field {
                 record,
@@ -230,49 +277,72 @@ impl Checker<'_> {
                 fields,
                 span,
             } => {
-                let (record_type, state) = self.infer(record, environment, level, state)?;
-                let (fields, state) = fields.iter().try_fold(
-                    (Vec::new(), state),
-                    |(fields, state), (label, value)| {
-                        let (field, state) = self.infer(value, environment, level, state)?;
-                        Ok::<_, Box<Diagnostic>>((
-                            fields
-                                .into_iter()
-                                .chain([(label.clone(), field)])
-                                .collect::<Vec<_>>(),
-                            state,
-                        ))
-                    },
-                )?;
+                let (record_type, typed_record, state) =
+                    self.infer(record, environment, level, state)?;
+                let (fields, typed_fields, state) =
+                    self.labeled(fields, environment, level, state)?;
                 let (rest, state) = state.fresh_variable(level);
                 let expected = Type::record(fields, Some(rest));
                 let state =
                     self.unify(&expected, &record_type, environment, span.as_ref(), state)?;
-                Ok((record_type, state))
+                Ok((
+                    record_type,
+                    Typed::Update {
+                        record: Arc::new(typed_record),
+                        fields: typed_fields.into(),
+                    },
+                    state,
+                ))
             }
+            // The annotation only constrains the type, which the elaboration carries anyway
             Term::Annotate {
                 term,
                 annotation,
                 span,
             } => {
-                let (found, state) = self.infer(term, environment, level, state)?;
+                let (found, typed, state) = self.infer(term, environment, level, state)?;
                 let (expected, state) = self.annotation(annotation, environment, level, state)?;
                 let state = self.unify(&expected, &found, environment, span.as_ref(), state)?;
-                Ok((expected, state))
+                Ok((expected, typed, state))
             }
-            Term::Quote { splices, .. } => {
-                let state = splices.iter().try_fold(state, |state, splice| {
-                    let (found, state) = self.infer(splice, environment, level, state)?;
-                    self.unify(&Type::tree(), &found, environment, splice.span(), state)
-                })?;
-                Ok((Type::tree(), state))
+            Term::Quote {
+                template, splices, ..
+            } => {
+                let (typed_splices, state) = splices.iter().try_fold(
+                    (Vec::new(), state),
+                    |(typed_splices, state), splice| {
+                        let (found, typed_splice, state) =
+                            self.infer(splice, environment, level, state)?;
+                        let state =
+                            self.unify(&Type::tree(), &found, environment, splice.span(), state)?;
+                        Ok::<_, Box<Diagnostic>>((
+                            typed_splices
+                                .into_iter()
+                                .chain([typed_splice])
+                                .collect::<Vec<_>>(),
+                            state,
+                        ))
+                    },
+                )?;
+                Ok((
+                    Type::tree(),
+                    Typed::Quote {
+                        template: template.clone(),
+                        splices: typed_splices.into(),
+                    },
+                    state,
+                ))
             }
             Term::Delay(inner) => {
-                let (inner, state) = self.infer(inner, environment, level, state)?;
-                Ok((Type::Lazy(Arc::new(inner)), state))
+                let (inner, typed, state) = self.infer(inner, environment, level, state)?;
+                Ok((
+                    Type::Lazy(Arc::new(inner)),
+                    Typed::Delay(Arc::new(typed)),
+                    state,
+                ))
             }
             Term::Force(inner) => {
-                let (found, state) = self.infer(inner, environment, level, state)?;
+                let (found, typed, state) = self.infer(inner, environment, level, state)?;
                 let (value, state) = state.fresh(level);
                 let state = self.unify(
                     &Type::Lazy(Arc::new(value.clone())),
@@ -281,25 +351,78 @@ impl Checker<'_> {
                     inner.span(),
                     state,
                 )?;
-                Ok((value, state))
+                Ok((value, Typed::Force(Arc::new(typed)), state))
             }
         }
     }
 
-    fn primitive_record(&self, record: KernelType, level: u32, state: State) -> (Type, State) {
-        record_of_primitives(record)
-            .into_iter()
-            .fold((Vec::new(), state), |(fields, state), (label, scheme)| {
-                let (field, state) = state.instantiate(&scheme, level);
-                (
-                    fields
+    /// The types and elaborations of labeled terms, as a record or an update holds them.
+    fn labeled(
+        &self,
+        fields: &[(Symbol, Term)],
+        environment: &Environment,
+        level: u32,
+        state: State,
+    ) -> Result<LabeledTypes, Box<Diagnostic>> {
+        fields.iter().try_fold(
+            (Vec::new(), Vec::new(), state),
+            |(types, typed, state), (label, value)| {
+                let (field, typed_field, state) = self.infer(value, environment, level, state)?;
+                Ok((
+                    types.into_iter().chain([(label.clone(), field)]).collect(),
+                    typed
                         .into_iter()
-                        .chain([(label, field)])
+                        .chain([(label.clone(), typed_field)])
+                        .collect(),
+                    state,
+                ))
+            },
+        )
+    }
+
+    fn primitive(&self, primitive: Primitive, level: u32, state: State) -> (Type, Typed, State) {
+        let (type_, instantiation, state) =
+            state.instantiation(&primitive_scheme(primitive), level);
+        (
+            type_,
+            Typed::Primitive {
+                primitive,
+                instantiation,
+            },
+            state,
+        )
+    }
+
+    /// The record `%integer`, `%float` or `%string` as a value, elaborated as a record of its
+    /// primitives.
+    fn primitive_record(
+        &self,
+        record: KernelType,
+        level: u32,
+        state: State,
+    ) -> (Type, Typed, State) {
+        let (types, typed, state) = Primitive::of_record(record).fold(
+            (Vec::new(), Vec::new(), state),
+            |(types, typed, state), (primitive, label)| {
+                let (field, typed_field, state) = self.primitive(primitive, level, state);
+                (
+                    types
+                        .into_iter()
+                        .chain([(Symbol::from(label), field)])
+                        .collect::<Vec<_>>(),
+                    typed
+                        .into_iter()
+                        .chain([(Symbol::from(label), typed_field)])
                         .collect::<Vec<_>>(),
                     state,
                 )
-            })
-            .pipe(|(fields, state)| (Type::record(fields, None), state))
+            },
+        );
+        (
+            Type::record(types, None),
+            Typed::Record(typed.into()),
+            state,
+        )
     }
 
     fn field(
@@ -310,7 +433,7 @@ impl Checker<'_> {
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Inferred<Type> {
+    ) -> Elaborated {
         let missing = |owner: &str| {
             error(
                 "missing-field",
@@ -324,20 +447,38 @@ impl Checker<'_> {
                 .modules
                 .get(module)
                 .and_then(|fields| fields.get(label))
-                .map(|scheme| state.clone().instantiate(scheme, level))
+                .map(|scheme| {
+                    let (type_, instantiation, state) = state.clone().instantiation(scheme, level);
+                    (
+                        type_,
+                        Typed::ModuleField {
+                            module: module.clone(),
+                            label: label.clone(),
+                            instantiation,
+                        },
+                        state,
+                    )
+                })
                 .ok_or_else(|| missing(&format!("the module `{module}`"))),
-            Term::PrimitiveRecord(kernel) => record_of_primitives(*kernel)
-                .into_iter()
-                .find(|(field, _)| field == label)
-                .map(|(_, scheme)| state.clone().instantiate(&scheme, level))
+            Term::PrimitiveRecord(kernel) => Primitive::of_record(*kernel)
+                .find(|(_, field)| *field == &**label)
+                .map(|(primitive, _)| self.primitive(primitive, level, state.clone()))
                 .ok_or_else(|| missing(kernel.name())),
             _ => {
-                let (record_type, state) = self.infer(record, environment, level, state)?;
+                let (record_type, typed_record, state) =
+                    self.infer(record, environment, level, state)?;
                 let (field, state) = state.fresh(level);
                 let (rest, state) = state.fresh_variable(level);
                 let expected = Type::record([(label.clone(), field.clone())], Some(rest));
                 let state = self.unify(&expected, &record_type, environment, span, state)?;
-                Ok((field, state))
+                Ok((
+                    field,
+                    Typed::Field {
+                        record: Arc::new(typed_record),
+                        label: label.clone(),
+                    },
+                    state,
+                ))
             }
         }
     }
@@ -348,7 +489,7 @@ impl Checker<'_> {
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Inferred<Type> {
+    ) -> Elaborated {
         let (parameters, state) =
             (0..lambda.arity).fold((Vec::new(), state), |(parameters, state), _| {
                 let (parameter, state) = state.fresh(level);
@@ -361,10 +502,27 @@ impl Checker<'_> {
                 )
             });
         let (result, state) = state.fresh(level);
-        let state = lambda.clauses.iter().try_fold(state, |state, clause| {
-            self.clause(clause, &parameters, &result, environment, level, state)
-        })?;
-        Ok((Type::function(parameters, result), state))
+        let (clauses, state) =
+            lambda
+                .clauses
+                .iter()
+                .try_fold((Vec::new(), state), |(clauses, state), clause| {
+                    let (typed, state) =
+                        self.clause(clause, &parameters, &result, environment, level, state)?;
+                    Ok::<_, Box<Diagnostic>>((
+                        clauses.into_iter().chain([typed]).collect::<Vec<_>>(),
+                        state,
+                    ))
+                })?;
+        Ok((
+            Type::function(parameters.clone(), result.clone()),
+            Typed::Lambda(Arc::new(TypedLambda {
+                parameters,
+                result,
+                clauses,
+            })),
+            state,
+        ))
     }
 
     fn clause(
@@ -375,7 +533,7 @@ impl Checker<'_> {
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Result<State, Box<Diagnostic>> {
+    ) -> Inferred<TypedClause> {
         let (variables, state) = clause.patterns.iter().zip(parameters).try_fold(
             (Vec::new(), state),
             |(variables, state), (pattern, parameter)| {
@@ -390,10 +548,11 @@ impl Checker<'_> {
             },
         )?;
         let inner = environment.with_variables(&variables);
-        let (inner, state) = match &clause.guard {
-            None => (inner, state),
+        let (inner, guard, state) = match &clause.guard {
+            None => (inner, None, state),
             Some(guard) => {
-                let (guard_type, state) = self.infer(&guard.expression, &inner, level, state)?;
+                let (guard_type, typed_guard, state) =
+                    self.infer(&guard.expression, &inner, level, state)?;
                 let (pattern_type, bound, state) =
                     self.pattern(&guard.pattern, environment, level, state)?;
                 let state = self.unify(
@@ -403,11 +562,23 @@ impl Checker<'_> {
                     guard.expression.span(),
                     state,
                 )?;
-                (inner.with_variables(&bound), state)
+                (
+                    inner.with_variables(&bound),
+                    Some((typed_guard, guard.pattern.clone())),
+                    state,
+                )
             }
         };
-        let (body, state) = self.infer(&clause.body, &inner, level, state)?;
-        self.unify(result, &body, environment, clause.body.span(), state)
+        let (body, typed_body, state) = self.infer(&clause.body, &inner, level, state)?;
+        let state = self.unify(result, &body, environment, clause.body.span(), state)?;
+        Ok((
+            TypedClause {
+                patterns: clause.patterns.clone(),
+                guard,
+                body: typed_body,
+            },
+            state,
+        ))
     }
 
     /// A pattern's type and the variables it binds.
@@ -639,14 +810,27 @@ impl Checker<'_> {
     }
 
     /// Infers a recursive group and adds its definitions to the environment, generalized.
+    /// The elaborated group holds the constructors it declares and its definitions in the
+    /// order of their dependencies.
     pub(crate) fn group(
         &self,
         group: &Group,
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Result<(Environment, State), Box<Diagnostic>> {
+    ) -> Result<(Environment, TypedGroup, State), Box<Diagnostic>> {
         let (environment, state) = self.data(&group.data, environment, state)?;
+        let constructors = group
+            .data
+            .iter()
+            .flat_map(|declaration| declaration.constructors.iter())
+            .filter_map(|constructor| {
+                environment
+                    .constructors
+                    .get(&constructor.info.id)
+                    .map(|scheme| (constructor.info.clone(), scheme.clone()))
+            })
+            .collect();
         let inner = level + 1;
         let (signatures, state) = group.signatures.iter().try_fold(
             (StandardMap::new(), state),
@@ -683,11 +867,32 @@ impl Checker<'_> {
             .fold(environment, |environment, (id, (scheme, _, _))| {
                 environment.with_value(*id, scheme.clone())
             });
-        dependency_components(&definitions, &signatures)
-            .iter()
-            .try_fold((environment, state), |(environment, state), component| {
-                self.component(component, &signatures, &environment, level, state)
-            })
+        let (environment, typed_definitions, state) =
+            dependency_components(&definitions, &signatures)
+                .iter()
+                .try_fold(
+                    (environment, Vec::new(), state),
+                    |(environment, typed_definitions, state), component| {
+                        let (environment, typed, state) =
+                            self.component(component, &signatures, &environment, level, state)?;
+                        Ok::<_, Box<Diagnostic>>((
+                            environment,
+                            typed_definitions
+                                .into_iter()
+                                .chain(typed)
+                                .collect::<Vec<_>>(),
+                            state,
+                        ))
+                    },
+                )?;
+        Ok((
+            environment,
+            TypedGroup {
+                constructors,
+                definitions: typed_definitions,
+            },
+            state,
+        ))
     }
 
     /// Infers definitions that depend on each other, and generalizes them together.
@@ -698,7 +903,7 @@ impl Checker<'_> {
         environment: &Environment,
         level: u32,
         state: State,
-    ) -> Result<(Environment, State), Box<Diagnostic>> {
+    ) -> Result<(Environment, Vec<TypedDefinition>, State), Box<Diagnostic>> {
         let environment = environment.clone();
         let inner = level + 1;
         let (assumed, state) = definitions.iter().fold(
@@ -728,8 +933,9 @@ impl Checker<'_> {
                         (None, None) => recursive,
                     }
                 });
-        let (state, rigid_checks) = definitions.iter().try_fold((state, Vec::new()), |(state, rigid_checks), definition| {
-            let (found, state) = self.infer(&definition.value, &recursive, inner, state)?;
+        let (state, rigid_checks, values) = definitions.iter().try_fold((state, Vec::new(), Vec::new()), |(state, rigid_checks, values), definition| {
+            let (found, typed, state) = self.infer(&definition.value, &recursive, inner, state)?;
+            let values = values.into_iter().chain([typed]).collect::<Vec<_>>();
             match (signatures.get(&definition.id), assumed.get(&definition.id)) {
                 (Some((scheme, names, span)), _) => {
                     let (expected, rigids, state) = state.skolemize(scheme, names);
@@ -741,26 +947,29 @@ impl Checker<'_> {
                                 definition.name
                             )))
                         })?;
-                    Ok::<_, Box<Diagnostic>>((state, rigid_checks.into_iter().chain([(definition.id, rigids)]).collect::<Vec<_>>()))
+                    Ok::<_, Box<Diagnostic>>((state, rigid_checks.into_iter().chain([(definition.id, rigids)]).collect::<Vec<_>>(), values))
                 }
                 (None, Some(assumption)) => {
                     let state = self.unify(assumption, &found, &environment, definition.span.as_ref(), state)?;
-                    Ok((state, rigid_checks))
+                    Ok((state, rigid_checks, values))
                 }
-                (None, None) => Ok((state, rigid_checks)),
+                (None, None) => Ok((state, rigid_checks, values)),
             }
         })?;
+        let rigids_of = |id: VariableId| {
+            rigid_checks
+                .iter()
+                .find(|(checked, _)| *checked == id)
+                .map(|(_, rigids)| rigids.clone())
+                .unwrap_or_default()
+        };
         let generalized = definitions
             .iter()
             .fold(environment, |generalized, definition| {
                 match (signatures.get(&definition.id), assumed.get(&definition.id)) {
                     (Some((scheme, _, _)), _) => {
                         // A signature variable the definition compares requires equality
-                        let rigids = rigid_checks
-                            .iter()
-                            .find(|(id, _)| *id == definition.id)
-                            .map(|(_, rigids)| rigids.clone())
-                            .unwrap_or_default();
+                        let rigids = rigids_of(definition.id);
                         let quantified = scheme
                             .quantified
                             .iter()
@@ -785,9 +994,31 @@ impl Checker<'_> {
                     (None, None) => generalized,
                 }
             });
-        Ok((generalized, state))
+        let typed = definitions
+            .iter()
+            .zip(values)
+            .filter_map(|(definition, value)| {
+                generalized
+                    .values
+                    .get(&definition.id)
+                    .map(|scheme| TypedDefinition {
+                        id: definition.id,
+                        name: definition.name.clone(),
+                        scheme: scheme.clone(),
+                        rigids: rigids_of(definition.id),
+                        value,
+                    })
+            })
+            .collect();
+        Ok((generalized, typed, state))
     }
 }
+
+/// The types of labeled terms with their labels, their elaborations, and the state after them.
+type LabeledTypes = (Vec<(Symbol, Type)>, Vec<(Symbol, Typed)>, State);
+
+/// A term's type, its elaboration, and the state after it.
+pub(crate) type Elaborated = Result<(Type, Typed, State), Box<Diagnostic>>;
 
 /// The scheme of each definition with a signature, the names of its variables, and where
 /// the signature is.
@@ -969,12 +1200,3 @@ fn admits_equality(type_: &Type, admission: &Admission) -> bool {
             .all(|field| admits_equality(field, admission)),
     }
 }
-
-/// `value.pipe(f)` is `f(value)`, which keeps a chain readable.
-trait Pipe: Sized {
-    fn pipe<T>(self, function: impl FnOnce(Self) -> T) -> T {
-        function(self)
-    }
-}
-
-impl<T> Pipe for T {}
