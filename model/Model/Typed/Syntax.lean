@@ -93,6 +93,9 @@ inductive Pattern where
   | text (value : String)
   | constructor (name : String) (arguments : List Pattern)
   | as (name : String) (pattern : Pattern)
+  /-- A pattern that matches when one of its alternatives does, the first that matches
+  winning; the core admits alternatives that bind no names -/
+  | or (alternatives : List Pattern)
   deriving Repr, Inhabited
 
 mutual

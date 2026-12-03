@@ -37,6 +37,7 @@ mutual
       .constructor ((constructorInfo data name).getD { name, arity := arguments.length, index := 0 })
         (Pattern.eraseAll data arguments)
     | .as name pattern => .as name (pattern.erase data)
+    | .or alternatives => .or (Pattern.eraseAll data alternatives)
 
   def Pattern.eraseAll (data : List DataType) : List Pattern → List Model.Pattern
     | [] => []

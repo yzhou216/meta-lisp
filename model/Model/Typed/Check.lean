@@ -196,7 +196,17 @@ mutual
       | _ => none
     | .as name pattern, type =>
       (patternBindings context pattern type).map ((name, .mono type) :: ·)
+    | .or alternatives, type =>
+      if alternativesMatch context alternatives type then some [] else none
     | _, _ => none
+
+  /-- Whether each alternative of an or-pattern can match a value of `type` and binds no
+  names. -/
+  def alternativesMatch (context : Context) : List Pattern → Ty → Bool
+    | [], _ => true
+    | alternative :: alternatives, type =>
+      decide (patternBindings context alternative type = some []) &&
+        alternativesMatch context alternatives type
 
   /-- The names that patterns bind when they match values of the given types in order. -/
   def patternsBindings (context : Context) :

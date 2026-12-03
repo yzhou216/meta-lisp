@@ -257,6 +257,38 @@ mutual
           simp only [innerMatch, Option.map_some, Option.some.injEq] at found
           subst found
           exact .cons typed.mono (matchPattern_typed same pattern type value inner typed innerMatch)
+    | .or alternatives, type, value, _, _, bound, typed, found => by
+      simp only [patternBindings] at bound
+      split at bound
+      · rename_i matching
+        simp only [Option.some.injEq] at bound
+        subst bound
+        simp only [Pattern.erase, Model.matchPattern] at found
+        exact matchFirst_typed same alternatives type value matching typed found
+      · contradiction
+
+  /-- Alternatives that bind no names, of which one matches a value of their type, bind
+  nothing. -/
+  theorem matchFirst_typed {data : List DataType} {context : Context} (same : context.data = data) :
+      (alternatives : List Pattern) → (type : Ty) → (value : Model.Value) →
+      {matched : Model.Environment} →
+      alternativesMatch context alternatives type = true →
+      ValueHasType data value type →
+      Model.matchFirst (Pattern.eraseAll data alternatives) value = some matched →
+      EnvironmentHasType data matched []
+    | [], _, _, _, _, _, found => by
+      simp [Pattern.eraseAll, Model.matchFirst] at found
+    | alternative :: alternatives, type, value, _, matching, typed, found => by
+      simp only [alternativesMatch, Bool.and_eq_true, decide_eq_true_eq] at matching
+      simp only [Pattern.eraseAll, Model.matchFirst] at found
+      cases first : Model.matchPattern (alternative.erase data) value with
+      | some firstMatched =>
+        simp only [first, Option.orElse_some, Option.some.injEq] at found
+        subst found
+        exact matchPattern_typed same alternative type value matching.1 typed first
+      | none =>
+        simp only [first, Option.orElse_none] at found
+        exact matchFirst_typed same alternatives type value matching.2 typed found
 
   /-- Well-typed patterns that match values of their types bind values of their bindings'
   types. -/

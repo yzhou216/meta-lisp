@@ -1027,6 +1027,32 @@ mutual
           patternBindings_substitute substitution same wellFormed pattern type inner
         exact ⟨_, by simp [patternBindings, imagesBound],
           .cons (SchemeImage.mono substitution type) related⟩
+    | .or alternatives, type, _, bound => by
+      simp only [patternBindings] at bound
+      split at bound
+      · rename_i matching
+        simp only [Option.some.injEq] at bound
+        subst bound
+        refine ⟨[], ?_, .nil⟩
+        simp only [patternBindings,
+          alternativesMatch_substitute substitution same wellFormed alternatives type matching,
+          ite_true]
+      · contradiction
+
+  theorem alternativesMatch_substitute {context image : Context}
+      (substitution : List (String × Ty)) (same : image.data = context.data)
+      (wellFormed : dataWellFormed context.data = true) :
+      (alternatives : List Pattern) → (type : Ty) →
+      alternativesMatch context alternatives type = true →
+      alternativesMatch image alternatives (type.substitute substitution) = true
+    | [], _, _ => by simp [alternativesMatch]
+    | alternative :: alternatives, type, matching => by
+      simp only [alternativesMatch, Bool.and_eq_true, decide_eq_true_eq] at matching ⊢
+      obtain ⟨images, imagesBound, related⟩ :=
+        patternBindings_substitute substitution same wellFormed alternative type matching.1
+      cases related
+      exact ⟨imagesBound,
+        alternativesMatch_substitute substitution same wellFormed alternatives type matching.2⟩
 
   theorem patternsBindings_substitute {context image : Context}
       (substitution : List (String × Ty)) (same : image.data = context.data)
