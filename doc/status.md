@@ -31,7 +31,7 @@ describe the target, and the entries below say what the code does today.
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
-| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) |
+| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1), and an explicitly typed core whose checker type checks what `mlisp expand --typed` prints for every module it covers (certificate checking, part of L2) |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface. The
 programs that the milestones name are files under `tests/`, in the suites `kernel`, `standard`,
@@ -203,7 +203,8 @@ standard form needs the printer's parentheses; `PROPTEST_CASES` sets how many.
   surface. Opening `lisp/notation` in a standard-surface file is dropped from the output, so a
   mixed file converts to one surface.
 - **No checking.** `mlisp convert` and `mlisp expand` only expand the file, so they do not run
-  it, and they convert a program with a type error as it is.
+  it, and they convert a program with a type error as it is. `mlisp expand --typed` resolves
+  and type checks the file, but does not run it either.
 
 ### Lisp surface
 
@@ -321,14 +322,16 @@ over ten million.
 `model/` reads what `mlisp expand` prints for a module, evaluates it, and prints `main` as
 `mlisp run` does. `model/differential.sh` runs every program under `tests/kernel/` three ways,
 under `mlisp run`, as the executable `mlisp build` makes and in the model, and compares the
-values, the exit statuses and the messages of aborts, which is milestone L3; the flake's `model`
-check builds the model with Lake and runs it.
+values, the exit statuses and the messages of aborts, which is milestone L3. `model --typed`
+reads what `mlisp expand --typed` prints and type checks it, and `model/certificates.sh` does
+that for every module under `tests/` and `library/`. The flake's `model` check builds the model
+with Lake and runs both scripts.
 
 - **No `cargo xtask model`.** The flake check and the script take its place, and there is no
   `xtask` crate.
-- **Untyped terms.** The model reads the expanded terms before resolution and typing, as
-  [implementation](implementation.md#kernel-model-in-lean) plans for L1. There is no
-  `mlisp expand --typed` yet, so no certificate checking.
+- **Untyped terms for evaluation.** The evaluator reads the expanded terms before resolution
+  and typing, as [implementation](implementation.md#kernel-model-in-lean) plans for L1; only
+  the certificate check reads the typed terms.
 - **No floats.** A float literal is an error. The untyped terms that `mlisp expand` prints come
   before the resolver's `Lazy` elaboration, so a `%lazy` parameter is evaluated eagerly there;
   the evaluator has `delay` and `force` for the typed terms that erase to it.
@@ -350,8 +353,7 @@ check builds the model with Lake and runs it.
   computes is a value of each instance, and a function of a group runs, at each instance, clauses
   that erase to the ones the group keeps. The build fails if a proof uses anything beyond Lean's
   standard axioms. Rows with variables, floats, the equality admission of data types, syntax
-  trees and modules are not in the core yet, and `mlisp expand --typed` and certificate checking
-  are still to come.
+  trees and modules are not in the core yet.
 - **Generalization and well-formed data.** The typing relation and the checker let a definition
   generalize only type variables that are not free in its context, as Hindley and Milner's
   system does. Without the condition the checker accepted a program that gets stuck: inside
@@ -361,6 +363,25 @@ check builds the model with Lake and runs it.
   (`dataWellFormed`); a field of another variable would let a pattern give the value it binds
   any type. Certificate checking must check both, and `mlisp expand --typed` must name a
   definition's generalized variables apart from the variables its context fixes.
+- **Certificate checking.** `mlisp expand --typed` prints a module's elaboration after `Lazy`
+  elaboration and inference: the parameter and result types of every lambda, the scheme of
+  every definition, and the instantiation of every polymorphic use, with each binding's name
+  made unique. `Model/Typed/Certificate.lean` reads it and checks it with `infer`. Of the 53
+  modules, 25 check; `mlisp` rejects 13, the corpus's error tests; and 15 use something outside
+  the typed core and are skipped with the reason. `model/certificates.expected` lists the
+  modules that are not checked, and the check fails when the list changes, so coverage changes
+  in review. The standard prelude is skipped, because `==` compares at a type variable.
+  - A module that uses floats, syntax trees, modules, or-patterns, records with a row variable,
+    comparisons of data types, records or type variables, or a recursive group with a value
+    that is not a function, is skipped. Comparisons at integers and strings are checked; an
+    equality type variable instantiated at a function type is an error.
+  - The schemes of values from earlier modules are assumed, as `(%assume name scheme)`, and
+    checked only where the defining module's certificate is checked. Data types are declared
+    with the constructors the module uses, as inference read their declarations.
+  - The definitions of a block are printed in the order of their dependencies, signatures
+    included, and functions that call each other form one recursive group, which may be
+    a different grouping from the one inference used; the model's recursive groups allow
+    polymorphic recursion, so a group that inference checked still checks.
 - **Blocks.** A block's functions see each other and the block's values computed before the
   call, through a value that rebuilds the group's functions on each call instead of a cyclic
   environment.
