@@ -9,9 +9,14 @@
 //! stores that table beside the value.  Decoding runs inside `decode_with_sources`, which
 //! takes the table back as source files the caller has read again.  A span encoded or decoded
 //! outside these is an error of the encoding, never a panic.
+//!
+//! A value can also be encoded inside `encode_without_positions`, where spans and source files
+//! encode as nothing.  The bytes it gives depend only on what the value holds apart from where
+//! its parts were written, and the cache hashes them to tell whether a module's importers could
+//! see a change.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -42,6 +47,22 @@ impl Encoding {
 thread_local! {
     static ENCODING: RefCell<Option<Encoding>> = const { RefCell::new(None) };
     static DECODING: RefCell<Option<Arc<[Arc<SourceFile>]>>> = const { RefCell::new(None) };
+    static OMITTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `encode` with every span and source file encoded as nothing, so that its bytes stay the
+/// same when the text around the value's parts moves.  What it encodes cannot be decoded.
+pub fn encode_without_positions<T>(encode: impl FnOnce() -> T) -> T {
+    let previous = OMITTING.with(|omitting| omitting.replace(true));
+    let result = encode();
+    OMITTING.with(|omitting| omitting.set(previous));
+    result
+}
+
+/// Whether the value being encoded leaves its positions out, for a type that keeps a position
+/// in a form other than a span.
+pub fn positions_omitted() -> bool {
+    OMITTING.with(Cell::get)
 }
 
 /// Runs `encode` and returns its result with the source files that the spans it serialized
@@ -73,6 +94,9 @@ pub mod source_reference {
         file: &Arc<SourceFile>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
+        if positions_omitted() {
+            return serializer.serialize_unit();
+        }
         let position = ENCODING.with(|encoding| {
             encoding
                 .borrow_mut()
@@ -116,6 +140,9 @@ struct EncodedSpan(
 
 impl Serialize for Span {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if positions_omitted() {
+            return serializer.serialize_unit();
+        }
         EncodedSpan(self.source.clone(), self.start, self.end).serialize(serializer)
     }
 }
@@ -208,6 +235,21 @@ mod tests {
         let shorter = [SourceFile::new("file.mlisp", "sh")];
         assert!(decode_with_sources(&shorter, || postcard::from_bytes::<Span>(&encoded)).is_err());
         assert!(decode_with_sources(&files, || postcard::from_bytes::<Span>(&encoded)).is_ok());
+    }
+
+    #[test]
+    fn spans_encode_as_nothing_without_positions() {
+        let first = SourceFile::new("file.mlisp", "one two");
+        let moved = SourceFile::new("file.mlisp", "  one two");
+        let encoded = |span: Span| {
+            encode_without_positions(|| postcard::to_allocvec(&(Some(span), 7_u8)))
+                .expect("a span encodes without a table when positions are omitted")
+        };
+        assert_eq!(
+            encoded(Span::new(first, 4, 7)),
+            encoded(Span::new(moved, 6, 9))
+        );
+        assert!(!positions_omitted());
     }
 
     #[test]

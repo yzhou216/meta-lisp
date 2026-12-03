@@ -10,31 +10,43 @@
 mod reporting;
 mod serialization;
 
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 
-pub use serialization::{decode_with_sources, encode_with_sources, source_reference};
+pub use serialization::{
+    decode_with_sources, encode_with_sources, encode_without_positions, positions_omitted,
+    source_reference,
+};
 
-/// A source file with its text and the offsets where its lines start.
+/// A source file with its text, the offsets where its lines start and a name for each line.
 #[derive(PartialEq, Eq, Hash)]
 pub struct SourceFile {
     path: Arc<str>,
     text: Arc<str>,
     line_starts: Arc<[usize]>,
+    /// For each line, a hash of its text without trailing whitespace and of how many earlier
+    /// lines have the same text, which edits to other lines leave alone
+    line_names: Arc<[u64]>,
 }
 
 impl SourceFile {
     /// Creates a source file.  The path is used only to name the file in diagnostics.
     pub fn new(path: impl Into<Arc<str>>, text: impl Into<Arc<str>>) -> Arc<Self> {
         let text = text.into();
-        let line_starts = std::iter::once(0)
+        let line_starts: Arc<[usize]> = std::iter::once(0)
             .chain(text.match_indices('\n').map(|(index, _)| index + 1))
             .collect();
+        let line_names = line_names(&text, &line_starts);
         Arc::new(Self {
             path: path.into(),
             text,
             line_starts,
+            line_names,
         })
     }
 
@@ -46,13 +58,28 @@ impl SourceFile {
         &self.text
     }
 
+    /// A name for a place in the file that edits to other lines leave alone: the name of its
+    /// line, from the line's text and how many earlier lines have the same text, and its byte
+    /// offset from the start of the line.  Scopes that must not change when unrelated text
+    /// moves are named by it rather than by a byte offset into the file.
+    pub fn anchor(&self, offset: usize) -> (u64, usize) {
+        let line_index = self.line_index(offset);
+        (
+            self.line_names[line_index],
+            offset - self.line_starts[line_index],
+        )
+    }
+
+    fn line_index(&self, offset: usize) -> usize {
+        self.line_starts
+            .partition_point(|&start| start <= offset)
+            .saturating_sub(1)
+    }
+
     /// Line and column of a byte offset, both counted from 1.  Columns count Unicode scalar
     /// values, so a column number matches what an editor shows for most text.
     pub fn location(&self, offset: usize) -> Location {
-        let line_index = self
-            .line_starts
-            .partition_point(|&start| start <= offset)
-            .saturating_sub(1);
+        let line_index = self.line_index(offset);
         let line_start = self.line_starts[line_index];
         let column = self.text[line_start..offset.min(self.text.len())]
             .chars()
@@ -62,6 +89,31 @@ impl SourceFile {
             column: column + 1,
         }
     }
+}
+
+/// The name of each line of a text: a hash of the line without trailing whitespace and of how
+/// many earlier lines read the same, so that equal lines get different names.
+fn line_names(text: &str, line_starts: &[usize]) -> Arc<[u64]> {
+    let ends = line_starts
+        .iter()
+        .skip(1)
+        .copied()
+        .chain(std::iter::once(text.len()));
+    line_starts
+        .iter()
+        .zip(ends)
+        .scan(
+            std::collections::HashMap::<&str, usize>::new(),
+            |seen, (start, end)| {
+                let line = text[*start..end].trim_end();
+                let occurrence = seen.get(line).copied().unwrap_or(0);
+                seen.insert(line, occurrence + 1);
+                let mut hasher = DefaultHasher::new();
+                (line, occurrence).hash(&mut hasher);
+                Some(hasher.finish())
+            },
+        )
+        .collect()
 }
 
 impl fmt::Debug for SourceFile {
@@ -246,6 +298,19 @@ mod tests {
         assert_eq!(source.location(0), Location { line: 1, column: 1 });
         assert_eq!(source.location(6), Location { line: 2, column: 1 });
         assert_eq!(source.location(9), Location { line: 2, column: 3 });
+    }
+
+    #[test]
+    fn anchors_stay_when_other_lines_move() {
+        let text = "a = 1\nb = a\nb = a\n";
+        let moved = "-- a comment\n\na = 1\nb  =  0\nb = a\nb = a\n";
+        let first = SourceFile::new("file.mlisp", text);
+        let second = SourceFile::new("file.mlisp", moved);
+        // The two equal lines get different names, which an earlier line of other text keeps
+        assert_ne!(first.anchor(6), first.anchor(12));
+        assert_eq!(first.anchor(6), second.anchor(28));
+        assert_eq!(first.anchor(14), second.anchor(36));
+        assert_eq!(first.anchor(14).1, 2);
     }
 
     #[test]
