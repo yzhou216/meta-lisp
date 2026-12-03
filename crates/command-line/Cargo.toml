@@ -22,6 +22,8 @@ meta-lisp-driver.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
+meta-lisp-generator.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true
