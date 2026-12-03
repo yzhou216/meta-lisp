@@ -1,0 +1,69 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Examples in doc/ that show what the compiler does not do yet.  Each line names an example
+# by its document, the anchor of its section and its position among the section's examples,
+# says whether it `fails` (does not compile, or does not do what the document shows) or is
+# `unformatted` (works, but mlisp format writes it differently or refuses it), and gives the
+# reason.  The test fails when a listed example starts to pass, so this list only shrinks.
+
+# Lisp formatting: mlisp format prints a `cond` as the `otherwise` it stands for, `True`, so the
+# formatted text expands to different kernel terms and is refused as a format fault
+README.md#meta-lisp-design-documentation:2  unformatted  mlisp format refuses a Lisp cond
+surfaces.md#one-program-in-both-surfaces:2  unformatted  mlisp format refuses a Lisp cond
+surfaces.md#one-tree-one-kernel:2  unformatted  mlisp format refuses a Lisp cond
+surfaces.md#worked-example:1  unformatted  mlisp format refuses a Lisp cond
+tour.md#if-is-a-function:4  unformatted  mlisp format refuses a Lisp cond
+tour.md#the-lisp-surface-and-mixing-surfaces:1  unformatted  mlisp format refuses a Lisp cond
+
+# Other layout that the printers do not keep
+prelude.md#where:2  unformatted  the printer writes a where as a block
+surfaces.md#fallback:1  unformatted  the printer writes a where as a block
+tour.md#definitions-and-blocks:2  unformatted  the printer writes a where as a block
+tour.md#if-is-a-function:3  unformatted  the printer writes a where as a block
+tour.md#modules:2  unformatted  the printer writes the local open Float.( ... ) as a block that opens Float
+prelude.md#type-declarations:2  unformatted  the printer writes the pair type (key, value) as _,_ key value
+types.md#version-1:2  unformatted  the Lisp printer writes the arrows of a record type as %arrow
+
+# Kernel and prelude
+kernel.md#the-kernel-module:1  fails  the module import "kernel" returns has no primitive records, so Kernel.%integer is missing
+prelude.md#overriding-the-prelude:1  fails  the prelude is not bound as Standard, so Standard.(x + y) cannot reach it
+prelude.md#float-arithmetic:1  fails  there is no List module; the list functions are only unqualified
+tour.md#lists-and-records:1  fails  there is no List module; the list functions are only unqualified
+types.md#signatures-and-annotations:2  fails  a pair type cannot be written (a, b); only Pair a b works
+types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
+
+# Syntax rules
+prelude.md#multi-clause-lambda:1  fails  templates have no ... repetition; the kernel form is %each
+prelude.md#type-declarations:1  fails  templates have no ... repetition; the kernel form is %each
+prelude.md#match-is-a-function:2  fails  there is no Form module of shared form constructors
+prelude.md#overriding-the-prelude:4  fails  there is no Form module of shared form constructors
+notation.md#examples:4  fails  %let takes one fragment, so (definitions) of several bindings is too many operands
+notation.md#forward-only-notation-scope:1  fails  a fixity declaration inside where is accepted instead of rejected
+
+# Modules
+modules.md#files-are-modules:3  fails  a nested block that ends in bindings is rejected instead of being a module
+modules.md#a-complete-example:2  fails  record types with type members, and so signatures and sealing, are not implemented
+modules.md#a-complete-example:3  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
+modules.md#a-complete-example:4  fails  it imports queue and statistics, which fail above
+types.md#version-1:1  fails  record types with type members, and so signatures and sealing, are not implemented
+types.md#version-1:3  fails  record types with type members, and so signatures and sealing, are not implemented
+
+# Mixing surfaces
+modules.md#local-open:1  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
+surfaces.md#mixing-surfaces:1  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
+surfaces.md#mixing-surfaces:2  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
+surfaces.md#mixing-surfaces:3  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
+surfaces.md#mixing-surfaces:4  fails  the prelude does not bind Standard.Notation
+surfaces.md#fallback:2  fails  the prelude does not bind Standard.Notation
+tour.md#the-lisp-surface-and-mixing-surfaces:2  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
+
+# Macros
+macros.md#quote-and-unquote:1  fails  unquoteSplice is not implemented
+macros.md#debug:2  fails  the Lisp layer has no ' and , spellings of quote and unquote
+tour.md#macros-in-brief:4  fails  the Lisp layer has no ' and , spellings of quote and unquote
+macros.md#assert-with-source-text:1  fails  Syntax.location is not implemented
+macros.md#assert-with-source-text:2  fails  it imports checking, which uses Syntax.location
+macros.md#deriving-a-show-function:1  fails  unquoteSplice and Context.sameBinding are not implemented
+macros.md#deriving-a-show-function:2  fails  it imports deriving, which fails above

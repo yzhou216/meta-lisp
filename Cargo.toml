@@ -30,6 +30,7 @@ num-integer = "0.1"
 num-traits = "0.2"
 postcard = { version = "1.1", default-features = false, features = ["use-std"] }
 proptest = "1.12"
+pulldown-cmark = { version = "0.13", default-features = false }
 rayon = "1.12"
 serde = { version = "1.0", features = ["derive", "rc"] }
 terminal_size = "0.4"
