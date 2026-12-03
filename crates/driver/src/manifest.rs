@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use meta_lisp_diagnostics::{Diagnostic, Outcome};
+use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_printer::FormatOptions;
 use serde::Deserialize;
 
@@ -113,13 +113,21 @@ fn prelude_choice(value: &str) -> PreludeChoice {
 }
 
 impl Manifest {
-    /// Reads a manifest.  `prelude` may appear at the top level or in `[package]`.
+    /// Reads a manifest.  `prelude` may appear at the top level or in `[package]`.  An error
+    /// points into the text, which it names `mlisp.toml`.
     pub fn parse(text: &str) -> Outcome<Self> {
         let file: ManifestFile = toml::from_str(text).map_err(|error| {
-            Box::new(Diagnostic::error(
-                "malformed-manifest",
-                format!("mlisp.toml: {}", error.message()),
-            ))
+            let source = SourceFile::new("mlisp.toml", text);
+            let span = error
+                .span()
+                .map(|range| Span::new(source, range.start, range.end));
+            Box::new(
+                Diagnostic::error(
+                    "malformed-manifest",
+                    format!("mlisp.toml: {}", error.message().trim_end()),
+                )
+                .at_optional(span),
+            )
         })?;
         let package = file.package;
         let prelude = file
