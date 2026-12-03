@@ -12,51 +12,16 @@ import Model.Typed.Typing
 
 What type safety says about the evaluator: a well-typed term, run as the untyped term it erases
 to, gives a value of its type, aborts, or runs out of fuel, and never gets stuck.  This file
-defines what it means for a runtime value to have a type and states the theorem for monomorphic
-programs, whose definitions generalize no type variable; polymorphic definitions need a
-substitution lemma on typed terms, which is still to come.
+defines what it means for a runtime value to have a type and states the theorem.
+
+A runtime environment may hold values of polymorphic schemes: a value has a scheme when it has
+every instance of the scheme.  A value that a definition computes has every instance because
+erasure forgets types: the substitution lemma of `Model.Typed.Substitution` turns the typed
+definition into one of each instance that erases to the same untyped term, and the evaluator
+computes the same value from it.
 -/
 
 namespace Model.Typed
-
-mutual
-  /-- Whether no definition in a term generalizes a type variable. -/
-  def Term.monomorphic : Term → Bool
-    | .variable .. | .integer _ | .text _ | .constructor .. | .primitive .. => true
-    | .lambda _ _ clauses => Clause.monomorphicAll clauses
-    | .apply function arguments => function.monomorphic && Term.monomorphicAll arguments
-    | .block groups body => Group.monomorphicAll groups && body.monomorphic
-    | .record fields => Field.monomorphicAll fields
-    | .field record _ => record.monomorphic
-    | .update record fields => record.monomorphic && Field.monomorphicAll fields
-    | .delay inner | .force inner => inner.monomorphic
-
-  def Term.monomorphicAll : List Term → Bool
-    | [] => true
-    | term :: terms => term.monomorphic && Term.monomorphicAll terms
-
-  def Clause.monomorphicAll : List Clause → Bool
-    | [] => true
-    | .plain _ body :: clauses => body.monomorphic && Clause.monomorphicAll clauses
-    | .guarded _ condition _ body :: clauses =>
-      condition.monomorphic && body.monomorphic && Clause.monomorphicAll clauses
-
-  def Field.monomorphicAll : List Field → Bool
-    | [] => true
-    | .mk _ value :: fields => value.monomorphic && Field.monomorphicAll fields
-
-  def Definition.monomorphicAll : List Definition → Bool
-    | [] => true
-    | .mk _ scheme value :: definitions =>
-      scheme.variables.isEmpty && value.monomorphic && Definition.monomorphicAll definitions
-
-  def Group.monomorphicAll : List Group → Bool
-    | [] => true
-    | .functions definitions :: groups =>
-      Definition.monomorphicAll definitions && Group.monomorphicAll groups
-    | .value (.mk _ scheme value) :: groups =>
-      scheme.variables.isEmpty && value.monomorphic && Group.monomorphicAll groups
-end
 
 /-- The functions of a group as the untyped evaluator's block keeps them. -/
 def groupOf (data : List DataType) (definitions : List Definition) :
@@ -85,17 +50,17 @@ mutual
     | closure {environment parameters result clauses erased type} {context : Context} :
         context.data = data → EnvironmentHasType data environment context.values →
         parameters ≠ [] → clauses ≠ [] → ClausesHaveType context parameters result clauses →
-        Clause.monomorphicAll clauses = true →
         erased = Clause.eraseAll data clauses → type = arrows parameters result →
         ValueHasType data (.closure environment erased) type
-    | recursive {values definitions group name scheme type} {context : Context} :
+    /-- A function of a group has every instance of its scheme -/
+    | recursive {values definitions group name scheme instantiation type} {context : Context} :
         context.data = data → EnvironmentHasType data values context.values →
         (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
-        distinctNames definitions = true →
+        distinctNames definitions = true → generalizesGroup context definitions = true →
         DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings) definitions →
-        Definition.monomorphicAll definitions = true →
         group = groupOf data definitions →
-        (Group.functions definitions).bindings.lookup name = some scheme → type = scheme.body →
+        (Group.functions definitions).bindings.lookup name = some scheme →
+        scheme.instantiate instantiation = some type →
         ValueHasType data (.recursive values group name) type
     | partialApplication {function earlier parameters later result type} :
         ValueHasType data function (arrows (parameters ++ later) result) →
@@ -114,7 +79,7 @@ mutual
         ValueHasType data (.constructorFunction constructor) type
     | thunk {environment term erased type} {context : Context} :
         context.data = data → EnvironmentHasType data environment context.values →
-        HasType context term type → term.monomorphic = true → erased = term.erase data →
+        HasType context term type → erased = term.erase data →
         ValueHasType data (.thunk environment erased) (.lazy type)
 
   inductive ValuesHaveTypes (data : List DataType) : List Model.Value → List Ty → Prop
@@ -131,13 +96,14 @@ mutual
         ValueHasType data value type → FieldValuesHaveTypes data fields types →
         FieldValuesHaveTypes data ((label, value) :: fields) ((label, type) :: types)
 
-  /-- An environment holds a value of each type of a context, name for name in the same
-  order, every scheme being monomorphic. -/
+  /-- An environment holds a value of each scheme of a context, name for name in the same
+  order, where a value has a scheme when it has every instance of the scheme. -/
   inductive EnvironmentHasType (data : List DataType) :
       Model.Environment → List (String × Scheme) → Prop
     | nil : EnvironmentHasType data [] []
     | cons {name value environment scheme context} :
-        scheme.variables = [] → ValueHasType data value scheme.body →
+        (∀ instantiation type, scheme.instantiate instantiation = some type →
+          ValueHasType data value type) →
         EnvironmentHasType data environment context →
         EnvironmentHasType data ((name, value) :: environment) ((name, scheme) :: context)
 end
@@ -154,11 +120,11 @@ the fuel. -/
 def Safe (data : List DataType) (type : Ty) : Model.Result Model.Value → Prop :=
   Holds fun value => ValueHasType data value type
 
-/-- Type safety for monomorphic programs: a well-typed term, in an environment of values of
-its context's types, never gets stuck, and a value it gives has its type. -/
+/-- Type safety: a well-typed term over well-formed data types, in an environment of values of
+its context's schemes, never gets stuck, and a value it gives has its type. -/
 def TypeSafety : Prop :=
   ∀ (fuel : Nat) (context : Context) (term : Term) (type : Ty) (environment : Model.Environment),
-    HasType context term type → term.monomorphic = true →
+    HasType context term type → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Safe context.data type (Model.eval fuel environment (term.erase context.data))
 

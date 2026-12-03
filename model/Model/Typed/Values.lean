@@ -31,13 +31,13 @@ theorem function_types {data : List DataType} {value : Model.Value} {type : Ty}
   | text => exact .inr (.inr (.inl ⟨_, rfl⟩))
   | constructed => exact .inr (.inr (.inr (.inl ⟨_, _, rfl⟩)))
   | record => exact .inr (.inr (.inr (.inr (.inl ⟨_, rfl⟩))))
-  | closure _ _ nonempty _ _ _ _ shape =>
+  | closure _ _ nonempty _ _ _ shape =>
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
     rw [shape, arrow]
     exact .inl rfl
-  | recursive _ _ lambdas _ typedDefinitions _ _ found shape =>
-    obtain ⟨_, _, arrow⟩ := group_arrow lambdas typedDefinitions found
-    rw [shape, arrow]
+  | recursive _ _ lambdas _ _ typedDefinitions _ found instantiated =>
+    obtain ⟨_, _, arrow⟩ := group_instance_arrow lambdas typedDefinitions found instantiated
+    rw [arrow]
     exact .inl rfl
   | partialApplication _ _ _ _ nonempty shape =>
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
@@ -112,7 +112,7 @@ theorem lazy_canonical {data : List DataType} {value : Model.Value} {type : Ty}
     (typed : ValueHasType data value (.lazy type)) :
     ∃ environment term, ∃ context : Context, value = .thunk environment (term.erase data) ∧
       context.data = data ∧ EnvironmentHasType data environment context.values ∧
-      HasType context term type ∧ term.monomorphic = true := by
+      HasType context term type := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
       ⟨_, _, shape⟩
   · simp [Ty.isArrow] at arrow
@@ -124,7 +124,7 @@ theorem lazy_canonical {data : List DataType} {value : Model.Value} {type : Ty}
   · subst shape; cases typed
   · subst shape
     cases typed with
-    | thunk same environmentTyped termTyped monomorphic erased =>
-      exact ⟨_, _, _, by rw [erased], same, environmentTyped, termTyped, monomorphic⟩
+    | thunk same environmentTyped termTyped erased =>
+      exact ⟨_, _, _, by rw [erased], same, environmentTyped, termTyped⟩
 
 end Model.Typed

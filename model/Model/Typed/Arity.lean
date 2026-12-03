@@ -139,16 +139,18 @@ theorem function_shape {data : List DataType} {function : Model.Value} {type : T
     rw [shape] at arrow
     simp [Ty.isArrow] at arrow
   | record => simp [Ty.isArrow] at arrow
-  | closure _ _ nonempty clausesNonempty clausesTyped _ erased shape =>
+  | closure _ _ nonempty clausesNonempty clausesTyped erased shape =>
     obtain ⟨first, rest, split, length⟩ := clauses_arity (data := data) clausesNonempty clausesTyped
     refine ⟨_, _, shape, nonempty, ?_⟩
     rw [erased, split]
     simp [Model.Value.arity, length]
-  | recursive _ _ lambdas _ typedDefinitions mono group found shape =>
+  | recursive _ _ lambdas _ _ typedDefinitions group found instantiated =>
     obtain ⟨parameters, result, clauses, groupFound, body, nonempty, clausesNonempty, clausesTyped,
-      _, _⟩ := groupOf_find (data := data) lambdas typedDefinitions mono found
+      _⟩ := groupOf_find (data := data) lambdas typedDefinitions found
     obtain ⟨first, rest, split, length⟩ := clauses_arity (data := data) clausesNonempty clausesTyped
-    refine ⟨parameters, result, by rw [shape, body], nonempty, ?_⟩
+    obtain ⟨_, shape⟩ := Scheme.instantiate_some instantiated
+    rw [body, arrows_substitute] at shape
+    refine ⟨_, _, shape, by simpa using nonempty, ?_⟩
     subst group
     simp [Model.Value.arity, groupFound, split, length]
   | partialApplication => exact absurd rfl (whole _ _)

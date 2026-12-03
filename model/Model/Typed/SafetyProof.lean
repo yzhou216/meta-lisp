@@ -12,6 +12,11 @@ import Model.Typed.Arity
 By strong induction on fuel: each function of the evaluator is safe at an amount of fuel when
 all of them are safe at every smaller amount, since each evaluation inside another takes less
 fuel.  `type_safety` proves `TypeSafety`.
+
+A definition of a polymorphic scheme serves at every instantiation: when a block computes a
+value, the substitution lemma gives a definition of each instance with the same erasure, so the
+one value the evaluator computes has every instance; when a function of a group is called at an
+instance, the lemma gives clauses of that instance that erase to the clauses the group keeps.
 -/
 
 namespace Model.Typed
@@ -39,33 +44,34 @@ theorem Holds.abort {α : Type} {property : α → Prop} {message : String} :
 /-- Type safety at one amount of fuel, for each function of the evaluator. -/
 structure SafeAt (fuel : Nat) : Prop where
   eval : ∀ {context : Context} {term : Term} {type : Ty} {environment : Model.Environment},
-    HasType context term type → term.monomorphic = true →
+    HasType context term type → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Safe context.data type (Model.eval fuel environment (term.erase context.data))
   evalAll : ∀ {context : Context} {terms : List Term} {types : List Ty}
       {environment : Model.Environment},
-    AllHaveTypes context terms types → Term.monomorphicAll terms = true →
+    AllHaveTypes context terms types → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Holds (fun values => ValuesHaveTypes context.data values types)
       (Model.evalAll fuel environment (Term.eraseAll context.data terms))
   evalFields : ∀ {context : Context} {fields : List Field} {types : List (String × Ty)}
       {environment : Model.Environment},
-    FieldsHaveTypes context fields types → Field.monomorphicAll fields = true →
+    FieldsHaveTypes context fields types → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Holds (fun values => FieldValuesHaveTypes context.data values types)
       (Model.evalFields fuel environment (Field.eraseAll context.data fields))
   apply : ∀ {data : List DataType} {function : Model.Value} {type : Ty}
       {arguments : List Model.Value} {types : List Ty} {result : Ty},
-    ValueHasType data function type → ValuesHaveTypes data arguments types →
+    dataWellFormed data = true → ValueHasType data function type →
+    ValuesHaveTypes data arguments types →
     applied type types = some result → Safe data result (Model.apply fuel function arguments)
   call : ∀ {data : List DataType} {function : Model.Value} {parameters : List Ty} {result : Ty}
       {arguments : List Model.Value},
-    ValueHasType data function (arrows parameters result) →
+    dataWellFormed data = true → ValueHasType data function (arrows parameters result) →
     function.arity = some parameters.length → ValuesHaveTypes data arguments parameters →
     Safe data result (Model.call fuel function arguments)
   clauses : ∀ {context : Context} {parameters : List Ty} {result : Ty} {clauses : List Clause}
       {environment : Model.Environment} {arguments : List Model.Value},
-    ClausesHaveType context parameters result clauses → Clause.monomorphicAll clauses = true →
+    ClausesHaveType context parameters result clauses → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     ValuesHaveTypes context.data arguments parameters →
     Safe context.data result
@@ -76,15 +82,15 @@ theorem safeAt_zero : SafeAt 0 where
   eval _ _ _ := by simp only [Model.eval]; exact Holds.outOfFuel
   evalAll _ _ _ := by simp only [Model.evalAll]; exact Holds.outOfFuel
   evalFields _ _ _ := by simp only [Model.evalFields]; exact Holds.outOfFuel
-  apply _ _ _ := by simp only [Model.apply]; exact Holds.outOfFuel
-  call _ _ _ := by simp only [Model.call]; exact Holds.outOfFuel
+  apply _ _ _ _ := by simp only [Model.apply]; exact Holds.outOfFuel
+  call _ _ _ _ := by simp only [Model.call]; exact Holds.outOfFuel
   clauses _ _ _ _ := by simp only [Model.clauses']; exact Holds.outOfFuel
 
 /-- Clauses are safe with one more unit of fuel than their bodies. -/
 theorem clauses_succ {fuel : Nat} (smaller : SafeAt fuel) :
     ∀ {context : Context} {parameters : List Ty} {result : Ty} {clauses : List Clause}
       {environment : Model.Environment} {arguments : List Model.Value},
-    ClausesHaveType context parameters result clauses → Clause.monomorphicAll clauses = true →
+    ClausesHaveType context parameters result clauses → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     ValuesHaveTypes context.data arguments parameters →
     Safe context.data result
@@ -93,49 +99,47 @@ theorem clauses_succ {fuel : Nat} (smaller : SafeAt fuel) :
     simp only [Clause.eraseAll, Model.clauses']
     exact Holds.abort
   | context, parameters, result, .plain patterns body :: rest, environment, arguments,
-      .plain bound bodyTyped restTyped, mono, environmentTyped, argumentsTyped => by
-    simp only [Clause.monomorphicAll, Bool.and_eq_true] at mono
+      .plain bound bodyTyped restTyped, wellFormed, environmentTyped, argumentsTyped => by
     simp only [Clause.eraseAll, Model.clauses']
     split
-    · exact smaller.clauses restTyped mono.2 environmentTyped argumentsTyped
+    · exact smaller.clauses restTyped wellFormed environmentTyped argumentsTyped
     · rename_i bindings matched
-      exact smaller.eval (context := context.extend _) bodyTyped mono.1
+      exact smaller.eval (context := context.extend _) bodyTyped wellFormed
         (EnvironmentHasType.append environmentTyped
           (matchAll_typed rfl patterns parameters arguments bound argumentsTyped matched))
   | context, parameters, result, .guarded patterns condition pattern body :: rest, environment,
-      arguments, .guarded bound conditionTyped boundMore bodyTyped restTyped, mono,
+      arguments, .guarded bound conditionTyped boundMore bodyTyped restTyped, wellFormed,
       environmentTyped, argumentsTyped => by
-    simp only [Clause.monomorphicAll, Bool.and_eq_true] at mono
     simp only [Clause.eraseAll, Model.clauses']
     split
-    · exact smaller.clauses restTyped mono.2 environmentTyped argumentsTyped
+    · exact smaller.clauses restTyped wellFormed environmentTyped argumentsTyped
     · rename_i bindings matched
       have innerTyped := EnvironmentHasType.append environmentTyped
         (matchAll_typed rfl patterns parameters arguments bound argumentsTyped matched)
-      refine Holds.bind (smaller.eval (context := context.extend _) conditionTyped mono.1.1
+      refine Holds.bind (smaller.eval (context := context.extend _) conditionTyped wellFormed
         innerTyped) fun value valueTyped => ?_
       split
       · rename_i more matchedMore
-        exact smaller.eval (context := (context.extend _).extend _) bodyTyped mono.1.2
+        exact smaller.eval (context := (context.extend _).extend _) bodyTyped wellFormed
           (EnvironmentHasType.append innerTyped
             (matchPattern_typed rfl pattern _ value boundMore valueTyped matchedMore))
-      · exact smaller.clauses restTyped mono.2 environmentTyped argumentsTyped
+      · exact smaller.clauses restTyped wellFormed environmentTyped argumentsTyped
 
 /-- A call is safe with one more unit of fuel than the clauses it runs. -/
 theorem call_succ {fuel : Nat} (smaller : SafeAt fuel) :
     ∀ {data : List DataType} {function : Model.Value} {parameters : List Ty} {result : Ty}
       {arguments : List Model.Value},
-    ValueHasType data function (arrows parameters result) →
+    dataWellFormed data = true → ValueHasType data function (arrows parameters result) →
     function.arity = some parameters.length → ValuesHaveTypes data arguments parameters →
     Safe data result (Model.call (fuel + 1) function arguments) := by
-  intro data function parameters result arguments typed arity argumentsTyped
+  intro data function parameters result arguments wellFormed typed arity argumentsTyped
   generalize shape : arrows parameters result = type at typed
   cases typed with
   | integer => simp [Model.Value.arity] at arity
   | text => simp [Model.Value.arity] at arity
   | constructed => simp [Model.Value.arity] at arity
   | record => simp [Model.Value.arity] at arity
-  | closure same environmentTyped _ clausesNonempty clausesTyped mono erased typeShape =>
+  | closure same environmentTyped _ clausesNonempty clausesTyped erased typeShape =>
     subst same
     obtain ⟨first, rest, split, length⟩ :=
       clauses_arity (data := _) clausesNonempty clausesTyped
@@ -144,20 +148,35 @@ theorem call_succ {fuel : Nat} (smaller : SafeAt fuel) :
     obtain ⟨rfl, rfl⟩ := arrows_injective (by omega) (shape.trans typeShape)
     simp only [Model.call]
     rw [erased]
-    exact smaller.clauses clausesTyped mono environmentTyped argumentsTyped
-  | @recursive values definitions group name scheme type' context same valuesTyped lambdas distinct
-      typedDefinitions mono groupShape found typeShape =>
+    exact smaller.clauses clausesTyped wellFormed environmentTyped argumentsTyped
+  | @recursive values definitions group name scheme instantiation type' context same valuesTyped
+      lambdas distinct generalizes typedDefinitions groupShape found instantiated =>
     subst same
     obtain ⟨parameters', result', clauses, groupFound, body, _, clausesNonempty, clausesTyped,
-      clausesMono, _⟩ := groupOf_find (data := context.data) lambdas typedDefinitions mono found
+      definition, member, definitionScheme⟩ :=
+      groupOf_find (data := context.data) lambdas typedDefinitions found
     obtain ⟨first, rest, split, length⟩ :=
       clauses_arity (data := context.data) clausesNonempty clausesTyped
+    -- The clauses at the instance the value is used at, which erase to the same clauses
+    have generalized :
+        (context.extend (Group.functions definitions).bindings).generalizes scheme = true := by
+      rw [← definitionScheme]
+      exact List.all_eq_true.mp generalizes definition member
+    obtain ⟨clauses', erased, clausesTyped'⟩ := ClausesHaveType.substitute _ parameters' result'
+      clauses clausesTyped (scheme.variables.zip instantiation) _ wellFormed
+      (ContextImage.self fun _ free => assigned_zip_not_mem _ _ fun inside =>
+        Context.generalizes_not_mem generalized inside free)
+    obtain ⟨_, typeShape⟩ := Scheme.instantiate_some instantiated
+    rw [body, arrows_substitute] at typeShape
     subst groupShape
     simp [Model.Value.arity, groupFound, split] at arity
-    obtain ⟨rfl, rfl⟩ := arrows_injective (by omega) ((shape.trans typeShape).trans body)
+    obtain ⟨rfl, rfl⟩ := arrows_injective (by simp; omega) (shape.trans typeShape)
     simp only [Model.call, groupFound]
-    exact smaller.clauses (context := context.extend _) clausesTyped clausesMono
-      (withGroup_typed rfl valuesTyped lambdas distinct typedDefinitions mono) argumentsTyped
+    have sameClauses : Clause.eraseAll context.data clauses' = Clause.eraseAll context.data clauses :=
+      erased
+    rw [← sameClauses]
+    exact smaller.clauses (context := context.extend _) clausesTyped' wellFormed
+      (withGroup_typed rfl valuesTyped lambdas distinct generalizes typedDefinitions) argumentsTyped
   | partialApplication => simp [Model.Value.arity] at arity
   | primitive admittedHere schemeFound instantiated =>
     subst shape
@@ -193,9 +212,10 @@ their results. -/
 theorem apply_succ {fuel : Nat} (smaller : SafeAt fuel) :
     ∀ {data : List DataType} {function : Model.Value} {type : Ty}
       {arguments : List Model.Value} {types : List Ty} {result : Ty},
-    ValueHasType data function type → ValuesHaveTypes data arguments types →
+    dataWellFormed data = true → ValueHasType data function type →
+    ValuesHaveTypes data arguments types →
     applied type types = some result → Safe data result (Model.apply (fuel + 1) function arguments) := by
-  intro data function type arguments types result typed argumentsTyped found
+  intro data function type arguments types result wellFormed typed argumentsTyped found
   cases argumentsTyped with
   | nil =>
     simp only [applied, Option.some.injEq] at found
@@ -209,7 +229,7 @@ theorem apply_succ {fuel : Nat} (smaller : SafeAt fuel) :
       | partialApplication innerTyped _ earlierTyped _ _ typeShape =>
         subst typeShape
         simp only [Model.apply]
-        refine smaller.apply innerTyped
+        refine smaller.apply wellFormed innerTyped
           (ValuesHaveTypes.append (.cons argumentTyped restTyped) earlierTyped) ?_
         rw [arrows_append, applied_append]
         exact found
@@ -244,43 +264,41 @@ theorem apply_succ {fuel : Nat} (smaller : SafeAt fuel) :
         obtain ⟨taken, reached⟩ := long (by omega)
         have prefixTyped := ValuesHaveTypes.take parameters.length (.cons argumentTyped restTyped)
         rw [taken] at prefixTyped
-        exact Holds.bind (smaller.call typed arity prefixTyped) fun value valueTyped =>
-          smaller.apply valueTyped (ValuesHaveTypes.drop _ (.cons argumentTyped restTyped))
+        exact Holds.bind (smaller.call wellFormed typed arity prefixTyped) fun value valueTyped =>
+          smaller.apply wellFormed valueTyped (ValuesHaveTypes.drop _ (.cons argumentTyped restTyped))
             reached
 
 /-- Terms in order are safe with one more unit of fuel than each of them. -/
 theorem evalAll_succ {fuel : Nat} (smaller : SafeAt fuel) :
     ∀ {context : Context} {terms : List Term} {types : List Ty} {environment : Model.Environment},
-    AllHaveTypes context terms types → Term.monomorphicAll terms = true →
+    AllHaveTypes context terms types → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Holds (fun values => ValuesHaveTypes context.data values types)
       (Model.evalAll (fuel + 1) environment (Term.eraseAll context.data terms))
   | _, [], _, _, .nil, _, _ => by
     simp only [Term.eraseAll, Model.evalAll]
     exact Holds.pure .nil
-  | _, _ :: _, _, _, .cons termTyped restTyped, mono, environmentTyped => by
-    simp only [Term.monomorphicAll, Bool.and_eq_true] at mono
+  | _, _ :: _, _, _, .cons termTyped restTyped, wellFormed, environmentTyped => by
     simp only [Term.eraseAll, Model.evalAll]
-    exact Holds.bind (smaller.eval termTyped mono.1 environmentTyped) fun value valueTyped =>
-      Holds.bind (smaller.evalAll restTyped mono.2 environmentTyped) fun values valuesTyped =>
+    exact Holds.bind (smaller.eval termTyped wellFormed environmentTyped) fun value valueTyped =>
+      Holds.bind (smaller.evalAll restTyped wellFormed environmentTyped) fun values valuesTyped =>
         Holds.pure (.cons valueTyped valuesTyped)
 
 /-- Fields in order are safe with one more unit of fuel than each of their values. -/
 theorem evalFields_succ {fuel : Nat} (smaller : SafeAt fuel) :
     ∀ {context : Context} {fields : List Field} {types : List (String × Ty)}
       {environment : Model.Environment},
-    FieldsHaveTypes context fields types → Field.monomorphicAll fields = true →
+    FieldsHaveTypes context fields types → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Holds (fun values => FieldValuesHaveTypes context.data values types)
       (Model.evalFields (fuel + 1) environment (Field.eraseAll context.data fields))
   | _, [], _, _, .nil, _, _ => by
     simp only [Field.eraseAll, Model.evalFields]
     exact Holds.pure .nil
-  | _, .mk _ _ :: _, _, _, .cons valueTyped restTyped, mono, environmentTyped => by
-    simp only [Field.monomorphicAll, Bool.and_eq_true] at mono
+  | _, .mk _ _ :: _, _, _, .cons valueTyped restTyped, wellFormed, environmentTyped => by
     simp only [Field.eraseAll, Model.evalFields]
-    exact Holds.bind (smaller.eval valueTyped mono.1 environmentTyped) fun value typed =>
-      Holds.bind (smaller.evalFields restTyped mono.2 environmentTyped) fun values valuesTyped =>
+    exact Holds.bind (smaller.eval valueTyped wellFormed environmentTyped) fun value typed =>
+      Holds.bind (smaller.evalFields restTyped wellFormed environmentTyped) fun values valuesTyped =>
         Holds.pure (.cons typed valuesTyped)
 
 theorem erase_block_nil (data : List DataType) (body : Term) :
@@ -305,18 +323,17 @@ theorem withGroup_nil (values : Model.Environment) : Model.withGroup values [] =
 /-- Evaluating a term is safe with one more unit of fuel than everything it evaluates. -/
 theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt less) :
     ∀ {context : Context} {term : Term} {type : Ty} {environment : Model.Environment},
-    HasType context term type → term.monomorphic = true →
+    HasType context term type → dataWellFormed context.data = true →
     EnvironmentHasType context.data environment context.values →
     Safe context.data type (Model.eval (fuel + 1) environment (term.erase context.data)) := by
-  intro context term type environment typed mono environmentTyped
+  intro context term type environment typed wellFormed environmentTyped
   have current := smaller fuel (Nat.le_refl fuel)
   cases typed with
   | @«variable» _ name instantiation scheme _ found instantiated =>
-    obtain ⟨schemeMono, value, valueFound, valueTyped⟩ := environmentTyped.lookup found
-    obtain ⟨_, rfl⟩ := Scheme.instantiate_mono schemeMono instantiated
+    obtain ⟨value, valueFound, valueTyped⟩ := environmentTyped.lookup found
     simp only [Term.erase, Model.eval]
     rw [lookup_ok valueFound]
-    exact valueTyped
+    exact valueTyped _ _ instantiated
   | integer =>
     simp only [Term.erase, Model.eval]
     exact Holds.pure .integer
@@ -341,17 +358,14 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
     simp only [Term.erase, Model.eval]
     exact Holds.pure (.primitive admittedHere schemeFound instantiated)
   | lambda nonempty clausesNonempty clausesTyped =>
-    simp only [Term.monomorphic] at mono
     simp only [Term.erase, Model.eval]
-    exact Holds.pure (.closure rfl environmentTyped nonempty clausesNonempty clausesTyped mono rfl rfl)
+    exact Holds.pure (.closure rfl environmentTyped nonempty clausesNonempty clausesTyped rfl rfl)
   | apply functionTyped argumentsTyped found =>
-    simp only [Term.monomorphic, Bool.and_eq_true] at mono
     simp only [Term.erase, Model.eval]
-    exact Holds.bind (current.eval functionTyped mono.1 environmentTyped) fun function typed =>
-      Holds.bind (current.evalAll argumentsTyped mono.2 environmentTyped) fun arguments typed' =>
-        current.apply typed typed' found
+    exact Holds.bind (current.eval functionTyped wellFormed environmentTyped) fun function typed =>
+      Holds.bind (current.evalAll argumentsTyped wellFormed environmentTyped) fun arguments typed' =>
+        current.apply wellFormed typed typed' found
   | @block _ groups inner body _ groupsTyped bodyTyped =>
-    simp only [Term.monomorphic, Bool.and_eq_true] at mono
     cases groupsTyped with
     | nil =>
       rw [erase_block_nil]
@@ -364,29 +378,38 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
         intro values same
         subst same
         rw [withGroup_nil]
-        exact current.eval bodyTyped mono.2 environmentTyped
-    | @functions _ definitions rest _ lambdas distinct _ definitionsTyped restTyped =>
-      simp only [Group.monomorphicAll, Bool.and_eq_true] at mono
+        exact current.eval bodyTyped wellFormed environmentTyped
+    | @functions _ definitions rest _ lambdas distinct generalizes definitionsTyped restTyped =>
       rw [erase_block_functions]
       simp only [Model.eval, lambdasOf_eraseAll lambdas]
       have afterTyped := withGroup_typed (values := environment) rfl environmentTyped lambdas
-        distinct definitionsTyped mono.1.1
+        distinct generalizes definitionsTyped
       rcases evalBlock_lambdas (data := context.data) (group := groupOf context.data definitions)
           fuel environment definitions lambdas with done | stopped
       · rw [done]
         exact current.eval (context := context.extend (Group.functions definitions).bindings)
-          (.block restTyped bodyTyped) (by simp [Term.monomorphic, mono.1.2, mono.2]) afterTyped
+          (.block restTyped bodyTyped) wellFormed afterTyped
       · rw [stopped]
         exact Holds.outOfFuel
-    | @value _ name scheme value rest _ valueTyped _ restTyped =>
-      simp only [Group.monomorphicAll, Bool.and_eq_true, List.isEmpty_iff] at mono
+    | @value _ name scheme value rest _ valueTyped generalizes restTyped =>
       rw [erase_block_value]
       simp only [Model.eval, Model.lambdasOf, List.filterMap_cons, List.filterMap_nil]
       cases fuel with
       | zero => simp only [Model.evalBlock]; exact Holds.outOfFuel
       | succ less =>
         simp only [Model.evalBlock, withGroup_nil]
-        have computed : Holds (fun computed => ValueHasType context.data computed scheme.body)
+        -- The value has every instance of its scheme, since a substitution of the scheme's
+        -- variables turns it into a value of each instance with the same erasure
+        have instances : ∀ instantiation type, scheme.instantiate instantiation = some type →
+            ∃ value', value'.erase context.data = value.erase context.data ∧
+              HasType context value' type := by
+          intro instantiation type instantiated
+          obtain ⟨_, rfl⟩ := Scheme.instantiate_some instantiated
+          exact HasType.substitute context value scheme.body valueTyped _ context wellFormed
+            (ContextImage.self fun _ free => assigned_zip_not_mem _ _ fun inside =>
+              Context.generalizes_not_mem generalizes inside free)
+        have computed : Holds (fun computed => ∀ instantiation type,
+              scheme.instantiate instantiation = some type → ValueHasType context.data computed type)
             (Model.eval less environment (.force (.delay (value.erase context.data)))) := by
           cases less with
           | zero => simp only [Model.eval]; exact Holds.outOfFuel
@@ -396,7 +419,17 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
             | zero => simp only [Model.eval]; exact Holds.outOfFuel
             | succ smallest =>
               simp only [Model.eval]
-              exact (smaller (smallest + 1) (by omega)).eval valueTyped mono.1.1.2 environmentTyped
+              have safe := smaller (smallest + 1) (by omega)
+              refine Holds.imply (Holds.all
+                (index := {pair : List Ty × Ty // scheme.instantiate pair.1 = some pair.2})
+                (properties := fun choice computed => ValueHasType context.data computed choice.1.2)
+                (safe.eval valueTyped wellFormed environmentTyped) fun choice => ?_)
+                fun computed every instantiation type instantiated =>
+                  every ⟨(instantiation, type), instantiated⟩
+              obtain ⟨value', erased, typed'⟩ := instances choice.1.1 choice.1.2 choice.2
+              have instanceSafe := safe.eval typed' wellFormed environmentTyped
+              rw [erased] at instanceSafe
+              exact instanceSafe
         refine Holds.bind (first := fun values =>
           EnvironmentHasType context.data values ((name, scheme) :: context.values)) ?_ ?_
         · refine Holds.bind computed fun computed computedTyped => ?_
@@ -404,20 +437,18 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
           | zero => simp only [Model.evalBlock]; exact Holds.outOfFuel
           | succ least =>
             simp only [Model.evalBlock]
-            exact Holds.pure (.cons mono.1.1.1 computedTyped environmentTyped)
+            exact Holds.pure (.cons computedTyped environmentTyped)
         · intro values valuesTyped
           exact current.eval (context := context.extend [(name, scheme)]) (.block restTyped bodyTyped)
-            (by simp [Term.monomorphic, mono.1.2, mono.2]) valuesTyped
+            wellFormed valuesTyped
   | @record _ fields types fieldsTyped _ =>
-    simp only [Term.monomorphic] at mono
     simp only [Term.erase, Model.eval]
-    refine Holds.bind (current.evalFields fieldsTyped mono environmentTyped) fun values valuesTyped => ?_
+    refine Holds.bind (current.evalFields fieldsTyped wellFormed environmentTyped) fun values valuesTyped => ?_
     have sorted := FieldValuesHaveTypes.sort valuesTyped
     exact Holds.pure (.record sorted.labels sorted.lookup)
   | @field _ record row label _ recordTyped fieldFound =>
-    simp only [Term.monomorphic] at mono
     simp only [Term.erase, Model.eval]
-    refine Holds.bind (current.eval recordTyped mono environmentTyped) fun computed computedTyped => ?_
+    refine Holds.bind (current.eval recordTyped wellFormed environmentTyped) fun computed computedTyped => ?_
     obtain ⟨fields, types, rfl, rfl, labels, lookups⟩ := record_canonical computedTyped
     rw [Row.toList_ofList] at fieldFound
     obtain ⟨value, found⟩ := lookup_of_labels labels label _ fieldFound
@@ -425,27 +456,24 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
     rw [lookup_ok found]
     exact lookups label _ value fieldFound found
   | @update _ record row updates types recordTyped updatesTyped agreeing =>
-    simp only [Term.monomorphic, Bool.and_eq_true] at mono
     simp only [Term.erase, Model.eval]
-    refine Holds.bind (current.eval recordTyped mono.1 environmentTyped) fun computed computedTyped => ?_
-    refine Holds.bind (current.evalFields updatesTyped mono.2 environmentTyped) fun values valuesTyped => ?_
+    refine Holds.bind (current.eval recordTyped wellFormed environmentTyped) fun computed computedTyped => ?_
+    refine Holds.bind (current.evalFields updatesTyped wellFormed environmentTyped) fun values valuesTyped => ?_
     obtain ⟨fields, rowTypes, rfl, rfl, labels, lookups⟩ := record_canonical computedTyped
     rw [Row.toList_ofList] at agreeing
     simp only [updates_present labels valuesTyped agreeing, ite_true]
     exact Holds.pure (update_typed labels lookups valuesTyped agreeing)
   | delay innerTyped =>
-    simp only [Term.monomorphic] at mono
     simp only [Term.erase, Model.eval]
-    exact Holds.pure (.thunk rfl environmentTyped innerTyped mono rfl)
+    exact Holds.pure (.thunk rfl environmentTyped innerTyped rfl)
   | force innerTyped =>
-    simp only [Term.monomorphic] at mono
     simp only [Term.erase, Model.eval]
-    refine Holds.bind (current.eval innerTyped mono environmentTyped) fun computed computedTyped => ?_
-    obtain ⟨saved, term, savedContext, rfl, same, savedTyped, termTyped, termMono⟩ :=
+    refine Holds.bind (current.eval innerTyped wellFormed environmentTyped) fun computed computedTyped => ?_
+    obtain ⟨saved, term, savedContext, rfl, same, savedTyped, termTyped⟩ :=
       lazy_canonical computedTyped
     simp only
     rw [← same]
-    exact current.eval termTyped termMono (same ▸ savedTyped)
+    exact current.eval termTyped (by rw [same]; exact wellFormed) (same ▸ savedTyped)
 
 /-- Every function of the evaluator is safe at every amount of fuel. -/
 theorem safeAt : (fuel : Nat) → SafeAt fuel
@@ -461,9 +489,10 @@ theorem safeAt : (fuel : Nat) → SafeAt fuel
 termination_by fuel => fuel
 decreasing_by omega
 
-/-- Type safety for monomorphic programs. -/
+/-- Type safety. -/
 theorem type_safety : TypeSafety :=
-  fun fuel _ _ _ _ typed mono environmentTyped => (safeAt fuel).eval typed mono environmentTyped
+  fun fuel _ _ _ _ typed wellFormed environmentTyped =>
+    (safeAt fuel).eval typed wellFormed environmentTyped
 
 -- The proofs use only Lean's standard axioms, so a `sorry` anywhere in them fails the build
 /-- info: 'Model.Typed.type_safety' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -473,5 +502,9 @@ theorem type_safety : TypeSafety :=
 /-- info: 'Model.Typed.infer_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms infer_sound
+
+/-- info: 'Model.Typed.HasType.substitute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms HasType.substitute
 
 end Model.Typed

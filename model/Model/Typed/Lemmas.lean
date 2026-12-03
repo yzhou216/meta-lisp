@@ -30,21 +30,22 @@ theorem Scheme.instantiate_mono {scheme : Scheme} {instantiation : List Ty} {typ
     exact ⟨rfl, found.symm⟩
   · contradiction
 
-/-- An environment of a context's types holds a value of the type of each name the context
-binds, found at the same place. -/
+/-- An environment of a context's schemes holds a value of every instance of the scheme of
+each name the context binds, found at the same place. -/
 theorem EnvironmentHasType.lookup {data : List DataType} {name : String} :
     {environment : Model.Environment} → {context : List (String × Scheme)} →
     EnvironmentHasType data environment context → {scheme : Scheme} →
     (context.find? (·.1 == name)).map (·.2) = some scheme →
-    scheme.variables = [] ∧ ∃ value, (environment.find? (·.1 == name)).map (·.2) = some value ∧
-      ValueHasType data value scheme.body
+    ∃ value, (environment.find? (·.1 == name)).map (·.2) = some value ∧
+      ∀ instantiation type, scheme.instantiate instantiation = some type →
+        ValueHasType data value type
   | _, _, .nil, _, found => by simp at found
-  | _, _, .cons (name := bound) (value := value) mono valueTyped rest, scheme, found => by
+  | _, _, .cons (name := bound) (value := value) valueTyped rest, scheme, found => by
     by_cases same : bound = name
     · subst same
       simp only [List.find?_cons, beq_self_eq_true, Option.map_some, Option.some.injEq] at found
       subst found
-      exact ⟨mono, value, by simp, valueTyped⟩
+      exact ⟨value, by simp, valueTyped⟩
     · have different : (bound == name) = false := by simpa using same
       simp only [List.find?_cons, different] at found ⊢
       exact EnvironmentHasType.lookup rest found
@@ -57,6 +58,39 @@ theorem EnvironmentHasType.append {data : List DataType} {second : Model.Environ
     EnvironmentHasType data first firstContext →
     EnvironmentHasType data (first ++ second) (firstContext ++ secondContext)
   | _, _, .nil => by simpa using typedSecond
-  | _, _, .cons mono valueTyped rest => .cons mono valueTyped (EnvironmentHasType.append typedSecond rest)
+  | _, _, .cons valueTyped rest => .cons valueTyped (EnvironmentHasType.append typedSecond rest)
+
+/-- A value of a type has every instance of the scheme that generalizes nothing. -/
+theorem ValueHasType.mono {data : List DataType} {value : Model.Value} {type : Ty}
+    (typed : ValueHasType data value type) :
+    ∀ instantiation instance', (Scheme.mono type).instantiate instantiation = some instance' →
+      ValueHasType data value instance' := by
+  intro instantiation instance' found
+  obtain ⟨_, rfl⟩ := Scheme.instantiate_mono rfl found
+  exact typed
+
+/-- What type safety allows a computation to give holds of a weaker property. -/
+theorem Holds.imply {α : Type} {first second : α → Prop} {computation : Model.Result α}
+    (holds : Holds first computation) (implies : ∀ result, first result → second result) :
+    Holds second computation := by
+  cases computation with
+  | ok result => exact implies result holds
+  | error failure =>
+    cases failure with
+    | stuck => exact absurd holds id
+    | abort | outOfFuel => trivial
+
+/-- What type safety allows a computation to give holds of every property when it holds of
+each, provided it holds of one at least, which rules out a stuck computation. -/
+theorem Holds.all {α : Type} {index : Type} {property : α → Prop} {properties : index → α → Prop}
+    {computation : Model.Result α} (one : Holds property computation)
+    (each : ∀ choice, Holds (properties choice) computation) :
+    Holds (fun result => ∀ choice, properties choice result) computation := by
+  cases computation with
+  | ok result => exact fun choice => each choice
+  | error failure =>
+    cases failure with
+    | stuck => exact absurd one id
+    | abort | outOfFuel => trivial
 
 end Model.Typed

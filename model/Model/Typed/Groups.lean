@@ -43,18 +43,17 @@ theorem groupOf_cons {data : List DataType} (name : String) (scheme : Scheme)
 theorem groupOf_find {data : List DataType} {context : Context} {name : String} {scheme : Scheme} :
     {definitions : List Definition} →
     (definitions.all fun (.mk _ _ value) => value.isLambda) = true →
-    DefinitionsHaveTypes context definitions → Definition.monomorphicAll definitions = true →
+    DefinitionsHaveTypes context definitions →
     (definitions.map fun definition => (definition.name, definition.scheme)).lookup name =
       some scheme →
     ∃ parameters result clauses,
       (groupOf data definitions).find? (·.1 == name) = some (name, Clause.eraseAll data clauses) ∧
       scheme.body = arrows parameters result ∧ parameters ≠ [] ∧ clauses ≠ [] ∧
-      ClausesHaveType context parameters result clauses ∧ Clause.monomorphicAll clauses = true ∧
-      scheme.variables = []
-  | [], _, _, _, found => by simp [List.lookup] at found
-  | .mk bound boundScheme value :: definitions, lambdas, typed, mono, found => by
+      ClausesHaveType context parameters result clauses ∧
+      ∃ definition ∈ definitions, definition.scheme = scheme
+  | [], _, _, found => by simp at found
+  | .mk bound boundScheme value :: definitions, lambdas, typed, found => by
     simp only [List.all_cons, Bool.and_eq_true] at lambdas
-    simp only [Definition.monomorphicAll, Bool.and_eq_true, List.isEmpty_iff] at mono
     cases value with
     | lambda parameters result clauses =>
       cases typed with
@@ -68,16 +67,15 @@ theorem groupOf_find {data : List DataType} {context : Context} {name : String} 
           cases valueTyped with
           | lambda nonempty clausesNonempty clausesTyped =>
             refine ⟨parameters, result, clauses, ?_, by first | rfl | exact bodyShape, nonempty,
-              clausesNonempty,
-              clausesTyped, ?_, mono.1.1⟩
-            · rw [groupOf_cons]
-              simp
-            · simpa [Term.monomorphic] using mono.1.2
+              clausesNonempty, clausesTyped, _, List.mem_cons_self .., rfl⟩
+            rw [groupOf_cons]
+            simp
         · have different : (name == bound) = false := by simpa using here
           simp only [different] at found
-          obtain ⟨parameters', result', clauses', groupFound, rest'⟩ :=
-            groupOf_find lambdas.2 rest mono.2 found
-          refine ⟨parameters', result', clauses', ?_, rest'⟩
+          obtain ⟨parameters', result', clauses', groupFound, body, nonempty, clausesNonempty,
+            clausesTyped, definition, member, same⟩ := groupOf_find lambdas.2 rest found
+          refine ⟨parameters', result', clauses', ?_, body, nonempty, clausesNonempty, clausesTyped,
+            definition, List.mem_cons_of_mem _ member, same⟩
           have unequal : (bound == name) = false :=
             beq_eq_false_iff_ne.mpr fun same => here same.symm
           rw [groupOf_cons, List.find?_cons]
@@ -131,26 +129,25 @@ theorem evalBlock_lambdas {data : List DataType} {group : List (String × List M
       exact evalBlock_lambdas fuel values definitions lambdas.2
     | _ => simp [Term.isLambda] at lambdas
 
-/-- The recursive values of some functions of a group have the types of their definitions. -/
+/-- The recursive values of some functions of a group have the schemes of their
+definitions. -/
 theorem group_values_typed {data : List DataType} {values : Model.Environment}
     {context : Context} {definitions : List Definition}
     (same : context.data = data) (valuesTyped : EnvironmentHasType data values context.values)
     (lambdas : (definitions.all fun (.mk _ _ value) => value.isLambda) = true)
     (distinct : distinctNames definitions = true)
+    (generalizes : generalizesGroup context definitions = true)
     (typed : DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings)
-      definitions)
-    (mono : Definition.monomorphicAll definitions = true) :
+      definitions) :
     (some : List Definition) → (∀ definition ∈ some, definition ∈ definitions) →
     (some.all fun (.mk _ _ value) => value.isLambda) = true →
-    Definition.monomorphicAll some = true →
     EnvironmentHasType data
       ((groupOf data some).map fun (name, _) =>
         (name, Model.Value.recursive values (groupOf data definitions) name))
       (some.map fun definition => (definition.name, definition.scheme))
-  | [], _, _, _ => .nil
-  | .mk name scheme value :: rest, within, someLambdas, someMono => by
+  | [], _, _ => .nil
+  | .mk name scheme value :: rest, within, someLambdas => by
     simp only [List.all_cons, Bool.and_eq_true] at someLambdas
-    simp only [Definition.monomorphicAll, Bool.and_eq_true, List.isEmpty_iff] at someMono
     cases value with
     | lambda parameters result clauses =>
       rw [groupOf_cons]
@@ -164,26 +161,28 @@ theorem group_values_typed {data : List DataType} {values : Model.Environment}
         lookup_of_nodup names (by
           simp only [Group.bindings, List.mem_map]
           exact ⟨_, member, rfl⟩)
-      exact .cons someMono.1.1
-        (.recursive same valuesTyped lambdas distinct typed mono rfl looked rfl)
-        (group_values_typed same valuesTyped lambdas distinct typed mono rest
+      exact .cons
+        (fun _ _ instantiated =>
+          .recursive same valuesTyped lambdas distinct generalizes typed rfl looked instantiated)
+        (group_values_typed same valuesTyped lambdas distinct generalizes typed rest
           (fun definition inRest => within definition (List.mem_cons_of_mem _ inRest))
-          someLambdas.2 someMono.2)
+          someLambdas.2)
     | _ => simp [Term.isLambda] at someLambdas
 
-/-- The environment a group of functions makes has the group's types before the context's. -/
+/-- The environment a group of functions makes has the group's schemes before the
+context's. -/
 theorem withGroup_typed {data : List DataType} {values : Model.Environment} {context : Context}
     {definitions : List Definition}
     (same : context.data = data) (valuesTyped : EnvironmentHasType data values context.values)
     (lambdas : (definitions.all fun (.mk _ _ value) => value.isLambda) = true)
     (distinct : distinctNames definitions = true)
+    (generalizes : generalizesGroup context definitions = true)
     (typed : DefinitionsHaveTypes (context.extend (Group.functions definitions).bindings)
-      definitions)
-    (mono : Definition.monomorphicAll definitions = true) :
+      definitions) :
     EnvironmentHasType data (Model.withGroup values (groupOf data definitions))
       ((Group.functions definitions).bindings ++ context.values) :=
   EnvironmentHasType.append valuesTyped
-    (group_values_typed same valuesTyped lambdas distinct typed mono definitions
-      (fun _ member => member) lambdas mono)
+    (group_values_typed same valuesTyped lambdas distinct generalizes typed definitions
+      (fun _ member => member) lambdas)
 
 end Model.Typed

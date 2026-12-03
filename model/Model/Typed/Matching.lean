@@ -63,6 +63,32 @@ theorem group_arrow {context : Context} {name : String} {scheme : Scheme} :
         | _ => simp [Term.isLambda] at lambdas
       · exact group_arrow lambdas.2 rest found
 
+/-- The type a scheme gives at an instantiation is its body with its variables replaced. -/
+theorem Scheme.instantiate_some {scheme : Scheme} {instantiation : List Ty} {type : Ty}
+    (found : scheme.instantiate instantiation = some type) :
+    scheme.variables.length = instantiation.length ∧
+      type = scheme.body.substitute (scheme.variables.zip instantiation) := by
+  unfold Scheme.instantiate at found
+  split at found
+  · rename_i lengths
+    simp only [Option.some.injEq] at found
+    exact ⟨lengths, found.symm⟩
+  · contradiction
+
+/-- An instance of a function of a group has a function type. -/
+theorem group_instance_arrow {context : Context} {name : String} {scheme : Scheme}
+    {instantiation : List Ty} {type : Ty} {definitions : List Definition}
+    (lambdas : (definitions.all fun (.mk _ _ value) => value.isLambda) = true)
+    (typed : DefinitionsHaveTypes context definitions)
+    (found : (definitions.map fun definition => (definition.name, definition.scheme)).lookup name =
+      some scheme)
+    (instantiated : scheme.instantiate instantiation = some type) :
+    ∃ parameter result, type = .arrow parameter result := by
+  obtain ⟨_, _, body⟩ := group_arrow lambdas typed found
+  obtain ⟨_, rfl⟩ := Scheme.instantiate_some instantiated
+  rw [body]
+  exact ⟨_, _, rfl⟩
+
 /-- A value of a data type is a constructor applied to values of its fields' types. -/
 theorem data_constructed {data : List DataType} {value : Model.Value} {name : String}
     {arguments : Types} (typed : ValueHasType data value (.data name arguments)) :
@@ -74,14 +100,13 @@ theorem data_constructed {data : List DataType} {value : Model.Value} {name : St
       ValuesHaveTypes data values fields := by
   cases typed with
   | constructed info fields valuesTyped => exact ⟨_, _, _, _, _, rfl, info, fields, valuesTyped⟩
-  | closure _ _ nonempty _ _ _ _ shape =>
+  | closure _ _ nonempty _ _ _ shape =>
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
     rw [arrow] at shape
     cases shape
-  | recursive _ _ lambdas _ typedDefinitions _ _ found shape =>
-    obtain ⟨_, _, arrow⟩ := group_arrow lambdas typedDefinitions found
-    rw [arrow] at shape
-    cases shape
+  | recursive _ _ lambdas _ _ typedDefinitions _ found instantiated =>
+    obtain ⟨_, _, arrow⟩ := group_instance_arrow lambdas typedDefinitions found instantiated
+    cases arrow
   | partialApplication _ _ _ _ nonempty shape =>
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
     rw [arrow] at shape
@@ -164,7 +189,7 @@ mutual
       simp only [patternBindings, Option.some.injEq] at bound
       simp only [Pattern.erase, Model.matchPattern, Option.some.injEq] at found
       subst bound found
-      exact .cons rfl typed .nil
+      exact .cons typed.mono .nil
     | .integer _, type, value, _, _, bound, _, found => by
       cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
       subst bound
@@ -231,7 +256,7 @@ mutual
         | some innerMatched =>
           simp only [innerMatch, Option.map_some, Option.some.injEq] at found
           subst found
-          exact .cons rfl typed (matchPattern_typed same pattern type value inner typed innerMatch)
+          exact .cons typed.mono (matchPattern_typed same pattern type value inner typed innerMatch)
 
   /-- Well-typed patterns that match values of their types bind values of their bindings'
   types. -/

@@ -77,4 +77,36 @@ def run (data : List DataType) (term : Term) : Model.Result Model.Value :=
 -- Applying an integer is a type error
 #guard infer (empty []) (.apply (.integer 1) [.integer 2]) == none
 
+/-- A polymorphic value, the identity, used at two types. -/
+def identity : Term :=
+  .block
+    [.value (.mk "identity" { variables := ["a"], body := .arrow (.variable "a") (.variable "a") }
+      (.lambda [.variable "a"] (.variable "a") [.plain [.variable "x"] (.variable "x" [])]))]
+    (.record [.mk "number" (.apply (.variable "identity" [.integer]) [.integer 1]),
+              .mk "text" (.apply (.variable "identity" [.string]) [.text "one"])])
+
+#guard infer (empty []) identity ==
+  some (.record (.cons "number" .integer (.cons "text" .string .nil)))
+#guard match run [] identity with
+  | .ok value => Model.display value == "{ number = 1, text = \"one\" }"
+  | _ => false
+
+/-- A definition that generalizes a type variable that its context has fixed: inside
+`f : ∀a. a → integer`, the parameter `x` has the type `a`, and `y = x` cannot claim every type.
+Were it accepted, `f [string] "s"` would add a string to an integer. -/
+def capturing : Term :=
+  .block
+    [.functions [.mk "f" { variables := ["a"], body := .arrow (.variable "a") .integer }
+      (.lambda [.variable "a"] .integer
+        [.plain [.variable "x"]
+          (.block [.value (.mk "y" { variables := ["a"], body := .variable "a" } (.variable "x" []))]
+            (integerOperation "%integer.add" (.variable "y" [.integer]) (.integer 1)))])]]
+    (.apply (.variable "f" [.string]) [.text "s"])
+
+#guard infer (empty []) capturing == none
+
+-- Data types whose constructors mention only their parameters are well formed
+#guard dataWellFormed [option]
+#guard !dataWellFormed [{ name := "Box", parameters := [], constructors := [("Box", [.variable "d"])] }]
+
 end Model.Typed.Examples
