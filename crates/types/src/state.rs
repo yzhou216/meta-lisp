@@ -51,20 +51,14 @@ pub(crate) fn mismatch(expected: &Type, found: &Type, span: Option<&Span>) -> Bo
     )
 }
 
-/// Why a lazy type cannot meet a type variable or a type that is not lazy, for an error where
-/// one does.
-const LAZY_NOTES: [&str; 2] = [
-    "lazy parameters are part of a function's type, so a function with lazy parameters and one that takes its arguments evaluated cannot stand for each other",
-    "a call delays an argument only where it knows the function's type, so a function that its own recursive group calls before its type is known needs a signature to take lazy parameters",
-];
-
+/// Why a lazy type cannot meet a type variable or a type that is not lazy, and what to do
+/// instead, for an error where one does.
 fn with_lazy_notes(diagnostic: Diagnostic) -> Box<Diagnostic> {
     Box::new(
-        LAZY_NOTES
-            .iter()
-            .fold(diagnostic, |diagnostic, note| diagnostic.with_note(*note))
+        diagnostic
+            .with_note("a function with lazy parameters cannot stand for one without them, nor the other way around")
             .with_hint(
-                "pass a lambda that calls the function, since a lambda takes its parameters as the type expected of it gives them",
+                "pass a lambda that calls the function, since a lambda takes its parameters as the type expected of it gives them; a function that its own recursive group calls before its type is known needs a signature to take lazy parameters",
             ),
     )
 }
