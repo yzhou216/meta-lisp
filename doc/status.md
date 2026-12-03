@@ -31,7 +31,7 @@ describe the target, and the entries below say what the code does today.
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build` |
-| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1), and an explicitly typed core whose checker type checks what `mlisp expand --typed` prints for every module it covers (certificate checking, part of L2) |
+| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1), and an explicitly typed core with a proof of type safety, whose checker type checks what `mlisp expand --typed` prints for every module the core covers (milestone L2) |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every surface. The
 programs that the milestones name are files under `tests/`, in the suites `kernel`, `standard`,
