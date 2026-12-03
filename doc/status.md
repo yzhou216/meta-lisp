@@ -47,8 +47,12 @@ kernel terms, and, on Unix, that the programs of `kernel`, `standard` and
 `build/`, so a second run of the tests loads the imported modules from it.
 `crates/driver/src/tests/cache.rs` runs every program outside `kernel` twice
 against an empty cache and checks that what each command prints, and the files
-it writes, are the same both times, and that the cache is invalidated by edits,
-a changed macro, an import path that finds another file and damaged files.
+it writes, are the same both times.  It checks that a comment, a new function
+body or a removed signature that keeps every scheme recompiles only the edited
+module, that a changed scheme, rule or macro, a change to code a macro runs, an
+import path that finds another file and damaged files recompile what depends on
+them, and that an importer loaded from the cache reports an abort where the
+edited module's new text has it.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
 formatting, and that groff draws the manual pages without a warning.
 
@@ -167,21 +171,32 @@ that open a module the documents do not show.
   a closure of the group keeps the group alive.  Such values are rare and are
   only leaked.
 - **One error per compilation.** Compilation stops at the first error.
-- **The interface cache records all of a module's code.** Every command writes
-  each module it compiles from source to `build/<path>.interface` and
+- **The interface cache cuts off at interfaces.** Every command writes each
+  module it compiles from source to `build/<path>.interface` and
   `build/<path>.code`, as
   [implementation](implementation.md#incrementality-and-caching) describes, and
   loads an imported module from them when their key still matches; the files a
-  command names always compile from source.  The interface holds the hash of the
-  whole code file rather than of the code its macros run, so any change to a
-  module's code recompiles its importers, and there is no early cutoff for an
-  edit that keeps the module's types and notation.  Variables and scopes are
-  named by the positions that bind them, so nearly every edit changes the
-  interface anyway; an edit that gives the same files, or a cache file that was
-  damaged and is compiled again, leaves the importers alone.  A module loaded
-  from the cache still runs its code when it loads, since the interpreter needs
-  its value and its macros.  The compiler is identified by its version and a
-  hash of the sources it was built from, so any change to the compiler
+  command names always compile from source.  An importer's key records the
+  interface hash of each module it was compiled against, which leaves out
+  positions, code and warnings, so a comment, a blank line, a new body for a
+  function whose scheme stays the same, or a removed signature that inference
+  agrees with recompiles only the edited module, and an importer loaded from the
+  cache runs against the module's new code.  Scopes and variables are hashes of
+  where they come from rather than the serial numbers that
+  [hygiene](implementation.md#hygiene-data-structures) describes; definitions
+  are named by their names and scope-changing lines by how many came before
+  them, so those names stay put when other lines move.  Three limits remain.
+  The interface hash includes those of the modules the key names, so a change
+  that one importer could see recompiles every module above it, whether or not
+  it uses the changed part.  A module that ran another module's macros is
+  compiled again whenever that module's code, or that of a module it imports,
+  changes in any way, including a comment, since the trees the macros built
+  keep places in the macro's file.  A procedural macro's expansion is named by
+  the position of its line in the block, so a line added before a top-level
+  macro call whose expansion defines names changes the interface.  A module
+  loaded from the cache still runs its code when it loads, since the interpreter
+  needs its value and its macros.  The compiler is identified by its version and
+  a hash of the sources it was built from, so any change to the compiler
   invalidates every file.
 
 ### Macros
@@ -405,10 +420,12 @@ build would take minutes over ten million.
   but every build lowers and prints the IR of every module again, from the
   resolved terms in its code file, and an object is reused when the IR in the
   cache, with a first line that names the `clang` and its flags, is the IR
-  printed now.  A module's IR names other modules only through their symbols, so
-  a change to a function's body recompiles its module alone, and its importers
-  only when their own IR changes, as when a new constructor moves the others in
-  their type. `mlisp build --emit-llvm` writes the main module's IR.
+  printed now.  An importer that comes from the interface cache after an edit of
+  a module it imports is lowered against that module's new symbols.  A module's
+  IR names other modules only through their symbols, so a change to a function's
+  body recompiles its module alone, and its importers only when their own IR
+  changes, as when a new constructor moves the others in their type.
+  `mlisp build --emit-llvm` writes the main module's IR.
 - **Symbols.** A top-level definition's global is named by its package, module
   path and name, as
   [implementation](implementation.md#symbols-and-separate-compilation)

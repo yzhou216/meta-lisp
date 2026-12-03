@@ -1148,15 +1148,18 @@ these Rust forms:
 
 - the cache key: `blake3` hashes of the module's path and source text, of the
   manifest settings that affect the module (the prelude, the source directories
-  and the expansion limits), and of the interface of each module of its starting
+  and the expansion limits), of the interface of each module of its starting
   scope and each import, with the path the import was asked for, so that a path
-  that now finds another file invalidates the key,
-- the hash of the code that the module's macros run,
+  that now finds another file invalidates the key, and of the code that each
+  macro its expansion ran could run, by the module that defines the macro,
+- the hash of its code file and its interface hash, which importers record,
 - the module's `ModuleExports`: exported names and type members, the notation in
   declaration order (`SyntaxRule` values with pieces, templates as `Syntax` with
-  scope sets and provenance, fixities, token rules and the mixfix setting),
-  macro bindings as the variables of their functions in the code file, and the
-  module-level part of the binding table with the spans of its bindings,
+  scope sets and provenance, fixities, token rules and the mixfix setting), and
+  macro bindings as the variables of their functions in the code file,
+- the bindings the module makes at its top level, in order and with their spans,
+  hidden names included; the exports that an `open` or the starting scope binds
+  are kept as the module they come from with the scopes they get,
 - the type scheme of every field of the module's record, and what the module
   adds to the type environment: the scheme of every module-level binding, hidden
   ones included, its data types with their constructors, arities and equality
@@ -1165,11 +1168,50 @@ these Rust forms:
   warnings, which are reported again whenever it is loaded.
 
 Hash maps are encoded with their entries sorted, so equal modules give equal
-files.  A span refers to its whole source file, so each file holds a table of
-the source files its spans name, each by its path and the hash of its text, and
-a span is a position in that table and a byte range.  A module is loaded only
-after every module its key names, so the files a table names have all been read;
-a table entry that matches no file read is a miss like any other.
+files.  When a module is loaded, from source or from the cache, the driver makes
+the table its importers resolve against from its top-level bindings and from
+those of every module it imports, each once, with the exports they open as those
+modules have them then.  An importer's table is the union of the tables it
+loads, as [binding tables](#hygiene-data-structures) describe.
+
+The interface hash covers what importers can observe of a module: the encoding
+of all of its interface but the key, the code file's hash and the warnings, made
+with every span and source file left out and with the variables of each type
+scheme numbered in the order they appear, and after it the interface hashes of
+the modules the key names, since the module's own bindings hold their exports
+and its importers' tables hold their bindings.  Nothing in it depends on where
+text lies.  A definition is named by its block, its name and how many earlier
+definitions of the block share the name, and the clauses of one function share
+that name.  The scope that a line such as `open` or `syntax` adds to the rest of
+its block is named by how many such lines come before it.  The introduction
+scope of a rule's expansion is named by what the rule is (its category,
+literals, definition scopes and file) and by the use's place in its line, with
+the line named by its text and how many earlier lines have the same text, and a
+template places everything it introduces, literals included, at the use.  A
+comment, a blank line, a new body for a function whose scheme stays the same, or
+a removed signature that inference agrees with leaves the hash alone; a new
+export, scheme, data type, rule, fixity or macro changes it.
+
+The code that a module's macros run is something only the modules that run them
+can observe, so the interface hash leaves out code.  The driver records the
+modules whose macros each expansion runs, and the key holds, for each, a hash of
+that module's code file and of the code of every module it imports, made when
+those modules load, so an edit to anything such a macro can call recompiles the
+modules that called it.  A template's expansion runs nothing while its importer
+is compiled: it names the template's hidden helpers by their variables, whose
+names and schemes are in the interface hash, and calls their code when it runs.
+
+A span refers to its whole source file, so each file holds a table of the source
+files its spans name, each by its path and the hash of its text, and a span is a
+position in that table and a byte range.  A module is loaded only after every
+module its key names, so the files a table names have all been read; a table
+entry that matches no file read is a miss like any other.  A module loaded from
+the cache therefore never reports a place in text that has changed.  Its own
+spans point into its own file, which its key covers, and its interface keeps no
+binding or template place of another file, so an edit elsewhere leaves it valid.
+The trees that another module's macros build keep the places of that module's
+quotations, so a module that ran such a macro is compiled again when the
+macro's file changes, whatever its interface hash says.
 
 The code file holds the module's resolved terms.  Loading a module runs them in
 the interpreter, which gives the module its value and defines its macros'
@@ -1177,9 +1219,13 @@ functions for the modules that expand calls of them, and `mlisp build` lowers
 them to LLVM IR as it lowers a module compiled from source.  A module is
 recompiled when its key changes, and its importers only when its interface hash
 changes, so editing a function body without changing its type, any notation or
-any macro recompiles one module (early cutoff).  Importers link to the new code
-by name when it loads.  The files a command names are always compiled from
-source, and their interfaces are written like any other.
+any macro recompiles one module (early cutoff).  An importer's code names
+another module's definitions by their variables, which come from that module's
+interface, and its native code by their symbols, so an importer loaded from the
+cache runs against the new code of a module that was compiled again, and an
+abort in that code is reported where the new text has it.  The files a command
+names are always compiled from source, and their interfaces are written like any
+other.
 
 Reads go through the driver's `Cache` trait and the files to write are part of
 what a session produces, so the driver stays free of the file system.  The
