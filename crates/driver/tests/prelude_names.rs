@@ -71,7 +71,7 @@ const ALLOWED: &[Allowed] = &[
         reason: "the associativities that %fixity takes",
     },
     Allowed {
-        literals: &["alias", "let", "macro"],
+        literals: &["alias", "let", "macro", "type"],
         place: Some("expander"),
         reason: "the alias kind of %token, and labels of the paths that name scopes, which \
                  never meet a program's names",
