@@ -1,0 +1,5 @@
+---
+source: crates/driver/src/tests/certificates.rs
+expression: "certificate(\"(%signature keep (%arrow a (%record (first a) (second a) (third %integer))))\n(%define keep\n  (%lambda\n    (%clause (x)\n      (%let ((%define constant (%lambda (%clause (ignored) x)))\n             (%define same x)\n             (%define identity (%lambda (%clause (b) b))))\n        (%record (first (constant 1)) (second (constant same)) (third (identity 3)))))))\n(%define main (%field (keep \\\"kept\\\") third))\")"
+---
+(%let ((%define keep (%forall (a) (%arrow a (%record (first a) (second a) (third %integer)))) (%lambda (a) (%record (first a) (second a) (third %integer)) (%clause (x) (%let ((%define constant (%forall (b) (%arrow b a)) (%lambda (b) a (%clause (ignored) x))) (%define identity (%forall (c) (%arrow c c)) (%lambda (c) c (%clause (b) b))) (%define same a x)) (%record (first ((%at constant %integer) 1)) (second ((%at constant a) same)) (third ((%at identity %integer) 3))))))) (%define main %integer (%field ((%at keep %string) "kept") third))) (%record (keep (%at keep d)) (main main)))

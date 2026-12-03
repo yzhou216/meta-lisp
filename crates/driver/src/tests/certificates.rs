@@ -60,6 +60,23 @@ fn a_signature_gives_the_scheme_its_definition_is_checked_against() {
     ));
 }
 
+/// A definition inside a function with a signature generalizes only its own variables, which
+/// are named apart from the signature's, and a value equal to a parameter is not generalized.
+#[test]
+fn inner_definitions_generalize_apart_from_the_signature_around_them() {
+    insta::assert_snapshot!(certificate(
+        "(%signature keep (%arrow a (%record (first a) (second a) (third %integer))))
+(%define keep
+  (%lambda
+    (%clause (x)
+      (%let ((%define constant (%lambda (%clause (ignored) x)))
+             (%define same x)
+             (%define identity (%lambda (%clause (b) b))))
+        (%record (first (constant 1)) (second (constant same)) (third (identity 3)))))))
+(%define main (%field (keep \"kept\") third))"
+    ));
+}
+
 #[test]
 fn a_lazy_parameter_is_delayed_at_calls_and_forced_at_uses() {
     insta::assert_snapshot!(certificate(
