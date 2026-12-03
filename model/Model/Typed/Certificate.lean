@@ -39,9 +39,13 @@ The output has this shape:
 The kernel's syntax trees are the data type `%tree`, whose constructors `%name`,
 `%integerLiteral`, `%floatLiteral`, `%textLiteral` and `%group` take a string, an integer, a
 float, a string and a list of trees, and floats are the data type `%float`, which has no
-constructors.  The reader declares both, and lists, when the certificate does not.  Float
-literals, the float primitives and the functions on syntax trees stay outside the core, so a
-checked module never holds a float or calls such a function.
+constructors.  The reader declares both, and lists, when the certificate does not.
+
+The model does not compute with floats, so it treats them as opaque: a float literal is read as
+`%abort` at `%float`, and a float primitive as a function of the primitive's type that aborts.
+The checker then checks every use of a float against the primitives' types, and type safety
+holds of the module with its float computations replaced by aborts.  Float patterns and the
+functions on syntax trees stay outside the core.
 
 A module's body, the record of what it exports, uses its polymorphic values at type variables
 that no scheme generalizes.  The module is checked where these variables admit equality, as a
@@ -53,10 +57,10 @@ when the types of the set and the parameters do, and the checker checks the resu
 
 Every name in the output is bound once, so names need no scope rules beyond shadowing.
 
-The typed core lacks some of the language.  A certificate that uses floats, syntax trees,
-modules, or-patterns whose alternatives bind names, records with a row variable, or recursive
-groups with values that are not functions is reported as outside the core with the reason, and
-never as checked.
+The typed core lacks some of the language.  A certificate that uses float patterns, the
+functions on syntax trees, quotations, modules as such, or-patterns whose alternatives bind
+names, records with a row variable, or recursive groups with values that are not functions is
+reported as outside the core with the reason, and never as checked.
 -/
 
 namespace Model.Typed.Certificate
@@ -176,13 +180,13 @@ partial def pattern (tables : Tables) : Sexp → Reading Pattern
     match negative? name with
     | some value => .ok (.integer value)
     | none =>
-      if negativeFloat name then unsupported "floats"
+      if negativeFloat name then unsupported "float patterns"
       else if tables.isConstructor name then .ok (.constructor name [])
       else if name.startsWith "%" then malformed s!"`{name}` is not a pattern"
       else .ok (.variable name)
   | .integer value => .ok (.integer value)
   | .text value => .ok (.text value)
-  | .float _ => unsupported "floats"
+  | .float _ => unsupported "float patterns"
   | .group [.atom "%as", .atom name, inner] => do .ok (.as name (← pattern tables inner))
   | .group (.atom "%or" :: alternatives) => do
     let alternatives ← alternatives.mapM (pattern tables)
@@ -195,6 +199,31 @@ partial def pattern (tables : Tables) : Sexp → Reading Pattern
     else malformed s!"`{name}` is not a constructor"
   | _ => malformed "this is not a pattern"
 
+/-- The term that stands for a float computation the model does not perform, of the type
+`type`: an abort that names it. -/
+def uncomputed (what : String) (type : Ty) : Term :=
+  .apply (.primitive "%abort" [type]) [.text s!"the model does not compute {what}"]
+
+def floatType : Ty := .data "%float" .nil
+
+/-- The parameter and result types of the float primitives. -/
+def floatPrimitive : String → Option (List Ty × Ty)
+  | "%float.add" | "%float.subtract" | "%float.multiply" | "%float.divide" =>
+    some ([floatType, floatType], floatType)
+  | "%float.squareRoot" => some ([floatType], floatType)
+  | "%float.fromInteger" => some ([.integer], floatType)
+  | "%float.truncate" => some ([floatType], .integer)
+  | "%float.toString" => some ([floatType], .string)
+  | _ => none
+
+/-- A float primitive as an opaque function of its type. -/
+def opaquePrimitive (name : String) (parameters : List Ty) (result : Ty) : Term :=
+  .lambda parameters result [.plain (parameters.map fun _ => .wildcard) (uncomputed s!"`{name}`" result)]
+
+/-- A float literal as an opaque value. -/
+def floatLiteral (spelling : String) : Term :=
+  uncomputed s!"the float `{spelling}`" floatType
+
 /-- A name, with the types its scheme's variables stand for: a constructor, a primitive or a
 variable. -/
 def named (tables : Tables) (name : String) (instantiation : List Ty) : Reading Term :=
@@ -203,7 +232,12 @@ def named (tables : Tables) (name : String) (instantiation : List Ty) : Reading 
     match primitiveScheme name with
     | some _ => .ok (.primitive name instantiation)
     | none =>
-      if name.startsWith "%float." then unsupported "floats"
+      match floatPrimitive name with
+      | some (parameters, result) =>
+        if instantiation.isEmpty then .ok (opaquePrimitive name parameters result)
+        else malformed s!"`{name}` is not polymorphic"
+      | none =>
+      if name.startsWith "%float." then malformed s!"`{name}` is not a primitive the model knows"
       else if syntaxTreeNames.contains name then unsupported "syntax trees"
       else malformed s!"`{name}` is not a primitive the model knows"
   else .ok (.variable name instantiation)
@@ -212,11 +246,11 @@ mutual
   partial def term (tables : Tables) : Sexp → Reading Term
     | .integer value => .ok (.integer value)
     | .text value => .ok (.text value)
-    | .float _ => unsupported "floats"
+    | .float spelling => .ok (floatLiteral spelling)
     | .atom name =>
       match negative? name with
       | some value => .ok (.integer value)
-      | none => if negativeFloat name then unsupported "floats" else named tables name []
+      | none => if negativeFloat name then .ok (floatLiteral name) else named tables name []
     | .group [] => malformed "an empty group has no value"
     | .group (.atom "%at" :: head :: types) => do
       let instantiation ← types.mapM (type tables)
@@ -533,6 +567,13 @@ def fails (text : String) : Bool :=
 
 -- Syntax trees are a data type of the kernel
 #guard checks "(%let () ((%at %equal %tree) (%name \"x\") (%integerLiteral 1)))"
+
+-- Floats are opaque: literals and primitives check at their types
+#guard checks "(%let ((%define half (%arrow %float %float)
+    (%lambda (%float) %float (%clause (x) (%float.divide x 2.0)))))
+  (%float.truncate (half -3.5)))"
+#guard fails "(%let () (%float.add 1.0 1))"
+#guard skips "(%let () (%lambda (%float) %integer (%clause (1.5) 0) (%clause (_) 1)))"
 #guard skips "(%let () (%lambda ((%record (x %integer) r)) %integer (%clause (p) (%field p x))))"
 
 end Model.Typed.Certificate

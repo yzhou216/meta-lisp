@@ -8,7 +8,6 @@
 # script fails when this list and what it finds differ, so a change in coverage is a change to
 # this file.
 
-library/standard/float.mlisp: skipped: floats
 library/standard/syntax.mlisp: skipped: syntax trees
 tests/kernel/records.mlisp: skipped: records with a row variable
 tests/macros/debug/debugging.mlisp: skipped: syntax trees
@@ -20,7 +19,6 @@ tests/macros/same-module.mlisp: rejected by mlisp
 tests/modules/cycle/lexer.mlisp: rejected by mlisp
 tests/modules/cycle/main.mlisp: rejected by mlisp
 tests/modules/cycle/parser.mlisp: rejected by mlisp
-tests/modules/local-open.mlisp: skipped: floats
 tests/patterns/constructor-typo.mlisp: rejected by mlisp
 tests/patterns/non-exhaustive.mlisp: rejected by mlisp
 tests/standard/chained-equality.mlisp: rejected by mlisp
