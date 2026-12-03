@@ -92,6 +92,18 @@ cargo run --bin mlisp -- run program.mlisp
 | `mlisp format` | Formats files, or with `--check` reports the files that are not formatted |
 | `mlisp build` | Compiles a program to a native executable |
 
+[mlisp(1)](crates/command-line/src/share/manual.rs) describes every command, its
+options, the environment variables and the exit statuses, and
+[mlisp.toml(5)](crates/command-line/man/mlisp.toml.5.scd) describes the
+manifest.  A build lays out what mlisp installs besides its program in the
+directory that `MLISP_SHARE_DIR` names, which is `target/share` in the
+repository, as the share directory of a prefix holds it: the two manual pages,
+and completions for bash, zsh, fish, Elvish, PowerShell and Nushell.  The Nix
+package installs it all, so `man mlisp` and the completions work wherever its
+`share` directory is on the search paths.  Elvish loads the completions with
+`use mlisp`, and PowerShell with `Import-Module mlisp`.  scdoc renders
+mlisp.toml(5), and a build without scdoc leaves that page out with a warning.
+
 ## Documentation
 
 The design documentation is in [doc](doc/README.md), starting with the
