@@ -23,6 +23,9 @@ clap_complete_nushell = "4.6"
 clap_mangen = { version = "0.3", features = [
   "env",
 ] } # Options that an environment variable sets
+criterion = { version = "0.8", default-features = false, features = [
+  "cargo_bench_support",
+] } # Without plotters and the HTML reports
 imbl = { version = "7.0", features = ["serde"] }
 insta = "1.49"
 malachite = "0.15"
