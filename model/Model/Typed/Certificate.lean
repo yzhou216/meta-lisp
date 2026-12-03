@@ -343,7 +343,8 @@ data types kept so far do, until no round removes one.  Each round that changes 
 removes a data type, so as many rounds as there are data types suffice. -/
 def withEquality (data : List DataType) : List DataType :=
   let round (current : List DataType) : List DataType :=
-    current.map fun type => { type with equality := DataType.equalityWellFormed current type }
+    current.map fun type =>
+      { type with equality := type.equality && DataType.equalityWellFormed current type }
   (List.range data.length).foldl (fun current _ => round current)
     (data.map fun type => { type with equality := true })
 
@@ -553,6 +554,12 @@ def notCertificate (text : String) : Bool :=
   (%clause (x) ((%at %equal (%lazy %integer)) x x))))"
 #guard fails "(%let ((%data Box () (Box (%arrow %integer %integer))))
   (%lambda (Box) %integer (%clause (x) ((%at %equal Box) x x))))"
+
+-- A data type with a function field is fine as long as nothing compares it, however many data
+-- types the module declares
+#guard checks "(%let ((%data Wrapped () (Wrapped (%arrow %integer %integer)))) 0)"
+#guard checks "(%let ((%data Wrapped () (Wrapped (%arrow %integer %integer)))
+  (%data Pair () (Pair %integer %integer))) 0)"
 
 -- A data type admits equality only at arguments that do
 #guard fails "(%let ((%data Option (a) None (Some a)))
