@@ -5,6 +5,8 @@
 //! Template instantiation.  A hole name in a template stands for what the hole matched; every
 //! other name in the template gets the expansion's introduction scope, so names the template
 //! introduces resolve where the rule was written and never capture names from the use site.
+//! Everything the template introduces is placed at the use, so an expansion points into the
+//! file that uses the rule and never into the file that defines it.
 
 use imbl::HashMap;
 use meta_lisp_diagnostics::{Diagnostic, Outcome, Span};
@@ -115,8 +117,13 @@ impl Instantiation<'_> {
                     self.use_span.clone().or_else(|| syntax.span.clone()),
                 )])
             }
+            // A literal is placed at the use as well, so an expansion holds no place in the
+            // rule's own file and stays right when that file's text moves
             SyntaxKind::Integer(_) | SyntaxKind::Float(_) | SyntaxKind::Text(_) => {
-                Ok(vec![syntax.clone()])
+                Ok(vec![Syntax {
+                    span: self.use_span.clone().or_else(|| syntax.span.clone()),
+                    ..syntax.clone()
+                }])
             }
         }
     }
