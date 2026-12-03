@@ -69,6 +69,19 @@ pub enum Term {
 }
 
 impl Term {
+    /// Whether the term is a literal, a constructor or a lambda, possibly under an annotation,
+    /// whose value takes no work to compute and cannot abort.  A delayed constant is passed
+    /// as its value, without a thunk, since forcing a value that is not a thunk gives the value
+    /// itself; the evaluator and native code both do so, so that a lazy field that holds one
+    /// shows its value.
+    pub fn is_constant(&self) -> bool {
+        match self {
+            Term::Literal(..) | Term::Constructor(..) | Term::Lambda(_) => true,
+            Term::Annotate { term, .. } => term.is_constant(),
+            _ => false,
+        }
+    }
+
     pub fn span(&self) -> Option<&Span> {
         match self {
             Term::Variable { span, .. }
