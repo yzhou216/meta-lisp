@@ -14,6 +14,13 @@ pub const DATA_TYPES: &str = "\
 (%data Forest () Empty (Grove Rose Forest))
 ";
 
+/// The data type with a lazy field, which programs with laziness declare after the others.
+/// Its values never admit equality, so they are neither compared nor shown, and `main` never
+/// prints one: a field that is not forced would print as `<thunk>`, which the model, which
+/// evaluates lazy arguments eagerly, would print as its value.
+pub const LAZY_DATA_TYPE: &str =
+    "(%data Delayed () (Ready %integer) (Waiting %string (%lazy %integer)))\n";
+
 /// A monomorphic kernel type.  Record fields are sorted by label, so that two spellings of one
 /// record type compare equal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +33,7 @@ pub enum Type {
     Tree,
     Rose,
     Forest,
+    Delayed,
     Record(Vec<(&'static str, Type)>),
     Function(Box<Type>, Box<Type>),
 }
@@ -35,6 +43,8 @@ pub enum Type {
 pub struct Constructor {
     pub name: &'static str,
     pub fields: Vec<Type>,
+    /// Which fields are lazy, empty when none is
+    pub lazy: Vec<bool>,
     /// Whether the constructor holds two values of its own type, which could double a value at
     /// each step of a loop if both came from one local variable
     pub combining: bool,
@@ -45,6 +55,7 @@ impl Constructor {
         Self {
             name,
             fields,
+            lazy: Vec::new(),
             combining: false,
         }
     }
@@ -54,6 +65,15 @@ impl Constructor {
             combining: true,
             ..self
         }
+    }
+
+    fn with_lazy(self, lazy: Vec<bool>) -> Self {
+        Self { lazy, ..self }
+    }
+
+    /// Whether the field at `index` is lazy.
+    pub fn is_lazy(&self, index: usize) -> bool {
+        self.lazy.get(index).copied().unwrap_or(false)
     }
 }
 
@@ -95,6 +115,7 @@ impl Type {
             Type::Tree => "Tree".to_owned(),
             Type::Rose => "Rose".to_owned(),
             Type::Forest => "Forest".to_owned(),
+            Type::Delayed => "Delayed".to_owned(),
             Type::Record(fields) => format!(
                 "(%record{})",
                 fields
@@ -109,10 +130,10 @@ impl Type {
     }
 
     /// Whether values of the type can be compared and shown, which holds when it contains no
-    /// function.
+    /// function and no lazy field.
     pub fn is_showable(&self) -> bool {
         match self {
-            Type::Function(_, _) => false,
+            Type::Function(_, _) | Type::Delayed => false,
             Type::List(element) | Type::Option(element) => element.is_showable(),
             Type::Record(fields) => fields.iter().all(|(_, field)| field.is_showable()),
             _ => true,
@@ -122,7 +143,7 @@ impl Type {
     /// Whether a value of the type can hold a string, which `%show` would quote and escape.
     pub fn contains_string(&self) -> bool {
         match self {
-            Type::String | Type::Shape => true,
+            Type::String | Type::Shape | Type::Delayed => true,
             Type::List(element) | Type::Option(element) => element.contains_string(),
             Type::Record(fields) => fields.iter().any(|(_, field)| field.contains_string()),
             Type::Function(parameter, result) => {
@@ -142,7 +163,7 @@ impl Type {
             Type::Function(parameter, result) => {
                 parameter.contains_structure() || result.contains_structure()
             }
-            Type::Integer | Type::String | Type::Shape => false,
+            Type::Integer | Type::String | Type::Shape | Type::Delayed => false,
         }
     }
 
@@ -198,6 +219,11 @@ impl Type {
                 Constructor::new("Node", vec![Type::Tree, Type::Integer, Type::Tree]).combining(),
             ],
             Type::Rose => vec![Constructor::new("Bloom", vec![Type::Integer, Type::Forest])],
+            Type::Delayed => vec![
+                Constructor::new("Ready", vec![Type::Integer]),
+                Constructor::new("Waiting", vec![Type::String, Type::Integer])
+                    .with_lazy(vec![false, true]),
+            ],
             Type::Forest => vec![
                 Constructor::new("Empty", Vec::new()),
                 Constructor::new("Grove", vec![Type::Rose, Type::Forest]).combining(),

@@ -23,7 +23,7 @@
 use crate::{
     Features,
     choices::Choices,
-    types::{Constructor, DATA_TYPES, Type},
+    types::{Constructor, DATA_TYPES, LAZY_DATA_TYPE, Type},
 };
 
 /// The most that a call of a function value may cost.
@@ -117,6 +117,7 @@ impl Binding {
     fn constructor(constructor: &Constructor, result: &Type) -> Self {
         Self {
             combining: constructor.combining,
+            lazy: constructor.lazy.clone(),
             ..Self::function(
                 constructor.name,
                 Type::curried(&constructor.fields, result.clone()),
@@ -136,8 +137,10 @@ impl Binding {
         }
     }
 
-    /// The fewest arguments that a use must give, since a function with lazy parameters is
-    /// only called directly, with every lazy argument present.
+    /// The fewest arguments that a use must give.  A function with lazy parameters is only
+    /// called with every lazy argument present, since the generator's types cannot say that a
+    /// function value takes a lazy parameter; a partial application that leaves one out is
+    /// bound to a name instead, which knows its lazy parameters.
     fn minimum_arguments(&self) -> usize {
         self.lazy
             .iter()
@@ -211,6 +214,19 @@ impl Plan {
     }
 }
 
+/// What a clause's body is: an expression of a type, or a lambda that takes the parameters
+/// left of a function with lazy parameters, since only a lambda checked against their type
+/// takes them lazily.
+#[derive(Clone, Copy)]
+enum Body<'types> {
+    Expression(&'types Type),
+    Lambda {
+        parameters: &'types [Type],
+        lazy: &'types [bool],
+        result: &'types Type,
+    },
+}
+
 /// Definitions that a template made, as fragments of one recursive group, with the bindings
 /// they add.
 struct Definitions {
@@ -270,7 +286,12 @@ impl<'a> Generator<'a> {
                 )
             });
         let main = self.main(&scope);
+        let lazy_data = self
+            .features
+            .laziness
+            .then(|| LAZY_DATA_TYPE.trim_end().to_owned());
         std::iter::once(DATA_TYPES.trim_end().to_owned())
+            .chain(lazy_data)
             .chain(fragments)
             .chain(main)
             .collect::<Vec<_>>()
@@ -364,6 +385,7 @@ impl<'a> Generator<'a> {
             1,
             nested,
             if showable { 0 } else { nested },
+            usize::from(!showable && self.features.laziness),
         ];
         match self.choices.weighted(&weights) {
             0 => Type::Integer,
@@ -378,6 +400,7 @@ impl<'a> Generator<'a> {
                 let count = self.choices.below(4);
                 self.record_type(count, depth - 1, showable, Vec::new())
             }
+            10 => Type::Delayed,
             _ => Type::function(
                 self.random_type(depth - 1, false),
                 self.random_type(depth - 1, false),
@@ -498,6 +521,17 @@ impl<'a> Generator<'a> {
             }
             Type::Rose => format!("(Bloom {} Empty)", self.integer_literal()),
             Type::Forest => "Empty".to_owned(),
+            Type::Delayed => {
+                if self.choices.chance(1, 2) {
+                    format!("(Ready {})", self.integer_literal())
+                } else {
+                    format!(
+                        "(Waiting {} {})",
+                        self.string_literal(),
+                        self.integer_literal()
+                    )
+                }
+            }
             Type::Record(fields) => format!(
                 "(%record{})",
                 fields
@@ -679,7 +713,9 @@ impl<'a> Generator<'a> {
                 if constructor.fields.is_empty() {
                     constructor.name.to_owned()
                 } else {
-                    let lazy = vec![false; constructor.fields.len()];
+                    let lazy = (0..constructor.fields.len())
+                        .map(|index| constructor.is_lazy(index))
+                        .collect::<Vec<_>>();
                     let fields = self.arguments(
                         scope,
                         &constructor.fields,
@@ -702,7 +738,13 @@ impl<'a> Generator<'a> {
         let body = Type::curried(&parameters[arity..], result);
         let lazy = vec![false; arity];
         let (clauses, _) = self.within(VALUE_COST, |generator| {
-            generator.clauses(scope, &parameters[..arity], &lazy, &body, depth)
+            generator.clauses(
+                scope,
+                &parameters[..arity],
+                &lazy,
+                Body::Expression(&body),
+                depth,
+            )
         });
         format!("(%lambda {clauses})")
     }
@@ -867,19 +909,13 @@ impl<'a> Generator<'a> {
         format!("(%let ({}) {body})", fragments.join(" "))
     }
 
-    /// A local value or a local function, which may capture the variables in scope.
+    /// A local value, a local function, which may capture the variables in scope, or a partial
+    /// application of a function with lazy parameters.
     fn local(&mut self, scope: &Scope, depth: usize) -> Definitions {
-        let weights = [4, 2, 2, usize::from(self.features.laziness)];
+        let laziness = usize::from(self.features.laziness);
+        let weights = [4, 2, 2, laziness, 2 * laziness];
         match self.choices.weighted(&weights) {
-            0 => {
-                let name = self.fresh("value");
-                let value_type = self.random_type(1, false);
-                let value = self.expression(scope, &value_type, depth);
-                Definitions {
-                    fragments: vec![format!("(%define {name} {value})")],
-                    bindings: vec![Binding::value(name, value_type)],
-                }
-            }
+            0 => self.local_value(scope, depth),
             1 => self.simple_function(scope, "local", VALUE_COST, false, depth.min(2)),
             2 => {
                 let recursion =
@@ -893,7 +929,73 @@ impl<'a> Generator<'a> {
                 };
                 self.recursive(scope, "local", VALUE_COST, recursion, size, depth.min(2))
             }
-            _ => self.simple_function(scope, "local", VALUE_COST, true, depth.min(2)),
+            3 => self.simple_function(scope, "local", VALUE_COST, true, depth.min(2)),
+            _ => self.lazy_partial(scope, depth),
+        }
+    }
+
+    fn local_value(&mut self, scope: &Scope, depth: usize) -> Definitions {
+        let name = self.fresh("value");
+        let value_type = self.random_type(1, false);
+        let value = self.expression(scope, &value_type, depth);
+        Definitions {
+            fragments: vec![format!("(%define {name} {value})")],
+            bindings: vec![Binding::value(name, value_type)],
+        }
+    }
+
+    /// A partial application of a function with lazy parameters, or of the constructor with a
+    /// lazy field, that leaves out a lazy argument, bound to a name that keeps the lazy
+    /// parameters left.  A call that names it later delays those arguments, as a call of the
+    /// function would.
+    fn lazy_partial(&mut self, scope: &Scope, depth: usize) -> Definitions {
+        let partials_of = |binding: &Binding| {
+            (1..binding.minimum_arguments())
+                .map(|count| (binding.clone(), count))
+                .collect::<Vec<_>>()
+        };
+        let functions = scope.all().flat_map(partials_of).collect::<Vec<_>>();
+        // The constructor is always there, so it only comes now and then when a function is
+        let constructor = partials_of(&Binding::constructor(
+            &Type::Delayed.constructors()[1],
+            &Type::Delayed,
+        ));
+        let partials = if functions.is_empty() || self.choices.chance(1, 4) {
+            functions.into_iter().chain(constructor).collect()
+        } else {
+            functions
+        };
+        let (binding, count) = self.choices.pick(&partials).clone();
+        self.charge(1);
+        let (parameters, _) = binding.value_type.parameters();
+        let arguments = self.arguments(
+            scope,
+            &parameters[..count],
+            &binding.lazy[..count],
+            depth,
+            binding.combining,
+            true,
+        );
+        let name = self.fresh("partial");
+        let value_type = binding
+            .value_type
+            .after(count)
+            .expect("the function takes more arguments")
+            .clone();
+        Definitions {
+            fragments: vec![format!(
+                "(%define {name} ({} {}))",
+                binding.name,
+                arguments.join(" ")
+            )],
+            bindings: vec![Binding {
+                name,
+                value_type,
+                lazy: binding.lazy[count..].to_vec(),
+                cost: binding.cost,
+                thunk: false,
+                combining: binding.combining,
+            }],
         }
     }
 
@@ -911,7 +1013,13 @@ impl<'a> Generator<'a> {
             self.random_type(1, false)
         };
         let subject = self.expression(scope, &subject_type, depth - 1);
-        let clauses = self.clauses(scope, &[subject_type], &[false], target, depth - 1);
+        let clauses = self.clauses(
+            scope,
+            &[subject_type],
+            &[false],
+            Body::Expression(target),
+            depth - 1,
+        );
         format!("((%lambda {clauses}) {subject})")
     }
 
@@ -922,7 +1030,7 @@ impl<'a> Generator<'a> {
         scope: &Scope,
         columns: &[Type],
         lazy: &[bool],
-        body: &Type,
+        body: Body,
         depth: usize,
     ) -> String {
         let plans = if lazy[0] {
@@ -949,7 +1057,7 @@ impl<'a> Generator<'a> {
         plan: Plan,
         columns: &[Type],
         lazy: &[bool],
-        body: &Type,
+        body: Body,
         depth: usize,
     ) -> String {
         let others = columns
@@ -972,7 +1080,14 @@ impl<'a> Generator<'a> {
         } else {
             (String::new(), clause_scope)
         };
-        let body = self.expression(&body_scope, body, depth);
+        let body = match body {
+            Body::Expression(body) => self.expression(&body_scope, body, depth),
+            Body::Lambda {
+                parameters,
+                lazy,
+                result,
+            } => self.nested_lambda(&body_scope, parameters, lazy, result, depth),
+        };
         format!("(%clause ({patterns}){guard} {body})")
     }
 
@@ -1166,12 +1281,14 @@ impl<'a> Generator<'a> {
         }
     }
 
-    /// The constructor with a variable or a wildcard for each field.
+    /// The constructor with a variable or a wildcard for each field.  A lazy field's variable
+    /// holds a thunk.
     fn general_pattern(&mut self, constructor: &Constructor) -> Plan {
         let fields = constructor
             .fields
             .iter()
-            .map(|field| self.variable(field, false))
+            .enumerate()
+            .map(|(index, field)| self.variable(field, constructor.is_lazy(index)))
             .collect::<Vec<_>>();
         Plan::new(
             Self::constructor_pattern(
@@ -1186,12 +1303,20 @@ impl<'a> Generator<'a> {
     }
 
     /// Patterns more specific than the general one, which all fix the same field: to distinct
-    /// literals, or to constructors of the field's type, never all of them.
+    /// literals, or to constructors of the field's type, never all of them.  A lazy field is
+    /// never fixed, since matching it would force it.
     fn refined_patterns(&mut self, constructor: &Constructor) -> Vec<Plan> {
         let count = self.choices.below(3);
-        let Some(position) = constructor.fields.iter().position(|field| {
-            matches!(field, Type::Integer | Type::String) || field.constructors().len() > 1
-        }) else {
+        let Some(position) = constructor
+            .fields
+            .iter()
+            .enumerate()
+            .position(|(index, field)| {
+                !constructor.is_lazy(index)
+                    && (matches!(field, Type::Integer | Type::String)
+                        || field.constructors().len() > 1)
+            })
+        else {
             return Vec::new();
         };
         let field = &constructor.fields[position];
@@ -1223,7 +1348,7 @@ impl<'a> Generator<'a> {
                         if index == position {
                             (fixed.clone(), None)
                         } else {
-                            self.variable(field, false)
+                            self.variable(field, constructor.is_lazy(index))
                         }
                     })
                     .collect::<Vec<_>>();
@@ -1246,9 +1371,11 @@ impl<'a> Generator<'a> {
             .collect()
     }
 
-    /// A top-level definition: a function, a recursive group or a constant.
+    /// A top-level definition: a function, a recursive group, a constant, or a partial
+    /// application of a function with lazy parameters.
     fn top_level(&mut self, scope: &Scope) -> Definitions {
-        let weights = [3, 3, 2, 2, 1, 1, 3 * usize::from(self.features.laziness), 1];
+        let laziness = usize::from(self.features.laziness);
+        let weights = [3, 3, 2, 2, 1, 1, 3 * laziness, 1, 2 * laziness];
         match self.choices.weighted(&weights) {
             0 => self.simple_function(scope, "function", FUNCTION_BUDGET, false, 3),
             1 => {
@@ -1260,17 +1387,25 @@ impl<'a> Generator<'a> {
             4 => self.forest(scope, FUNCTION_BUDGET, 3),
             5 => self.recursive(scope, "count", FUNCTION_BUDGET, Recursion::Count, 2, 3),
             6 => self.simple_function(scope, "lazy", FUNCTION_BUDGET, true, 3),
-            _ => {
-                let name = self.fresh("constant");
-                let value_type = self.random_type(2, false);
-                let (value, _) = self.within(MAIN_BUDGET / 4, |generator| {
-                    generator.expression(scope, &value_type, 3)
-                });
-                Definitions {
-                    fragments: vec![format!("(%define {name} {value})")],
-                    bindings: vec![Binding::value(name, value_type)],
-                }
+            8 => {
+                self.within(MAIN_BUDGET / 4, |generator| {
+                    generator.lazy_partial(scope, 3)
+                })
+                .0
             }
+            _ => self.constant(scope),
+        }
+    }
+
+    fn constant(&mut self, scope: &Scope) -> Definitions {
+        let name = self.fresh("constant");
+        let value_type = self.random_type(2, false);
+        let (value, _) = self.within(MAIN_BUDGET / 4, |generator| {
+            generator.expression(scope, &value_type, 3)
+        });
+        Definitions {
+            fragments: vec![format!("(%define {name} {value})")],
+            bindings: vec![Binding::value(name, value_type)],
         }
     }
 
@@ -1343,9 +1478,9 @@ impl<'a> Generator<'a> {
         }
     }
 
-    /// A lambda that takes some of the parameters and returns a function for the rest.  The
-    /// first lambda takes every lazy parameter: `mlisp` rejects a nested lambda checked against
-    /// a type with a lazy parameter, though the design allows it.
+    /// A lambda that takes some of the parameters and returns a function for the rest.  When a
+    /// parameter left is lazy, the function it returns is a nested lambda too, which takes the
+    /// lazy parameters as the signature gives them.
     fn nested_lambda(
         &mut self,
         scope: &Scope,
@@ -1354,13 +1489,18 @@ impl<'a> Generator<'a> {
         result: &Type,
         depth: usize,
     ) -> String {
-        let minimum = lazy
-            .iter()
-            .rposition(|lazy| *lazy)
-            .map_or(1, |index| index + 1);
-        let arity = minimum + self.choices.below(parameters.len() + 1 - minimum);
+        let arity = 1 + self.choices.below(parameters.len());
         let rest = Type::curried(&parameters[arity..], result.clone());
-        let clauses = self.clauses(scope, &parameters[..arity], &lazy[..arity], &rest, depth);
+        let body = if lazy[arity..].iter().any(|lazy| *lazy) {
+            Body::Lambda {
+                parameters: &parameters[arity..],
+                lazy: &lazy[arity..],
+                result,
+            }
+        } else {
+            Body::Expression(&rest)
+        };
+        let clauses = self.clauses(scope, &parameters[..arity], &lazy[..arity], body, depth);
         format!("(%lambda {clauses})")
     }
 
