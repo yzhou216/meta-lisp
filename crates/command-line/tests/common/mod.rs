@@ -24,14 +24,15 @@ pub fn mlisp() -> Command {
 }
 
 /// The message of an abort in what a run printed on standard error: the first line that holds
-/// `evaluation aborted:`, from those words on.  `mlisp run` prints it at the head of a
-/// diagnostic, and native code and the model print it as a line of its own.
+/// `evaluation aborted:`, from those words on, without trailing spaces, which a drawn
+/// diagnostic leaves out.  `mlisp run` prints it at the head of a diagnostic, and native code
+/// and the model print it as a line of its own.
 pub fn abort_message(errors: &str) -> String {
     errors
         .lines()
         .find_map(|line| {
             line.find("evaluation aborted: ")
-                .map(|start| line[start..].to_owned())
+                .map(|start| line[start..].trim_end().to_owned())
         })
         .unwrap_or_default()
 }

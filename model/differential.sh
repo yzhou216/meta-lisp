@@ -20,11 +20,11 @@ chmod -R u+w "$work/programs"
 cd "$work/programs"
 
 # The message of an abort in what a run printed on standard error: the first line that holds
-# `evaluation aborted:`, from those words on.  `mlisp run` prints it at the head of a
-# diagnostic, and native code and the model print it as a line of its own.  Nothing for a run
-# that did not abort.
+# `evaluation aborted:`, from those words on, without trailing spaces, which a drawn diagnostic
+# leaves out.  `mlisp run` prints it at the head of a diagnostic, and native code and the model
+# print it as a line of its own.  Nothing for a run that did not abort.
 abort_message() {
-	grep -m 1 -o 'evaluation aborted: .*' "$1" || true
+	{ grep -m 1 -o 'evaluation aborted: .*' "$1" || true; } | sed 's/[[:space:]]*$//'
 }
 
 # Runs a command, recording its output, its abort message and its status under the given prefix
