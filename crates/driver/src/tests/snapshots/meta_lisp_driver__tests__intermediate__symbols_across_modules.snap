@@ -1,0 +1,36 @@
+---
+source: crates/driver/src/tests/intermediate.rs
+expression: "symbols(&[(\"score.mlisp\",\n\"type Score =\n  | Points Integer\n  | Nothing\n\ndouble x = x * 2\nbonus = 10\ntotal =\n  | Points n => double n + bonus\n  | Nothing => 0\n\nhide double\n\",),\n(\"twice.mlisp\",\n\"double x = x * 2\n\nsyntax expression \\\"twice\\\" body:expression = double body\n\nhide double\n\",),\n(\"main.mlisp\",\n\"open (import \\\"score\\\")\nopen (import \\\"twice\\\")\n\nmain = (total (Points 4), (twice 3), Nothing)\n\",),],\n\"main.mlisp\")"
+---
+score:
+@game.score.Points$descriptor = linkonce_odr constant
+@game.score.Nothing$descriptor = linkonce_odr constant
+@game.score$module = global i64 0
+@metalisp.standard.prelude._5f__2a__5f_ = external global i64
+@metalisp.standard.prelude._5f__2b__5f_ = external global i64
+@game.score.double = internal global i64 0
+@game.score.total = global i64 0
+@game.score.bonus = global i64 0
+define internal tailcc i64 @function.0(i64 %self, i64 %p.0, i64 %p.1, i64 %p.2, i64 %p.3, i64 %p.4, i64 %p.5)
+define internal tailcc i64 @function.1(i64 %self, i64 %p.0, i64 %p.1, i64 %p.2, i64 %p.3, i64 %p.4, i64 %p.5)
+define void @game.score$initialize()
+define void @game.score$release()
+
+twice:
+@game.twice$module = global i64 0
+@metalisp.standard.prelude._5f__2a__5f_ = external global i64
+@game.twice.double = global i64 0
+define internal tailcc i64 @function.0(i64 %self, i64 %p.0, i64 %p.1, i64 %p.2, i64 %p.3, i64 %p.4, i64 %p.5)
+define void @game.twice$initialize()
+define void @game.twice$release()
+
+main:
+@metalisp.standard.prelude._5f__2c__5f_$descriptor = linkonce_odr constant
+@game.score.Points$descriptor = linkonce_odr constant
+@game.score.Nothing$descriptor = linkonce_odr constant
+@game.main$module = global i64 0
+@game.score.total = external global i64
+@game.twice.double = external global i64
+@game.main.main = global i64 0
+define void @game.main$initialize()
+define void @game.main$release()

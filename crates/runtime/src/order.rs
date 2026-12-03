@@ -10,7 +10,7 @@
 use std::{cmp::Ordering, ops::ControlFlow};
 
 use crate::{
-    View, Word, c_text, descriptor, fail,
+    View, Word, c_text, fail,
     memory::release,
     numbers::{integer, small},
     view,
@@ -32,7 +32,7 @@ fn step(pending: Vec<(Word, Word)>) -> ControlFlow<Ordering, Vec<(Word, Word)>> 
                 (View::Float(a), View::Float(b)) => a.total_cmp(&b),
                 (View::Text(a), View::Text(b)) => a.cmp(b),
                 (View::Constructed(a, left_fields), View::Constructed(b, right_fields)) => {
-                    match descriptor(a).index.cmp(&descriptor(b).index) {
+                    match a.index.cmp(&b.index) {
                         Ordering::Equal => {
                             pending.extend(
                                 left_fields

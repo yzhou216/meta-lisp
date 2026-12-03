@@ -12,6 +12,7 @@
 
 mod manifest;
 mod modules;
+mod native;
 
 use std::{
     path::{Component, Path, PathBuf},
@@ -35,6 +36,7 @@ use rayon::prelude::*;
 
 pub use manifest::{ExpansionLimits, Manifest, PreludeChoice};
 pub use meta_lisp_printer::Surface;
+pub use native::{NativeModule, NativeProgram};
 
 use crate::modules::{Claim, Modules};
 
@@ -222,46 +224,6 @@ impl<'sources> Session<'sources> {
         let (id, origin) = self.file_origin(path);
         let source = self.read(&origin, None)?;
         self.expand_source(&id, &origin, source)
-    }
-
-    /// The program whose main module is in a file, as LLVM IR for `mlisp build`.  The file is
-    /// checked but not run; the modules it imports are compiled as usual, since reading it
-    /// needs their notation and macros.
-    pub fn native(&self, path: &Path) -> Outcome<String> {
-        let (id, origin) = self.file_origin(path);
-        let source = self.read(&origin, None)?;
-        let starting = self.starting_for(&id, &origin)?;
-        let main = self.checked(id, source, &starting)?;
-        let imports = main
-            .expanded
-            .imports
-            .iter()
-            .try_fold(Vec::new(), |order, import| {
-                self.initialization_order(import, order)
-            })?;
-        let modules = imports
-            .iter()
-            .map(|compiled| &compiled.resolved)
-            .chain([&main.resolved])
-            .collect::<Vec<_>>();
-        // A module's code nests one level for each of its top-level definitions, and lowering
-        // and code generation walk it recursively, so they run with room for deep nesting
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(NATIVE_STACK)
-                .spawn_scoped(scope, || {
-                    let program = meta_lisp_lowering::lower(&modules, modules.len() - 1)?;
-                    meta_lisp_code_generation::generate(&program)
-                })
-                .map_err(|error| {
-                    Box::new(Diagnostic::error(
-                        "internal",
-                        format!("the native compiler's thread could not start: {error}"),
-                    ))
-                })?
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
     }
 
     /// The modules to initialize before a program's main module: `order` with a module and the

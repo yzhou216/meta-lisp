@@ -6,21 +6,27 @@
 //! `mlisp run` print them.
 
 use crate::{
-    CONS, NIL, View, Word, c_text, constructor_name,
+    Descriptor, View, Word, c_text, constructor_name,
     numbers::integer,
     text::{float_literal, text_literal, text_word},
     view,
 };
 
+/// Whether a descriptor is the kernel's constructor of that name.  Only the kernel's
+/// constructors have names that start with `%`, so the name identifies them.
+fn is_kernel(descriptor: &Descriptor, name: &str) -> bool {
+    constructor_name(descriptor) == name
+}
+
 /// The elements of a value that is a list.
 fn list_elements(value: Word) -> Option<Vec<Word>> {
     let cells = std::iter::successors(Some(value), |cell| match view(*cell) {
-        View::Constructed(CONS, [_, rest]) => Some(*rest),
+        View::Constructed(descriptor, [_, rest]) if is_kernel(descriptor, "%cons") => Some(*rest),
         _ => None,
     })
     .collect::<Vec<_>>();
     match cells.last().map(|last| view(*last)) {
-        Some(View::Constructed(NIL, _)) => Some(
+        Some(View::Constructed(descriptor, _)) if is_kernel(descriptor, "%nil") => Some(
             cells[..cells.len() - 1]
                 .iter()
                 .map(|cell| match view(*cell) {
@@ -69,7 +75,7 @@ fn needs_parentheses(value: Word) -> bool {
     }
 }
 
-fn show_constructed(descriptor: u64, fields: &[Word]) -> String {
+fn show_constructed(descriptor: &Descriptor, fields: &[Word]) -> String {
     let argument = |value: Word| {
         if needs_parentheses(value) {
             format!("({})", show(value))

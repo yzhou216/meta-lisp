@@ -18,7 +18,8 @@ use std::{
 };
 
 use crate::{
-    Big, Closure, Fields, Header, Partial, Record, Text, Thunk, View, Word, fail, kind, state, view,
+    Big, Closure, Constructed, Fields, Header, Partial, Record, Text, Thunk, View, Word, fail,
+    kind, state, view,
 };
 
 /// How many objects are allocated and not yet freed, for the leak check.
@@ -65,7 +66,7 @@ fn contents(word: Word, pending: &mut Vec<Word>) -> usize {
     match view(word) {
         View::Constructed(_, fields) => {
             pending.extend_from_slice(fields);
-            size_of::<Fields>() + size_of_val(fields)
+            size_of::<Constructed>() + size_of_val(fields)
         }
         View::Environment(values) => {
             pending.extend_from_slice(values);

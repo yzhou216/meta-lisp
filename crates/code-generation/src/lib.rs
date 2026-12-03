@@ -2,10 +2,18 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Code generation: a lowered program as LLVM IR text, which `clang` compiles and links with
-//! the runtime library.
+//! Code generation: each lowered module as an LLVM IR module of its own, which `clang`
+//! compiles to an object file, and a small entry module that initializes the modules in order
+//! and runs the program, which `clang` links with the objects and the runtime library.
 //!
-//! Every value is an `i64` word in the runtime's encoding.  Every function of the program uses
+//! A module defines its functions with internal linkage and its top-level definitions as
+//! globals named by their symbols, and declares the globals of other modules that it reads.
+//! What several modules need, the application helpers, the wrappers that make constructors and
+//! primitives values, and the descriptors of constructors, every module emits with
+//! `linkonce_odr` linkage under the same name, so the linker keeps one of each.  A constructor
+//! is identified by the address of its descriptor, which is the same in every module.
+//!
+//! Every value is an `i64` word in the runtime's encoding.  Every function of a module uses
 //! the uniform calling convention `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`: `self` is the
 //! closure being called, which holds what the function captured, and the unused parameters
 //! are 0.  Calls go through the generated `ml_apply.N` functions, which handle exact, partial
@@ -24,19 +32,18 @@ use imbl::{HashMap, Vector};
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
 use meta_lisp_kernel::Primitive;
 use meta_lisp_lowering::{
-    Clause, Code, Decision, MOST_PARAMETERS, Occurrence, Pattern, Program, Test, decision,
+    BUNDLED_PACKAGE, Clause, Code, Constructor, Decision, Linkage, LoweredModule, MOST_PARAMETERS,
+    Occurrence, Pattern, Test, decision, mangled,
 };
 
 /// The runtime functions generated code calls, with their LLVM signatures.
 const DECLARATIONS: &str = "\
-declare void @ml_init(ptr, i64)
-declare i32 @ml_run(ptr, ptr)
 declare i64 @ml_dup(i64)
 declare void @ml_drop(i64)
 declare i64 @ml_abort(i64)
 declare i64 @ml_abort_literal(ptr)
-declare i64 @ml_construct(i64, i64, ptr)
-declare i64 @ml_descriptor(i64)
+declare i64 @ml_construct(ptr, ptr)
+declare i64 @ml_constructor_index(i64)
 declare i64 @ml_field(i64, i64)
 declare i64 @ml_environment(i64, ptr)
 declare i64 @ml_closure(ptr, i64, i64)
@@ -133,10 +140,55 @@ fn small_integer(value: &meta_lisp_tree::Integer) -> Option<i64> {
         .map(|value| ((value as u64) << 1 | 1) as i64)
 }
 
-/// The word of a constructor without fields.
-fn nullary(descriptor: usize) -> i64 {
-    ((descriptor as u64) << 2 | 2) as i64
+/// A global's name in LLVM IR.  Symbols hold only letters, digits, `.`, `_` and `$`, which need
+/// no quotes unless the symbol starts with a digit.
+fn global(symbol: &str) -> String {
+    if symbol.starts_with(|first: char| first.is_ascii_digit()) {
+        format!("@\"{symbol}\"")
+    } else {
+        format!("@{symbol}")
+    }
 }
+
+/// The global of a constructor's descriptor.
+fn descriptor(constructor: &Constructor) -> String {
+    global(&format!("{}$descriptor", constructor.symbol))
+}
+
+/// The word of a constructor without fields: its descriptor's address plus 2, as a constant.
+fn nullary(constructor: &Constructor) -> String {
+    format!(
+        "ptrtoint (ptr getelementptr (i8, ptr {}, i64 2) to i64)",
+        descriptor(constructor)
+    )
+}
+
+/// The symbol of the function that lets a primitive be a value.
+fn primitive_wrapper(primitive: Primitive) -> String {
+    global(&format!(
+        "{BUNDLED_PACKAGE}.kernel.{}$primitive",
+        mangled(&primitive.name())
+    ))
+}
+
+/// The symbol of the global that holds a module's record.
+fn module_value(prefix: &str) -> String {
+    global(&format!("{prefix}$module"))
+}
+
+/// The symbol of the function that computes a module's record.
+fn initializer(prefix: &str) -> String {
+    global(&format!("{prefix}$initialize"))
+}
+
+/// The symbol of the function that drops a module's globals, for the leak check.
+fn releaser(prefix: &str) -> String {
+    global(&format!("{prefix}$release"))
+}
+
+/// The message of an application of a value that is not a function, which every module's
+/// application helpers share.
+const NOT_A_FUNCTION: &str = "a value that is not a function was applied";
 
 /// Bytes as the contents of an LLVM string constant.
 fn escaped(bytes: &[u8]) -> String {
@@ -514,54 +566,99 @@ impl Body {
     }
 }
 
-struct Generator<'program> {
-    program: &'program Program,
+struct Generator<'module> {
+    module: &'module LoweredModule,
 }
 
-/// A lowered program as LLVM IR text.
-pub fn generate(program: &Program) -> Outcome<String> {
-    let generator = Generator { program };
-    let (functions, constants) = program.functions.iter().enumerate().try_fold(
+/// A lowered module as LLVM IR text.
+pub fn generate(module: &LoweredModule) -> Outcome<String> {
+    let generator = Generator { module };
+    let (functions, constants) = module.functions.iter().enumerate().try_fold(
         (String::new(), Constants::default()),
         |(text, constants), (index, function)| {
             let (function_text, constants) = generator.function(index, function, constants)?;
             Ok::<_, Box<Diagnostic>>((text + &function_text, constants))
         },
     )?;
-    let (modules, constants) = program.modules.iter().enumerate().try_fold(
-        (String::new(), constants),
-        |(text, constants), (index, module)| {
-            let (module_text, constants) = generator.module(index, module, constants)?;
-            Ok::<_, Box<Diagnostic>>((text + &module_text, constants))
-        },
-    )?;
-    let (descriptors, constants) = generator.descriptors(constants);
+    let (initializer, constants) = generator.initializer(constants)?;
     let (shapes, constants) = generator.shapes(constants);
-    let (wrappers, constants) = generator.wrappers(constants);
-    let (applies, constants) =
-        (1..=MOST_PARAMETERS).fold((String::new(), constants), |(text, constants), count| {
-            let (apply, constants) = apply_function(count, constants);
-            (text + &apply, constants)
-        });
-    let (force, constants) = force_function(constants);
+    let applies = (1..=MOST_PARAMETERS)
+        .map(apply_function)
+        .collect::<String>();
     Ok([
-        "; Generated by the Meta Lisp compiler\n\n".to_owned(),
+        format!(
+            "; The module {} of a Meta Lisp program, generated by the Meta Lisp compiler {}\n\n",
+            module.prefix,
+            env!("CARGO_PKG_VERSION")
+        ),
         DECLARATIONS.to_owned(),
         primitive_declarations(),
         "\n".to_owned(),
         constants.text(),
-        descriptors,
+        shared_constants(),
+        generator.descriptors(),
         shapes,
         "\n".to_owned(),
         generator.globals(),
         functions,
-        modules,
-        wrappers,
+        initializer,
+        generator.release(),
+        generator.wrappers(),
         applies,
-        force,
-        generator.entry(),
+        force_function(),
     ]
     .concat())
+}
+
+/// The entry module of a program whose modules, named by their prefixes, are initialized in
+/// order, and whose module `main` the program prints.
+pub fn generate_entry(modules: &[&str], main: usize) -> String {
+    let declarations = modules
+        .iter()
+        .map(|prefix| {
+            format!(
+                "declare void {}()\ndeclare void {}()\n{} = external global i64\n",
+                initializer(prefix),
+                releaser(prefix),
+                module_value(prefix)
+            )
+        })
+        .collect::<String>();
+    let initializers = modules
+        .iter()
+        .map(|prefix| format!("  call void {}()\n", initializer(prefix)))
+        .collect::<String>();
+    let releases = modules
+        .iter()
+        .map(|prefix| format!("  call void {}()\n", releaser(prefix)))
+        .collect::<String>();
+    let main_value = modules
+        .get(main)
+        .map_or_else(|| "0".to_owned(), |prefix| module_value(prefix));
+    format!(
+        "; The entry of a Meta Lisp program, generated by the Meta Lisp compiler {}\n\n\
+         declare i32 @ml_run(ptr, ptr)\ndeclare i64 @ml_dup(i64)\n{declarations}\n\
+         define i64 @ml_program() {{\nentry:\n{initializers}  %value = load i64, ptr {main_value}\n  %main = call i64 @ml_dup(i64 %value)\n  ret i64 %main\n}}\n\n\
+         define void @ml_release() {{\nentry:\n{releases}  ret void\n}}\n\n\
+         define i32 @main(i32 %count, ptr %arguments) {{\nentry:\n  %status = call i32 @ml_run(ptr @ml_program, ptr @ml_release)\n  ret i32 %status\n}}\n",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+/// Constant data that the shared helpers refer to, which every module emits under one name.
+fn shared_constants() -> String {
+    [NOT_A_FUNCTION, SYNTAX_AT_RUN_TIME]
+        .iter()
+        .zip(["@ml_apply.message", "@ml_syntax.message"])
+        .map(|(text, name)| {
+            let bytes = text.bytes().chain([0]).collect::<Vec<_>>();
+            format!(
+                "{name} = linkonce_odr constant [{} x i8] c\"{}\"\n",
+                bytes.len(),
+                escaped(&bytes)
+            )
+        })
+        .collect()
 }
 
 fn primitive_declarations() -> String {
@@ -574,12 +671,12 @@ fn primitive_declarations() -> String {
 }
 
 /// `ml_apply.N`: a function value applied to N arguments.
-fn apply_function(count: usize, constants: Constants) -> (String, Constants) {
+fn apply_function(count: usize) -> String {
     let arguments = (0..count)
         .map(|index| format!("%a.{index}"))
         .collect::<Vec<_>>();
-    let body = Body::new(constants);
-    let (message, body) = body.string("a value that is not a function was applied");
+    let body = Body::new(Constants::default());
+    let message = "@ml_apply.message";
     let (kind, body) = body.instruction("kind", "call i64 @ml_function_kind(i64 %f)".to_owned());
     let body = body.line(format!(
         "switch i64 {kind}, label %not.function [ i64 1, label %closure i64 2, label %partial ]"
@@ -697,16 +794,17 @@ fn apply_function(count: usize, constants: Constants) -> (String, Constants) {
     });
     body.finish(
         &format!(
-            "define internal tailcc i64 @ml_apply.{count}(i64 %f, {})",
+            "define linkonce_odr tailcc i64 @ml_apply.{count}(i64 %f, {})",
             typed(&arguments)
         ),
         Vec::new(),
     )
+    .0
 }
 
 /// `ml_force`: the value of a lazy value, computing and recording it the first time.
-fn force_function(constants: Constants) -> (String, Constants) {
-    let body = Body::new(constants)
+fn force_function() -> String {
+    let body = Body::new(Constants::default())
         .line("%closure = call i64 @ml_force_begin(i64 %v)".to_owned())
         .line("%pending = icmp ne i64 %closure, 0".to_owned())
         .line("br i1 %pending, label %run, label %ready".to_owned())
@@ -722,75 +820,83 @@ fn force_function(constants: Constants) -> (String, Constants) {
         .label("ready")
         .line("%value = call i64 @ml_forced(i64 %v)".to_owned())
         .line("ret i64 %value".to_owned());
-    body.finish("define internal tailcc i64 @ml_force(i64 %v)", Vec::new())
+    body.finish(
+        "define linkonce_odr tailcc i64 @ml_force(i64 %v)",
+        Vec::new(),
+    )
+    .0
 }
 
 impl Generator<'_> {
+    /// The module's own record and top-level definitions, defined here, and the records and
+    /// definitions of other modules that it reads, declared.
     fn globals(&self) -> String {
-        (0..self.program.modules.len())
-            .map(|index| format!("@module.{index}.value = internal global i64 0\n"))
-            .chain(
-                (0..self.program.globals)
-                    .map(|index| format!("@global.{index} = internal global i64 0\n")),
-            )
+        let own = format!("{} = global i64 0\n", module_value(&self.module.prefix));
+        let records = self
+            .module
+            .modules
+            .iter()
+            .filter(|symbol| global(symbol) != module_value(&self.module.prefix))
+            .map(|symbol| format!("{} = external global i64\n", global(symbol)));
+        let definitions = self.module.globals.iter().map(|definition| {
+            let name = global(&definition.symbol);
+            match definition.linkage {
+                Linkage::External => format!("{name} = global i64 0\n"),
+                Linkage::Internal => format!("{name} = internal global i64 0\n"),
+                Linkage::Imported => format!("{name} = external global i64\n"),
+            }
+        });
+        std::iter::once(own)
+            .chain(records)
+            .chain(definitions)
             .chain(["\n".to_owned()])
             .collect()
     }
 
-    fn entry(&self) -> String {
-        let initializers = (0..self.program.modules.len())
-            .map(|index| {
-                format!(
-                    "  %value.{index} = call i64 @module.{index}()\n  store i64 %value.{index}, ptr @module.{index}.value\n"
-                )
-            })
-            .collect::<String>();
-        let releases = (0..self.program.modules.len())
-            .map(|index| format!("@module.{index}.value"))
-            .chain((0..self.program.globals).map(|index| format!("@global.{index}")))
+    /// The function that drops the module's record and its own globals, which the entry
+    /// module calls at exit for the leak check.
+    fn release(&self) -> String {
+        let owned = std::iter::once(module_value(&self.module.prefix)).chain(
+            self.module
+                .globals
+                .iter()
+                .filter(|definition| definition.linkage != Linkage::Imported)
+                .map(|definition| global(&definition.symbol)),
+        );
+        let releases = owned
             .enumerate()
-            .map(|(index, global)| {
-                format!("  %held.{index} = load i64, ptr {global}\n  call void @ml_drop(i64 %held.{index})\n")
+            .map(|(index, name)| {
+                format!("  %held.{index} = load i64, ptr {name}\n  call void @ml_drop(i64 %held.{index})\n")
             })
             .collect::<String>();
         format!(
-            "define i64 @ml_program() {{\nentry:\n{initializers}  %main = call i64 @ml_dup(i64 %value.{})\n  ret i64 %main\n}}\n\n\
-             define void @ml_release() {{\nentry:\n{releases}  ret void\n}}\n\n\
-             define i32 @main(i32 %count, ptr %arguments) {{\nentry:\n  call void @ml_init(ptr @ml.descriptors, i64 {})\n  %status = call i32 @ml_run(ptr @ml_program, ptr @ml_release)\n  ret i32 %status\n}}\n",
-            self.program.main,
-            self.program.constructors.len()
+            "define void {}() {{\nentry:\n{releases}  ret void\n}}\n\n",
+            releaser(&self.module.prefix)
         )
     }
 
-    fn descriptors(&self, constants: Constants) -> (String, Constants) {
-        let (entries, constants) = self.program.constructors.iter().fold(
-            (Vec::new(), constants),
-            |(entries, constants), constructor| {
-                let (name, constants) = constants.string(&constructor.name);
-                (
-                    entries
-                        .into_iter()
-                        .chain([format!(
-                            "{{ ptr, i64, i64 }} {{ ptr {name}, i64 {}, i64 {} }}",
-                            constructor.arity, constructor.index
-                        )])
-                        .collect::<Vec<_>>(),
-                    constants,
+    /// The descriptors of the constructors the module uses, with their names.
+    fn descriptors(&self) -> String {
+        self.module
+            .constructors
+            .iter()
+            .map(|constructor| {
+                let name = global(&format!("{}$name", constructor.symbol));
+                let bytes = constructor.name.bytes().chain([0]).collect::<Vec<_>>();
+                format!(
+                    "{name} = linkonce_odr constant [{} x i8] c\"{}\"\n{} = linkonce_odr constant {{ ptr, i64, i64 }} {{ ptr {name}, i64 {}, i64 {} }}, align 8\n",
+                    bytes.len(),
+                    escaped(&bytes),
+                    descriptor(constructor),
+                    constructor.arity,
+                    constructor.index
                 )
-            },
-        );
-        (
-            format!(
-                "@ml.descriptors = private constant [{} x {{ ptr, i64, i64 }}] [{}]\n",
-                entries.len(),
-                entries.join(", ")
-            ),
-            constants,
-        )
+            })
+            .collect()
     }
 
     fn shapes(&self, constants: Constants) -> (String, Constants) {
-        self.program.shapes.iter().enumerate().fold(
+        self.module.shapes.iter().enumerate().fold(
             (String::new(), constants),
             |(text, constants), (index, labels)| {
                 let (globals, constants) = labels.iter().fold(
@@ -819,74 +925,73 @@ impl Generator<'_> {
     }
 
     /// Functions that let constructors and primitives be values.
-    fn wrappers(&self, constants: Constants) -> (String, Constants) {
+    fn wrappers(&self) -> String {
         let constructors = self
-            .program
+            .module
             .constructors
             .iter()
-            .enumerate()
-            .filter(|(_, constructor)| constructor.arity > 0)
-            .fold(
-                (String::new(), constants),
-                |(text, constants), (index, constructor)| {
-                    let fields = (0..constructor.arity)
-                        .map(|field| format!("%p.{field}"))
-                        .collect::<Vec<_>>();
-                    let body =
-                        Body::new(constants).line("call void @ml_drop(i64 %self)".to_owned());
-                    let (array, body) = body.array(&fields);
-                    let (value, body) = body.instruction(
-                        "value",
-                        format!(
-                            "call i64 @ml_construct(i64 {index}, i64 {}, ptr {array})",
-                            constructor.arity
-                        ),
-                    );
-                    let (function, constants) = body.line(format!("ret i64 {value}")).finish(
+            .filter(|constructor| constructor.arity > 0)
+            .map(|constructor| {
+                let fields = (0..constructor.arity)
+                    .map(|field| format!("%p.{field}"))
+                    .collect::<Vec<_>>();
+                let body = Body::new(Constants::default())
+                    .line("call void @ml_drop(i64 %self)".to_owned());
+                let (array, body) = body.array(&fields);
+                let (value, body) = body.instruction(
+                    "value",
+                    format!(
+                        "call i64 @ml_construct(ptr {}, ptr {array})",
+                        descriptor(constructor)
+                    ),
+                );
+                body.line(format!("ret i64 {value}"))
+                    .finish(
                         &format!(
-                            "define internal tailcc i64 @constructor.{index}({})",
+                            "define linkonce_odr tailcc i64 {}({})",
+                            global(&format!("{}$constructor", constructor.symbol)),
                             parameters()
                         ),
                         Vec::new(),
-                    );
-                    (text + &function, constants)
-                },
-            );
-        let (constructors, constants) = constructors;
-        let (unsupported, constants) = constants.string(SYNTAX_AT_RUN_TIME);
-        let primitives = Primitive::ALL
-            .iter()
-            .enumerate()
-            .map(|(index, primitive)| {
-                let arguments = (0..primitive.arity()).map(|field| format!("%p.{field}")).collect::<Vec<_>>();
-                let call = match runtime_function(*primitive) {
-                    Some(name) => format!("call i64 @{name}({})", typed(&arguments)),
-                    None => format!("call i64 @ml_abort_literal(ptr {unsupported})"),
-                };
-                format!(
-                    "define internal tailcc i64 @primitive.{index}({}) {{\nentry:\n  call void @ml_drop(i64 %self)\n  %value = {call}\n  ret i64 %value\n}}\n\n",
-                    parameters(),
-                )
-            })
-            .collect::<String>();
-        (constructors + &primitives, constants)
+                    )
+                    .0
+            });
+        let primitives = Primitive::ALL.iter().map(|primitive| {
+            let arguments = (0..primitive.arity())
+                .map(|field| format!("%p.{field}"))
+                .collect::<Vec<_>>();
+            let call = match runtime_function(*primitive) {
+                Some(name) => format!("call i64 @{name}({})", typed(&arguments)),
+                None => "call i64 @ml_abort_literal(ptr @ml_syntax.message)".to_owned(),
+            };
+            format!(
+                "define linkonce_odr tailcc i64 {}({}) {{\nentry:\n  call void @ml_drop(i64 %self)\n  %value = {call}\n  ret i64 %value\n}}\n\n",
+                primitive_wrapper(*primitive),
+                parameters(),
+            )
+        });
+        constructors.chain(primitives).collect()
     }
 
-    fn module(
-        &self,
-        index: usize,
-        module: &meta_lisp_lowering::Module,
-        constants: Constants,
-    ) -> Outcome<(String, Constants)> {
+    /// The module's initializer, which computes its record and stores it in the module's
+    /// global.
+    fn initializer(&self, constants: Constants) -> Outcome<(String, Constants)> {
+        let module = self.module;
         let borrowed = borrowed_slots(&module.body);
         let owned = (0..module.slots)
             .filter(|slot| !borrowed.contains(slot))
             .map(|slot| format!("%slot.{slot}"));
         let body = Body::owning(constants, owned, false);
         let (value, body) = self.value(&module.body, body)?;
-        let body = body.release().line(format!("ret i64 {value}"));
+        let body = body
+            .release()
+            .line(format!(
+                "store i64 {value}, ptr {}",
+                module_value(&module.prefix)
+            ))
+            .line("ret void".to_owned());
         Ok(body.finish(
-            &format!("define internal i64 @module.{index}()"),
+            &format!("define void {}()", initializer(&module.prefix)),
             slots(module.slots, 0),
         ))
     }
@@ -917,7 +1022,7 @@ impl Generator<'_> {
     }
 
     fn arity(&self, function: usize) -> usize {
-        self.program.functions[function].arity
+        self.module.functions[function].arity
     }
 
     fn values(&self, codes: &[Code], body: Body) -> Outcome<(Vec<String>, Body)> {
@@ -1061,10 +1166,13 @@ impl Generator<'_> {
         }
     }
 
-    fn set_global(&self, global: usize, slot: usize, body: Body) -> Body {
+    fn set_global(&self, index: usize, slot: usize, body: Body) -> Body {
         let (value, body) = body.instruction("value", format!("load i64, ptr %slot.{slot}"));
         let (value, body) = body.duplicate(&value);
-        body.line(format!("store i64 {value}, ptr @global.{global}"))
+        body.line(format!(
+            "store i64 {value}, ptr {}",
+            global(&self.module.globals[index].symbol)
+        ))
     }
 
     fn fill(&self, environment: usize, index: usize, slot: usize, body: Body) -> Body {
@@ -1154,13 +1262,20 @@ impl Generator<'_> {
             }
             Code::OwnClosure => Ok(body.duplicate("%self")),
             Code::ModuleValue(index) => {
-                let (word, body) =
-                    body.instruction("module", format!("load i64, ptr @module.{index}.value"));
+                let (word, body) = body.instruction(
+                    "module",
+                    format!("load i64, ptr {}", global(&self.module.modules[*index])),
+                );
                 Ok(body.duplicate(&word))
             }
             Code::Global(index) => {
-                let (word, body) =
-                    body.instruction("global", format!("load i64, ptr @global.{index}"));
+                let (word, body) = body.instruction(
+                    "global",
+                    format!(
+                        "load i64, ptr {}",
+                        global(&self.module.globals[*index].symbol)
+                    ),
+                );
                 Ok(body.duplicate(&word))
             }
             Code::SetGlobal {
@@ -1189,25 +1304,29 @@ impl Generator<'_> {
                     format!("call i64 @ml_text(ptr {bytes}, i64 {})", text.len()),
                 ))
             }
-            Code::Nullary(descriptor) => Ok((nullary(*descriptor).to_string(), body)),
-            Code::Construct(descriptor, fields) => {
+            Code::Nullary(index) => Ok((nullary(&self.module.constructors[*index]), body)),
+            Code::Construct(index, fields) => {
                 let (fields, body) = self.values(fields, body)?;
                 let (array, body) = body.array(&fields);
                 Ok(body.instruction(
                     "constructed",
                     format!(
-                        "call i64 @ml_construct(i64 {descriptor}, i64 {}, ptr {array})",
-                        fields.len()
+                        "call i64 @ml_construct(ptr {}, ptr {array})",
+                        descriptor(&self.module.constructors[*index])
                     ),
                 ))
             }
-            Code::ConstructorValue(descriptor) => Ok(body.instruction(
-                "constructor",
-                format!(
-                    "call i64 @ml_closure(ptr @constructor.{descriptor}, i64 {}, i64 0)",
-                    self.program.constructors[*descriptor].arity
-                ),
-            )),
+            Code::ConstructorValue(index) => {
+                let constructor = &self.module.constructors[*index];
+                Ok(body.instruction(
+                    "constructor",
+                    format!(
+                        "call i64 @ml_closure(ptr {}, i64 {}, i64 0)",
+                        global(&format!("{}$constructor", constructor.symbol)),
+                        constructor.arity
+                    ),
+                ))
+            }
             Code::Primitive(primitive, arguments) => {
                 let (arguments, body) = self.values(arguments, body)?;
                 match (
@@ -1234,19 +1353,14 @@ impl Generator<'_> {
                     format!("call i64 @ml_abort_literal(ptr {message})"),
                 ))
             }
-            Code::PrimitiveValue(primitive) => {
-                let index = Primitive::ALL
-                    .iter()
-                    .position(|candidate| candidate == primitive)
-                    .unwrap_or_default();
-                Ok(body.instruction(
-                    "primitive",
-                    format!(
-                        "call i64 @ml_closure(ptr @primitive.{index}, i64 {}, i64 0)",
-                        primitive.arity()
-                    ),
-                ))
-            }
+            Code::PrimitiveValue(primitive) => Ok(body.instruction(
+                "primitive",
+                format!(
+                    "call i64 @ml_closure(ptr {}, i64 {}, i64 0)",
+                    primitive_wrapper(*primitive),
+                    primitive.arity()
+                ),
+            )),
             Code::Closure { function, captures } => {
                 let (captured, body) = self.values(captures, body)?;
                 Ok(self.closure(*function, &captured, body))
@@ -1472,24 +1586,27 @@ impl Generator<'_> {
                     _ => None,
                 };
                 let body = match cases.first().map(|(test, _)| test) {
+                    // The constructors of one type differ in their positions in the type, which
+                    // is what the switch tests
                     Some(Test::Constructor { .. }) => {
-                        let (descriptor, body) = body.instruction(
-                            "descriptor",
-                            format!("call i64 @ml_descriptor(i64 {subject})"),
+                        let (position, body) = body.instruction(
+                            "constructor",
+                            format!("call i64 @ml_constructor_index(i64 {subject})"),
                         );
                         let arms = cases
                             .iter()
                             .zip(&labels)
                             .map(|((test, _), case)| match test {
-                                Test::Constructor { descriptor, .. } => {
-                                    format!("i64 {descriptor}, label {case}")
-                                }
+                                Test::Constructor { descriptor, .. } => format!(
+                                    "i64 {}, label {case}",
+                                    self.module.constructors[*descriptor].index
+                                ),
                                 _ => String::new(),
                             })
                             .collect::<Vec<_>>()
                             .join(" ");
                         body.line(format!(
-                            "switch i64 {descriptor}, label {fallback} [ {arms} ]"
+                            "switch i64 {position}, label {fallback} [ {arms} ]"
                         ))
                     }
                     _ if cases.iter().all(|(test, _)| small(test).is_some()) => {
@@ -1586,11 +1703,16 @@ impl Generator<'_> {
                 arguments,
             } => {
                 let (found, body) = body.instruction(
-                    "descriptor",
-                    format!("call i64 @ml_descriptor(i64 {subject})"),
+                    "constructor",
+                    format!("call i64 @ml_constructor_index(i64 {subject})"),
                 );
-                let (condition, body) =
-                    body.instruction("same", format!("icmp eq i64 {found}, {descriptor}"));
+                let (condition, body) = body.instruction(
+                    "same",
+                    format!(
+                        "icmp eq i64 {found}, {}",
+                        self.module.constructors[*descriptor].index
+                    ),
+                );
                 let body = body.check(&condition, otherwise);
                 arguments
                     .iter()

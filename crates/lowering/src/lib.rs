@@ -11,26 +11,29 @@
 //! environment never points to the group's own functions.  Calls in tail position are marked,
 //! a call of a group's function with as many arguments as it takes is direct, and `decision`
 //! gives the decision tree of a match, which code generation follows.
+//!
+//! Each module is lowered on its own.  Its own top-level definitions are globals of the
+//! module, and the definitions, records and constructors of other modules are reached through
+//! the symbols that `symbols` gives them, so a module's code depends on the modules it imports
+//! only through their names.
 
 mod code;
 mod decision;
 mod symbols;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use imbl::{OrdMap, Vector};
 use meta_lisp_diagnostics::{Diagnostic, Outcome, Span};
-use meta_lisp_kernel::{
-    ConstructorId, ConstructorInfo, KernelConstructor, Literal, Primitive, VariableId,
-};
+use meta_lisp_kernel::{ConstructorId, ConstructorInfo, Literal, Primitive, VariableId};
 use meta_lisp_resolver::{
     Clause as ResolvedClause, Group, Lambda, Pattern as ResolvedPattern, ResolvedModule, Term,
 };
 use meta_lisp_tree::Symbol;
 
 pub use code::{
-    Clause, Code, Constructor, Function, FunctionId, MOST_PARAMETERS, Module, Pattern, Program,
-    Slot,
+    Clause, Code, Constructor, Function, FunctionId, Global, LoweredModule, MOST_PARAMETERS,
+    Pattern, Slot,
 };
 pub use decision::{Decision, Occurrence, Test, decision};
 pub use symbols::{BUNDLED_PACKAGE, Linkage, ModuleName, ModuleSymbols, mangled};
@@ -123,16 +126,20 @@ impl Scope {
 }
 
 /// What lowering has built so far: the functions, with a place reserved for each function
-/// whose body is still being lowered, the constructor descriptors and the record shapes.
+/// whose body is still being lowered, the constructor descriptors, the record shapes, the
+/// globals and the records of other modules.
 #[derive(Clone, Debug)]
 struct Output {
     functions: Vector<Option<Function>>,
     constructors: Vector<Constructor>,
     descriptors: OrdMap<ConstructorId, usize>,
     shapes: Vector<Vec<Symbol>>,
-    /// The global of every top-level definition lowered so far, which later modules use the
-    /// way the interpreter's table of globals lets them
-    globals: OrdMap<VariableId, usize>,
+    globals: Vector<Global>,
+    /// The global of every top-level definition the code has used so far: the module's own,
+    /// which later groups use the way the interpreter's table of globals lets them, and those
+    /// of other modules
+    global_places: OrdMap<VariableId, usize>,
+    modules: Vector<String>,
     /// The function and arity of every variable bound to a function of a recursive group,
     /// which a call with as many arguments calls directly
     known: OrdMap<VariableId, (FunctionId, usize)>,
@@ -140,56 +147,47 @@ struct Output {
 
 impl Output {
     fn new() -> Self {
-        let kernel = |constructor: KernelConstructor| {
-            let info = ConstructorInfo::kernel(constructor);
-            Constructor {
-                name: info.name.clone(),
-                arity: info.arity,
-                index: info.index,
-            }
-        };
         Self {
             functions: Vector::new(),
-            constructors: [
-                kernel(KernelConstructor::Nil),
-                kernel(KernelConstructor::Cons),
-            ]
-            .into_iter()
-            .collect(),
-            descriptors: [
-                (ConstructorId::Kernel(KernelConstructor::Nil), 0_usize),
-                (ConstructorId::Kernel(KernelConstructor::Cons), 1_usize),
-            ]
-            .into_iter()
-            .collect(),
+            constructors: Vector::new(),
+            descriptors: OrdMap::new(),
             shapes: Vector::new(),
-            globals: OrdMap::new(),
+            globals: Vector::new(),
+            global_places: OrdMap::new(),
+            modules: Vector::new(),
             known: OrdMap::new(),
         }
     }
 
-    fn global(self, id: VariableId) -> (usize, Output) {
-        let index = self.globals.len();
-        (
-            index,
-            Output {
-                globals: self.globals.update(id, index),
-                ..self
-            },
-        )
+    /// The place of a top-level definition's global, adding the global the first time.
+    fn global(self, id: VariableId, global: Global) -> (usize, Output) {
+        match self.global_places.get(&id) {
+            Some(index) => (*index, self),
+            None => {
+                let index = self.globals.len();
+                (
+                    index,
+                    Output {
+                        globals: self.globals + Vector::unit(global),
+                        global_places: self.global_places.update(id, index),
+                        ..self
+                    },
+                )
+            }
+        }
     }
 
-    /// A variable's code: its place in the function, or the global of a top-level definition.
-    fn variable(
-        &self,
-        scope: &Scope,
-        id: VariableId,
-        name: &str,
-        span: Option<&Span>,
-    ) -> Outcome<Code> {
-        match (scope.places.contains_key(&id), self.globals.get(&id)) {
-            (false, Some(global)) => Ok(Code::Global(*global)),
-            _ => scope.code(id, name, span),
+    /// The place of the global that holds a module's record, adding it the first time.
+    fn module(self, symbol: String) -> (usize, Output) {
+        match self.modules.iter().position(|known| *known == symbol) {
+            Some(index) => (index, self),
+            None => (
+                self.modules.len(),
+                Output {
+                    modules: self.modules + Vector::unit(symbol),
+                    ..self
+                },
+            ),
         }
     }
 
@@ -219,25 +217,31 @@ impl Output {
         }
     }
 
-    /// The descriptor of a constructor, registering it the first time it is seen.
-    fn descriptor(self, info: &ConstructorInfo, _span: Option<&Span>) -> Outcome<(usize, Output)> {
+    /// The descriptor of a constructor, registering it under `symbol` the first time it is
+    /// seen.
+    fn descriptor(
+        self,
+        info: &ConstructorInfo,
+        symbol: impl FnOnce() -> String,
+    ) -> (usize, Output) {
         match self.descriptors.get(&info.id) {
-            Some(index) => Ok((*index, self)),
+            Some(index) => (*index, self),
             None => {
                 let index = self.constructors.len();
                 let constructor = Constructor {
                     name: info.name.clone(),
                     arity: info.arity,
                     index: info.index,
+                    symbol: symbol(),
                 };
-                Ok((
+                (
                     index,
                     Output {
                         constructors: self.constructors + Vector::unit(constructor),
                         descriptors: self.descriptors.update(info.id, index),
                         ..self
                     },
-                ))
+                )
             }
         }
     }
@@ -384,7 +388,10 @@ enum Binder {
 }
 
 struct Lowering<'program> {
-    modules: &'program HashMap<meta_lisp_kernel::ModuleId, usize>,
+    /// The symbols of the module being lowered
+    own: &'program ModuleSymbols,
+    /// The symbols of the modules initialized before it
+    earlier: &'program [&'program ModuleSymbols],
 }
 
 /// Whether a block is a module's top level, whose definitions are globals.
@@ -394,40 +401,23 @@ enum Level {
     Inner,
 }
 
-/// Lowers a program: its modules in the order they are initialized, every import before the
-/// modules that import it, and the index of the module whose `main` it prints.
-pub fn lower(modules: &[&ResolvedModule], main: usize) -> Outcome<Program> {
-    let indices = modules
-        .iter()
-        .enumerate()
-        .map(|(index, module)| (module.id.clone(), index))
-        .collect::<HashMap<_, _>>();
-    let lowering = Lowering { modules: &indices };
-    let (lowered, output) = modules.iter().try_fold(
-        (Vec::new(), Output::new()),
-        |(lowered, output), module| -> Outcome<_> {
-            let (body, scope, output) = lowering.block(
-                &module.groups,
-                &module.body,
-                Level::Top,
-                Scope::default(),
-                false,
-                output,
-            )?;
-            Ok((
-                lowered
-                    .into_iter()
-                    .chain([Module {
-                        id: module.id.clone(),
-                        slots: scope.next,
-                        body,
-                    }])
-                    .collect::<Vec<_>>(),
-                output,
-            ))
-        },
+/// Lowers one module.  `own` names its symbols, and `earlier` holds the symbols of the modules
+/// initialized before it, among them every module it imports, whose definitions, records and
+/// constructors it reaches by name.
+pub fn lower_module(
+    module: &ResolvedModule,
+    own: &ModuleSymbols,
+    earlier: &[&ModuleSymbols],
+) -> Outcome<LoweredModule> {
+    let lowering = Lowering { own, earlier };
+    let (body, scope, output) = lowering.block(
+        &module.groups,
+        &module.body,
+        Level::Top,
+        Scope::default(),
+        false,
+        Output::new(),
     )?;
-    let globals = output.globals.len();
     let functions = output
         .functions
         .into_iter()
@@ -440,17 +430,87 @@ pub fn lower(modules: &[&ResolvedModule], main: usize) -> Outcome<Program> {
             })
         })
         .collect::<Outcome<Vec<_>>>()?;
-    Ok(Program {
+    Ok(LoweredModule {
+        prefix: own.prefix().to_owned(),
         functions,
-        modules: lowered,
+        slots: scope.next,
+        body,
         constructors: output.constructors.into_iter().collect(),
         shapes: output.shapes.into_iter().collect(),
-        main,
-        globals,
+        globals: output.globals.into_iter().collect(),
+        modules: output.modules.into_iter().collect(),
     })
 }
 
 impl Lowering<'_> {
+    /// A variable's code: its place in the function, or the global of a top-level definition
+    /// of this module or of one initialized before it.
+    fn variable(
+        &self,
+        scope: &Scope,
+        id: VariableId,
+        name: &str,
+        span: Option<&Span>,
+        output: Output,
+    ) -> Outcome<(Code, Output)> {
+        if scope.places.contains_key(&id) {
+            return Ok((scope.code(id, name, span)?, output));
+        }
+        if let Some(index) = output.global_places.get(&id) {
+            return Ok((Code::Global(*index), output));
+        }
+        let imported = self.earlier.iter().find_map(|symbols| {
+            symbols
+                .definition(id)
+                .map(|(symbol, linkage)| (symbols, symbol, *linkage))
+        });
+        match imported {
+            Some((_, symbol, Linkage::External)) => {
+                let (index, output) = output.global(
+                    id,
+                    Global {
+                        symbol: symbol.clone(),
+                        linkage: Linkage::Imported,
+                    },
+                );
+                Ok((Code::Global(index), output))
+            }
+            Some((symbols, _, _)) => Err(Box::new(
+                Diagnostic::error(
+                    "internal",
+                    format!(
+                        "`{name}` is a definition that `{}` keeps to itself",
+                        symbols.id()
+                    ),
+                )
+                .at_optional(span.cloned()),
+            )),
+            None => Ok((scope.code(id, name, span)?, output)),
+        }
+    }
+
+    /// The global of one of this module's top-level definitions.
+    fn own_global(&self, id: VariableId, output: Output) -> Outcome<(usize, Output)> {
+        let (symbol, linkage) = self.own.definition(id).ok_or_else(|| {
+            Box::new(Diagnostic::error(
+                "internal",
+                "lowering found a top-level definition without a symbol",
+            ))
+        })?;
+        Ok(output.global(
+            id,
+            Global {
+                symbol: symbol.clone(),
+                linkage: *linkage,
+            },
+        ))
+    }
+
+    /// The descriptor of a constructor, with the symbol its declaring module gives it.
+    fn descriptor(&self, info: &ConstructorInfo, output: Output) -> (usize, Output) {
+        output.descriptor(info, || self.own.descriptor(info, self.earlier))
+    }
+
     fn terms(
         &self,
         terms: &[Term],
@@ -476,13 +536,12 @@ impl Lowering<'_> {
         output: Output,
     ) -> Outcome<(Code, Scope, Output)> {
         match term {
-            Term::Variable { id, name, span } => Ok((
-                output.variable(&scope, *id, name, span.as_ref())?,
-                scope,
-                output,
-            )),
-            Term::Constructor(info, span) => {
-                let (descriptor, output) = output.descriptor(info, span.as_ref())?;
+            Term::Variable { id, name, span } => {
+                let (code, output) = self.variable(&scope, *id, name, span.as_ref(), output)?;
+                Ok((code, scope, output))
+            }
+            Term::Constructor(info, _) => {
+                let (descriptor, output) = self.descriptor(info, output);
                 let code = if info.arity == 0 {
                     Code::Nullary(descriptor)
                 } else {
@@ -502,8 +561,14 @@ impl Lowering<'_> {
                     .collect();
                 Ok((Code::Record { shape, values }, scope, output))
             }
-            Term::Module(id) => match self.modules.get(id) {
-                Some(index) => Ok((Code::ModuleValue(*index), scope, output)),
+            Term::Module(id) => match std::iter::once(self.own)
+                .chain(self.earlier.iter().copied())
+                .find(|symbols| symbols.id() == id)
+            {
+                Some(symbols) => {
+                    let (index, output) = output.module(symbols.module_value());
+                    Ok((Code::ModuleValue(index), scope, output))
+                }
                 None => Err(Box::new(Diagnostic::error(
                     "internal",
                     format!("the module `{id}` is not part of the program"),
@@ -771,9 +836,9 @@ impl Lowering<'_> {
             && let Some(&(known, arity)) = output.known.get(id)
             && arity == arguments.len()
         {
-            let closure = match scope.places.get(id) {
-                Some(Place::Member(_)) => Code::OwnClosure,
-                _ => output.variable(&scope, *id, name, span.as_ref())?,
+            let (closure, output) = match scope.places.get(id) {
+                Some(Place::Member(_)) => (Code::OwnClosure, output),
+                _ => self.variable(&scope, *id, name, span.as_ref(), output)?,
             };
             let (arguments, scope, output) = self.terms(arguments, scope, output)?;
             return Ok((
@@ -787,11 +852,11 @@ impl Lowering<'_> {
                 output,
             ));
         }
-        if let Term::Constructor(info, span) = function
+        if let Term::Constructor(info, _) = function
             && info.arity == arguments.len()
             && info.arity > 0
         {
-            let (descriptor, output) = output.descriptor(info, span.as_ref())?;
+            let (descriptor, output) = self.descriptor(info, output);
             let (arguments, scope, output) = self.terms(arguments, scope, output)?;
             return Ok((Code::Construct(descriptor, arguments), scope, output));
         }
@@ -1005,9 +1070,7 @@ impl Lowering<'_> {
                 scope,
             )),
             ResolvedPattern::Constructor {
-                info,
-                arguments,
-                span,
+                info, arguments, ..
             } => {
                 let (arguments, scope) = arguments.iter().try_fold(
                     (Vec::new(), scope),
@@ -1022,7 +1085,6 @@ impl Lowering<'_> {
                 Ok((
                     PendingPattern::Constructor {
                         info: info.clone(),
-                        span: span.clone(),
                         arguments,
                     },
                     scope,
@@ -1058,12 +1120,8 @@ impl Lowering<'_> {
     fn descriptors(&self, pattern: PendingPattern, output: Output) -> Outcome<(Pattern, Output)> {
         match pattern {
             PendingPattern::Ready(pattern) => Ok((pattern, output)),
-            PendingPattern::Constructor {
-                info,
-                span,
-                arguments,
-            } => {
-                let (descriptor, output) = output.descriptor(&info, span.as_ref())?;
+            PendingPattern::Constructor { info, arguments } => {
+                let (descriptor, output) = self.descriptor(&info, output);
                 let (arguments, output) = arguments.into_iter().try_fold(
                     (Vec::new(), output),
                     |(arguments, output), argument| {
@@ -1212,11 +1270,11 @@ impl Lowering<'_> {
                 });
         let has_functions = !slots.is_empty();
         let (member_globals, output) = if level == Level::Top {
-            members.iter().zip(&slots).fold(
+            members.iter().zip(&slots).try_fold(
                 (Vec::new(), output),
                 |(binders, output), ((id, _), (slot, _))| {
-                    let (global, output) = output.global(*id);
-                    (
+                    let (global, output) = self.own_global(*id, output)?;
+                    Ok::<_, Box<Diagnostic>>((
                         binders
                             .into_iter()
                             .chain([Binder::SetGlobal {
@@ -1225,9 +1283,9 @@ impl Lowering<'_> {
                             }])
                             .collect::<Vec<_>>(),
                         output,
-                    )
+                    ))
                 },
-            )
+            )?
         } else {
             (Vec::new(), output)
         };
@@ -1255,7 +1313,7 @@ impl Lowering<'_> {
                         slot,
                     });
                 let (global, output) = if level == Level::Top {
-                    let (global, output) = output.global(definition.id);
+                    let (global, output) = self.own_global(definition.id, output)?;
                     (Some(Binder::SetGlobal { global, slot }), output)
                 } else {
                     (None, output)
@@ -1285,7 +1343,6 @@ enum PendingPattern {
     Ready(Pattern),
     Constructor {
         info: std::sync::Arc<ConstructorInfo>,
-        span: Option<Span>,
         arguments: Vec<PendingPattern>,
     },
     As(Slot, Box<PendingPattern>),

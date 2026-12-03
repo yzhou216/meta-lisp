@@ -3,39 +3,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Golden tests of the LLVM IR that small kernel programs compile to.  Each snapshot holds the
-//! program's own functions and its module initializer, without the constructor and primitive
-//! wrappers or the application helpers that every program shares, so a change to what code
-//! generation emits for a call, a match or a thunk shows up as a readable diff.
+//! globals of the program's main module, with the linkage that their symbols get, its own
+//! functions, its initializer and the function that releases its globals, without the
+//! constructor and primitive wrappers or the application helpers that every module emits, so a
+//! change to what code generation emits for a call, a match or a thunk shows up as a readable
+//! diff.
 
 use super::*;
 
-/// The IR of a kernel-only program's own functions and module.
+/// The IR of a kernel-only program's own globals, functions and module.
 fn intermediate(text: &str) -> String {
     let memory = Memory(HashMap::from([(
         PathBuf::from("/project/main.mlisp"),
         text.to_owned(),
     )]));
     let session = Session::new("/project", kernel_only(), &memory);
-    let module = session
+    let program = session
         .native(Path::new("main.mlisp"))
         .unwrap_or_else(|error| panic!("{}", error.render()));
-    let shared = [
-        "define internal tailcc i64 @constructor.",
-        "define internal tailcc i64 @primitive.",
-        "define internal tailcc i64 @ml_apply.",
-        "define internal tailcc i64 @ml_force(",
-    ];
-    let lines = module.lines().collect::<Vec<_>>();
+    let lines = program.main().code.lines().collect::<Vec<_>>();
     let start = lines
         .iter()
-        .position(|line| line.starts_with("define "))
-        .map_or(0, |first| {
-            // The comment that names the first function belongs with it
-            first - usize::from(first > 0 && lines[first - 1].starts_with("; "))
-        });
+        .position(|line| line.ends_with("$module = global i64 0"))
+        .unwrap_or(0);
     lines[start..]
         .iter()
-        .take_while(|line| !shared.iter().any(|prefix| line.starts_with(prefix)))
+        .take_while(|line| !line.starts_with("define linkonce_odr "))
         .copied()
         .collect::<Vec<_>>()
         .join("\n")
@@ -90,5 +83,84 @@ fn a_call_within_a_recursive_group() {
         "(%define isEven (%lambda (%clause (0) 1) (%clause (n) (isOdd (%integer.subtract n 1)))))
 (%define isOdd (%lambda (%clause (0) 0) (%clause (n) (isEven (%integer.subtract n 1)))))
 (%define main (isEven 10))"
+    ));
+}
+
+/// The globals and functions that each module of a program defines or declares, with their
+/// linkage, leaving out the bundled library and what every module emits under one name.
+fn symbols(files: &[(&str, &str)], main: &str) -> String {
+    let memory = Memory(
+        files
+            .iter()
+            .map(|(path, text)| (Path::new("/project").join(path), (*text).to_owned()))
+            .collect(),
+    );
+    let manifest = Manifest {
+        name: Some("game".to_owned()),
+        ..Manifest::default()
+    };
+    let session = Session::new("/project", manifest, &memory);
+    let program = session
+        .native(Path::new(main))
+        .unwrap_or_else(|error| panic!("{}", error.render()));
+    program
+        .modules
+        .iter()
+        .filter(|module| !module.cache.starts_with("bundled"))
+        .map(|module| {
+            let lines = module
+                .code
+                .lines()
+                .filter(|line| {
+                    (line.starts_with('@') && line.contains(" global "))
+                        || (line.starts_with('@') && line.contains("$descriptor = "))
+                        || (line.starts_with("define ") && !line.starts_with("define linkonce_odr"))
+                })
+                .map(|line| line.split(" {").next().unwrap_or(line))
+                .collect::<Vec<_>>();
+            format!("{}:\n{}", module.cache.display(), lines.join("\n"))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+#[test]
+fn symbols_across_modules() {
+    insta::assert_snapshot!(symbols(
+        &[
+            (
+                "score.mlisp",
+                "type Score =
+  | Points Integer
+  | Nothing
+
+double x = x * 2
+bonus = 10
+total =
+  | Points n => double n + bonus
+  | Nothing => 0
+
+hide double
+",
+            ),
+            (
+                "twice.mlisp",
+                "double x = x * 2
+
+syntax expression \"twice\" body:expression = double body
+
+hide double
+",
+            ),
+            (
+                "main.mlisp",
+                "open (import \"score\")
+open (import \"twice\")
+
+main = (total (Points 4), (twice 3), Nothing)
+",
+            ),
+        ],
+        "main.mlisp"
     ));
 }

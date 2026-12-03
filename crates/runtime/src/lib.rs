@@ -8,8 +8,8 @@
 //! Every value is one 64-bit word:
 //!
 //! - a word whose lowest bit is 1 is a small integer of 63 bits, `(n << 1) | 1`;
-//! - a word whose lowest two bits are `10` is a constructor without fields, with the index of
-//!   its descriptor in the upper bits;
+//! - a word whose lowest two bits are `10` is a constructor without fields: the address of its
+//!   descriptor, which is aligned to 8, plus 2;
 //! - any other word points to an 8-byte-aligned object, which starts with a header that names
 //!   its kind.
 //!
@@ -22,8 +22,7 @@
 //!
 //! The functions this library exports trust their arguments: every word must have been built by
 //! these functions or by generated code that follows the encoding above, and every pointer to a
-//! descriptor table, shape or string must point to the constant data that generated code
-//! emits.  The library checks the kinds of objects where the type checker cannot, as when an
+//! descriptor, shape or string must point to the constant data that generated code emits.  The library checks the kinds of objects where the type checker cannot, as when an
 //! integer operation meets a big integer, and aborts with a message on anything else.
 
 #![allow(clippy::missing_safety_doc)]
@@ -36,10 +35,7 @@ mod show;
 mod text;
 
 use memory::{allocate, duplicate, release};
-use std::{
-    ffi::{CStr, c_char, c_void},
-    sync::atomic::{AtomicPtr, AtomicU64, Ordering},
-};
+use std::ffi::{CStr, c_char, c_void};
 
 use num_bigint::BigInt;
 
@@ -51,11 +47,6 @@ pub use show::*;
 pub use text::*;
 
 pub type Word = u64;
-
-/// Descriptor index of the kernel's `%nil`.
-pub const NIL: u64 = 0;
-/// Descriptor index of the kernel's `%cons`.
-pub const CONS: u64 = 1;
 
 /// The kinds of objects, which a header names.
 pub(crate) mod kind {
@@ -80,18 +71,25 @@ mod state {
 #[repr(C)]
 pub(crate) struct Header {
     pub(crate) kind: u32,
-    /// The descriptor of a constructed value, the arity of a closure, the arity a partial
-    /// application still needs, or the state of a thunk
+    /// The arity of a closure, the arity a partial application still needs, or the state of a
+    /// thunk
     pub(crate) extra: u32,
     /// How many references to the object there are
     pub(crate) references: u64,
 }
 
-/// An object with a count of words after it: a constructed value or an environment.
+/// An object with a count of words after it: an environment.
 #[repr(C)]
 struct Fields {
     header: Header,
     count: u64,
+}
+
+/// A constructed value, whose descriptor's arity counts the fields after it.
+#[repr(C)]
+struct Constructed {
+    header: Header,
+    descriptor: *const Descriptor,
 }
 
 #[repr(C)]
@@ -146,17 +144,18 @@ pub struct Shape {
     pub labels: [*const c_char; 0],
 }
 
-/// What the runtime knows of a constructor, which generated code emits as a constant table.
+/// What the runtime knows of a constructor, which generated code emits as constant data, one
+/// descriptor per constructor in the whole program.  A constructor is identified by the
+/// address of its descriptor, so the modules of a program agree on it without a table that
+/// numbers every constructor.
 #[repr(C)]
 pub struct Descriptor {
     pub name: *const c_char,
     pub arity: u64,
-    /// Position among the constructors of its type, which orders values
+    /// Position among the constructors of its type, which orders values and which matching
+    /// tests
     pub index: u64,
 }
-
-static DESCRIPTORS: AtomicPtr<Descriptor> = AtomicPtr::new(std::ptr::null_mut());
-static DESCRIPTOR_COUNT: AtomicU64 = AtomicU64::new(0);
 
 /// A value seen through its encoding.  The view borrows the object for as long as the caller
 /// holds a reference to it; the `'static` lifetimes say no more than that.
@@ -166,7 +165,7 @@ pub(crate) enum View {
     Float(f64),
     Text(&'static str),
     /// A constructor with its descriptor and fields; a nullary one has no fields
-    Constructed(u64, &'static [Word]),
+    Constructed(&'static Descriptor, &'static [Word]),
     Closure {
         arity: u32,
         code: *const c_void,
@@ -208,7 +207,9 @@ pub(crate) fn view(word: Word) -> View {
         return View::Integer((word as i64) >> 1);
     }
     if word & 3 == 2 {
-        return View::Constructed(word >> 2, &[]);
+        // SAFETY: by the library's contract a nullary constructor is the address of a
+        // descriptor in generated constant data, plus 2
+        return View::Constructed(unsafe { &*((word - 2) as usize as *const Descriptor) }, &[]);
     }
     let header = header_of(word);
     // SAFETY: by the library's contract a word that is not a small integer or a nullary
@@ -219,10 +220,11 @@ pub(crate) fn view(word: Word) -> View {
     unsafe {
         match kind {
             kind::CONSTRUCTED => {
-                let object = &*(word as usize as *const Fields);
+                let object = &*(word as usize as *const Constructed);
+                let descriptor = &*object.descriptor;
                 View::Constructed(
-                    u64::from(object.header.extra),
-                    words_after::<Fields>(word, object.count),
+                    descriptor,
+                    words_after::<Constructed>(word, descriptor.arity),
                 )
             }
             kind::ENVIRONMENT => {
@@ -309,21 +311,10 @@ pub(crate) unsafe fn c_text(pointer: *const c_char) -> &'static str {
         .unwrap_or_else(|_| fail("a name that is not UTF-8"))
 }
 
-/// The descriptor with an index.
-pub(crate) fn descriptor(index: u64) -> &'static Descriptor {
-    let table = DESCRIPTORS.load(Ordering::Acquire);
-    let count = DESCRIPTOR_COUNT.load(Ordering::Acquire);
-    if table.is_null() || index >= count {
-        fail(&format!("an unknown constructor {index}"));
-    }
-    // SAFETY: `ml_init` stored a table of `count` descriptors that lives for the whole program
-    unsafe { &*table.add(index as usize) }
-}
-
 /// The name of a constructor.
-pub(crate) fn constructor_name(index: u64) -> &'static str {
+pub(crate) fn constructor_name(descriptor: &Descriptor) -> &'static str {
     // SAFETY: generated descriptors name their constructors with NUL-terminated UTF-8
-    unsafe { c_text(descriptor(index).name) }
+    unsafe { c_text(descriptor.name) }
 }
 
 /// Ends the program with a message and exit status 2, as `mlisp run` does when evaluation
@@ -331,13 +322,6 @@ pub(crate) fn constructor_name(index: u64) -> &'static str {
 pub(crate) fn fail(message: &str) -> ! {
     eprintln!("error: evaluation aborted: {message}");
     std::process::exit(2)
-}
-
-/// Records the program's table of constructor descriptors.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_init(descriptors: *const Descriptor, count: u64) {
-    DESCRIPTORS.store(descriptors as *mut Descriptor, Ordering::Release);
-    DESCRIPTOR_COUNT.store(count, Ordering::Release);
 }
 
 /// Runs a program on a thread with a large stack, so that deep recursion works as it does in
@@ -392,25 +376,25 @@ pub unsafe extern "C" fn ml_abort_literal(message: *const c_char) -> Word {
     fail(unsafe { c_text(message) })
 }
 
-/// A constructed value with fields.
+/// A constructed value with as many fields as its descriptor's arity.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ml_construct(descriptor: u64, count: u64, fields: *const Word) -> Word {
-    let header = Fields {
-        header: Header::new(
-            kind::CONSTRUCTED,
-            u32::try_from(descriptor).unwrap_or_else(|_| fail("too many constructors")),
-        ),
-        count,
+pub unsafe extern "C" fn ml_construct(descriptor: *const Descriptor, fields: *const Word) -> Word {
+    // SAFETY: generated code passes a descriptor from its constant data
+    let count = unsafe { (*descriptor).arity };
+    let header = Constructed {
+        header: Header::new(kind::CONSTRUCTED, 0),
+        descriptor,
     };
-    // SAFETY: generated code passes `count` fields
+    // SAFETY: generated code passes as many fields as the constructor's arity
     object(header, unsafe { arguments(fields, count) })
 }
 
-/// The descriptor index of a constructed value, nullary or not.
+/// The position of a constructed value's constructor among the constructors of its type,
+/// nullary or not, which a match tests.
 #[unsafe(no_mangle)]
-pub extern "C" fn ml_descriptor(word: Word) -> u64 {
+pub extern "C" fn ml_constructor_index(word: Word) -> u64 {
     match view(word) {
-        View::Constructed(descriptor, _) => descriptor,
+        View::Constructed(descriptor, _) => descriptor.index,
         _ => fail("a value that is not a constructor where one was matched"),
     }
 }

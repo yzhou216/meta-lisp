@@ -5,7 +5,9 @@
 //! The lowered program: first-order functions with numbered local slots, which the code
 //! generator turns into LLVM IR.
 
-use meta_lisp_kernel::{ModuleId, Primitive};
+use meta_lisp_kernel::Primitive;
+
+use crate::symbols::Linkage;
 use meta_lisp_tree::{Integer, Symbol};
 
 /// The most parameters a function takes in the uniform calling convention.  A lambda of more
@@ -15,36 +17,45 @@ pub const MOST_PARAMETERS: usize = 6;
 pub type FunctionId = usize;
 pub type Slot = usize;
 
-/// A whole program: every function, the modules in the order they are initialized, and the
-/// constant tables the code refers to.
+/// One module of a program, lowered on its own: its functions, the initializer that computes
+/// its record, and the tables its code refers to by index.  Other modules are reached only
+/// through symbols, so the module compiles to an object file of its own.
 #[derive(Clone, Debug)]
-pub struct Program {
+pub struct LoweredModule {
+    /// The part every symbol of the module starts with
+    pub prefix: String,
     pub functions: Vec<Function>,
-    pub modules: Vec<Module>,
+    /// The initializer's slots and body, which computes the module's record
+    pub slots: usize,
+    pub body: Code,
     pub constructors: Vec<Constructor>,
     /// Record shapes: the labels of a record, sorted
     pub shapes: Vec<Vec<Symbol>>,
-    /// The module whose `main` the program prints
-    pub main: usize,
-    /// How many top-level definitions the program's modules make, each in a global
-    pub globals: usize,
+    /// The top-level definitions the code reads or stores, the module's own and imported ones
+    pub globals: Vec<Global>,
+    /// The symbols of the globals that hold the records of the modules the code reads
+    pub modules: Vec<String>,
 }
 
-/// A module's initializer, which computes its record.
-#[derive(Clone, Debug)]
-pub struct Module {
-    pub id: ModuleId,
-    pub slots: usize,
-    pub body: Code,
+/// A global that holds a top-level definition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Global {
+    pub symbol: String,
+    pub linkage: Linkage,
 }
 
-/// What the runtime knows of a constructor.  Descriptor 0 is `%nil` and 1 is `%cons`.
+/// What the runtime knows of a constructor.  Every module that uses a constructor emits the
+/// same descriptor under the same symbol, and the linker keeps one of them, so a constructor
+/// is identified by its descriptor's address.
 #[derive(Clone, Debug)]
 pub struct Constructor {
     pub name: Symbol,
     pub arity: usize,
-    /// Position among the constructors of its type, which orders values
+    /// Position among the constructors of its type, which orders values and which a match
+    /// tests
     pub index: usize,
+    /// The symbol its descriptor is named by, before `$descriptor`
+    pub symbol: String,
 }
 
 /// A function of the uniform calling convention.  Its parameters are its first slots, and it
@@ -67,9 +78,11 @@ pub enum Code {
     /// The closure the running function was called with.  The functions of a recursive group
     /// share one environment, so a member calls the others with its own closure.
     OwnClosure,
-    /// The record of a module, which its initializer has computed
+    /// The record of a module, which its initializer has computed, by its place among the
+    /// module's `modules`
     ModuleValue(usize),
-    /// A top-level definition of a module that an earlier initializer computed
+    /// A top-level definition, by its place among the module's `globals`: one of the module's
+    /// own that an earlier group computed, or one of a module initialized before it
     Global(usize),
     /// A top-level definition, computed into a slot, stored for the modules after it
     SetGlobal {
