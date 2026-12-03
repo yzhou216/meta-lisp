@@ -1392,25 +1392,54 @@ The kernel-only suite under `tests/kernel/` has a manifest with
 syntax.  It runs from M0 onward, so no core feature can come to depend on the
 prelude.
 
-`cargo xtask prelude-names` enforces the nothing-reserved rule.  It compiles
-`library/`, collects every exported name and operator part (`if`, `then`,
-`match`, `=`, `→`, `|`, `.`, `[`), parses the Rust sources of the compiler
-crates with `syn`, and fails when a string or character literal equals one of
-them.  Its allow list holds the kernel's own spellings (`(`, `)`, `"`, `_`, the
-`%` names, and in the reader the point, exponent letter and sign of number
-literals), the manifest values `standard`, `lisp` and `none`, and the reserved
-package names `kernel` and `unicode`, each with a comment saying why.  Test code
-and test data are excluded.
+The test `crates/driver/tests/prelude_names.rs` enforces the nothing-reserved
+rule.  It expands every module of `library/` and collects every exported name
+and operator part (`if`, `then`, `match`, `=`, `→`, `|`, `.`, `[`) and the
+spellings of the exported token rules.  It parses the Rust sources of the
+compiler crates with `syn` and fails when a string, character or byte literal
+equals one of them, inside a macro call or not.  Test code and test data are
+excluded: `tests` modules and files, items marked `#[test]` or `#[cfg(test)]`,
+and the `generator` crate.  Its allow list groups literals by crate, and each
+group gives its reason: the kernel's own spellings (`(` and `)`, the point and
+exponent sign of number literals in the reader, the piece notation and hole
+categories of `%syntax` in the notation parser, the words of `%fixity` and
+`%token`, and the fields of the primitive records), the departures that
+[status](status.md) lists, output for people, such as the type names in
+diagnostics, and names that only look alike, such as diagnostic codes and the
+names of LLVM values.  An entry that no literal needs any more fails the test,
+so the list stays as short as the sources allow.  The manifest values and the
+reserved package names `kernel` and `unicode` need no entry, since no module of
+the library exports them.
 
-`cargo xtask doc-examples` extracts every `haskell` and `scheme` block from
-`doc/*.md` with `pulldown-cmark` and compiles it in memory: `haskell` blocks
-with the standard prelude, `scheme` blocks with the Lisp prelude, or with
-`prelude = "none"` when the first form starts with `(%`.  An HTML comment before
-a block changes what is checked: `<!-- example: skip -->` for grammar shapes,
-`<!-- example: error unreachable-clause -->` for a block that must fail with
-that code, and `<!-- example: value 3 -->` for a block whose `main` must print
-that value.  Until M5, `xtask/known-failures.txt` lists examples that need later
-milestones, and the list may only shrink.
+The test `crates/driver/tests/documentation.rs` extracts every `haskell` and
+`scheme` block from `doc/*.md` with `pulldown-cmark` and compiles it in memory:
+`haskell` blocks with the standard prelude, `scheme` blocks with the Lisp
+prelude, or with `prelude = "none"` when the first form starts with `(%`.  Each
+document is a project of its own.  A block must compile without warnings, and
+it must be formatted as `mlisp format` writes it; a Lisp block is compared up to
+its layout, since the Lisp printer writes each top-level form on one line.  When
+a `text` block right after it shows `$ mlisp run` and the output, or a
+diagnostic whose first line is its code, the block must print that output or
+fail with that code.  HTML comments before a block change what is checked, one
+directive in each:
+
+| Directive | Meaning |
+|---|---|
+| `<!-- example: skip -->` | A fragment, such as a grammar shape, signatures alone or a form's operands |
+| `<!-- example: error unreachable-clause -->` | The block must fail with that code |
+| `<!-- example: warning open-fixity -->` | The block must compile with a warning of that code |
+| `<!-- example: value 3 -->` | The block's `main` must print that value |
+| `<!-- example: file source/score.mlisp -->` | The block is saved as that file of the document's project and compiled as it, and later blocks can import it |
+| `<!-- example: continues -->` | The block adds to the program of the example before it, or of the example named after the word, such as `continues algebraic-data-types:1` |
+| `<!-- example: prelude standard -->` | The block is read with that prelude: `standard`, `lisp`, `none` or the path of a file of the project |
+| `<!-- example: unformatted -->` | The block's layout is not the formatter's on purpose, as in the examples of layout rules |
+
+An example is named by its document, the anchor of its section and its position
+among the section's examples, as in `types.md#lazy-constructor-fields:1`.
+`crates/driver/tests/documentation/known-failures.txt` lists the examples that
+show what the compiler does not do yet, each marked `fails` or `unformatted`
+with the reason.  A listed example that passes fails the test, so the list only
+shrinks.
 
 The reader and parser are fuzzed with `cargo-fuzz`.  Targets in `fuzz/` read
 arbitrary UTF-8 with kernel token rules, with the standard prelude's token
@@ -1641,7 +1670,7 @@ M5 adds procedural macros.  It is done when:
 - `tests/macros/hygiene/` shows that a binding a macro introduces does not
   capture a user's variable, and that a user's binding does not capture a name
   the macro introduces,
-- `xtask/known-failures.txt` is empty.
+- `crates/driver/tests/documentation/known-failures.txt` is empty.
 
 M6 adds native code through LLVM.  It is done when:
 
