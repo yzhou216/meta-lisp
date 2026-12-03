@@ -4,7 +4,8 @@
 
 //! Native code against the interpreter: each program built with `mlisp build` prints the same
 //! output and exits with the same status as under `mlisp run`, and a program that finishes
-//! leaves no object alive once its globals are released.
+//! leaves no object alive once its globals are released.  A second build reuses the object
+//! files of the modules whose code did not change.
 //!
 //! The tests need `clang`, or the compiler `MLISP_CLANG` names, and the runtime library next to
 //! the `mlisp` that cargo built for them, which a build of the whole workspace makes.
@@ -14,6 +15,8 @@
 mod common;
 
 use std::{
+    collections::BTreeMap,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Output,
 };
@@ -254,5 +257,113 @@ fn the_lisp_surface_builds_too() {
 (define main (map describe (list (list 5) (list 7 8) (list 0 1 2) (list) (list 3 4 5))))
 ",
     );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Each object file under a build directory, by its path in it, with its inode and the time it
+/// was last changed.  Compiling a module again replaces its object with a new file, which
+/// changes both.
+fn objects(build: &Path) -> BTreeMap<PathBuf, (u64, i64, i64)> {
+    fn walk(directory: &Path, build: &Path) -> Vec<(PathBuf, (u64, i64, i64))> {
+        std::fs::read_dir(directory)
+            .expect("the build directory can be read")
+            .map(|entry| entry.expect("the build directory can be read").path())
+            .flat_map(|path| {
+                if path.is_dir() {
+                    walk(&path, build)
+                } else if path.extension().is_some_and(|extension| extension == "o") {
+                    let metadata = std::fs::metadata(&path).expect("an object has metadata");
+                    let relative = path.strip_prefix(build).unwrap_or(&path).to_path_buf();
+                    vec![(
+                        relative,
+                        (metadata.ino(), metadata.mtime(), metadata.mtime_nsec()),
+                    )]
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect()
+    }
+    walk(build, build).into_iter().collect()
+}
+
+/// The objects that differ between two looks at a build directory.
+fn changed(
+    before: &BTreeMap<PathBuf, (u64, i64, i64)>,
+    after: &BTreeMap<PathBuf, (u64, i64, i64)>,
+) -> Vec<String> {
+    after
+        .iter()
+        .filter(|(path, identity)| before.get(*path) != Some(identity))
+        .map(|(path, _)| path.display().to_string())
+        .collect()
+}
+
+#[test]
+fn builds_reuse_the_objects_of_unchanged_modules() {
+    let directory = directory("cache");
+    std::fs::write(
+        directory.join("mlisp.toml"),
+        "[package]\nname = \"cache\"\n",
+    )
+    .expect("the manifest can be written");
+    let shapes = |circle: &str, extra: &str| {
+        format!(
+            "type Shape =\n{extra}  | Circle Integer\n  | Square Integer\n\narea =\n  | Circle r => {circle} * r * r\n  | Square s => s * s\n{}",
+            if extra.is_empty() {
+                ""
+            } else {
+                "  | Dot => 0\n"
+            }
+        )
+    };
+    let main = directory.join("main.mlisp");
+    std::fs::write(
+        &main,
+        "open (import \"shapes\")\n\nmain = map area [Circle 1, Square 2]\n",
+    )
+    .expect("the program can be written");
+    std::fs::write(directory.join("shapes.mlisp"), shapes("3", ""))
+        .expect("the module can be written");
+    let executable = directory.join("main");
+    let build = directory.join("build");
+    let run = |expected: &str| {
+        let output = built(&main, &executable);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            expected,
+            "{}",
+            shown(&output)
+        );
+    };
+
+    run("[3, 4]\n");
+    let first = objects(&build);
+    assert!(
+        first.contains_key(Path::new("bundled/standard/prelude.o"))
+            && first.contains_key(Path::new("main.o"))
+            && first.contains_key(Path::new("shapes.o"))
+            && first.contains_key(Path::new("main.entry.o")),
+        "{first:?}"
+    );
+
+    // Nothing changed, so nothing is compiled again
+    run("[3, 4]\n");
+    let second = objects(&build);
+    assert_eq!(changed(&first, &second), Vec::<String>::new());
+
+    // A function's body changed, which only its own module's code holds
+    std::fs::write(directory.join("shapes.mlisp"), shapes("4", ""))
+        .expect("the module can be written");
+    run("[4, 4]\n");
+    let third = objects(&build);
+    assert_eq!(changed(&second, &third), ["shapes.o"]);
+
+    // A new constructor moves the others in their type, which the importer's code tests
+    std::fs::write(directory.join("shapes.mlisp"), shapes("4", "  | Dot\n"))
+        .expect("the module can be written");
+    run("[4, 4]\n");
+    let fourth = objects(&build);
+    assert_eq!(changed(&third, &fourth), ["main.o", "shapes.o"]);
     let _ = std::fs::remove_dir_all(&directory);
 }
