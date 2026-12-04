@@ -89,11 +89,15 @@ syntax pattern "[" elements:separated(pattern, ",") "]" = %list elements
 -- Bindings after the expression that uses them
 syntax expression body:expression "where" definitions:bindings = %let (definitions) body
 
--- Type declarations: an alias, or an algebraic data type when the right side starts with `|`
+-- Type declarations: an alias, or an algebraic data type when the right side starts with `|`.
+-- A data type is the form `type`, the kernel's `%data` with its name and parameters in one
+-- group, as in `(type (Tree a) Leaf (Node (Tree a) a (Tree a)))`, which is the tree a macro
+-- sees in either surface and can recognize by its head.
+(%alias type %data)
 syntax binding "type" typeName:name parameters:name* "=" aliased:type =
   %alias (typeName parameters) aliased
 syntax binding "type" typeName:name parameters:name* "=" constructors:("|" constructor:type)+ =
-  %data typeName (parameters) (%each constructors constructor)
+  type (typeName parameters) (%each constructors constructor)
 
 -- Quotation.  `quote`, `unquote` and `unquoteSplice` each take one operand, as one argument of
 -- an application does, and `quote` also takes an indented block.  A binding line can be quoted
