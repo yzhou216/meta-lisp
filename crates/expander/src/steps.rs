@@ -187,33 +187,43 @@ fn starts_continuation(line: &Line, context: &Context) -> bool {
 /// complete binding stands alone; any other line takes the next line when that line starts
 /// with a literal that only something already read can be waiting for, so that `else` and
 /// further `|` clauses may start lines of their own.
+///
+/// Whether the joined line is a complete binding can change with each line it takes, so it is
+/// read again after each one, and a chain of n such lines is read n times.  Each reading and
+/// the joined line before it are dropped once the next line is taken, so that only the reading
+/// in progress is kept.
 fn joined_line(
     source: &Arc<SourceFile>,
     shape: BlockShape,
-    line: Line,
+    first: Line,
     context: &Context,
     is_binding: &dyn Fn(&Syntax) -> bool,
 ) -> Outcome<(Syntax, Line)> {
-    let parsed = parse_line(line.items.clone(), line_end(&line), context);
-    if matches!(&parsed, Ok(syntax) if is_binding(syntax)) {
-        return parsed.map(|syntax| (syntax, line));
-    }
-    match next_block_line(source, line.end, shape, &context.scope.tokens)? {
-        Some(next) if starts_continuation(&next, context) => {
-            let merged = Line {
-                items: line
-                    .items
-                    .iter()
-                    .chain(next.items.iter())
-                    .cloned()
-                    .collect(),
-                indentation: line.indentation,
-                start: line.start,
-                end: next.end,
-            };
-            joined_line(source, shape, merged, context, is_binding)
+    let mut line = first;
+    loop {
+        let parsed = parse_line(line.items.clone(), line_end(&line), context);
+        if matches!(&parsed, Ok(syntax) if is_binding(syntax)) {
+            return parsed.map(|syntax| (syntax, line));
         }
-        _ => parsed.map(|syntax| (syntax, line)),
+        match next_block_line(source, line.end, shape, &context.scope.tokens)? {
+            Some(next) if starts_continuation(&next, context) => line = joined(line, next),
+            _ => return parsed.map(|syntax| (syntax, line)),
+        }
+    }
+}
+
+/// A line with the line after it appended.
+fn joined(line: Line, next: Line) -> Line {
+    Line {
+        items: line
+            .items
+            .iter()
+            .chain(next.items.iter())
+            .cloned()
+            .collect(),
+        indentation: line.indentation,
+        start: line.start,
+        end: next.end,
     }
 }
 
