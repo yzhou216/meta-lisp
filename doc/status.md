@@ -9,10 +9,11 @@ SPDX-License-Identifier: GPL-3.0-or-later
 The compiler and interpreter in `crates/` implement milestones M0 to M3 of
 [implementation](implementation.md#milestones), the Lisp surface, mixing,
 surface conversion and the formatter from M4, the procedural macros of M5 with
-the limits listed below, the native code of M6, and the Lean model's first
-milestone, L1.  This page lists what works and every place where the code
-departs from the design documents.  Where it departs, the documents describe the
-target, and the entries below say what the code does today.
+the limits listed below, the native code of M6, and the Lean model's milestones
+L1 and L3, with L2 in progress.  This page lists what works and every place
+where the code departs from the design documents.  Where it departs, the
+documents describe the target, and the entries below say what the code does
+today.
 
 ## What works
 
