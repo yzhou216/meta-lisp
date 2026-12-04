@@ -58,23 +58,28 @@ formatting, and that groff draws the manual pages without a warning.
 
 The four fuzz targets of [implementation](implementation.md#testing) are under
 `fuzz/`, and `nix flake check` runs each over its seed corpus.  Nothing fuzzes
-them on a schedule, since the repository has no continuous integration, so the
-milestone's hour per reader target has not been reached: on 2026-12-03 each
-target ran for 20 minutes, about 1.46 million inputs for `read-kernel`, 1.33
-million for `read-standard`, 298,000 for `parse-standard` and 73,000 for
-`format-idempotent`, without a failure.  Fuzzing found a lexer panic on a
-fraction followed by a character of several bytes, and probing nested input
-found that each level of parentheses or brackets doubled the parser's time; both
-are fixed and tested.  About 2,000 levels of nested parentheses, a sum or a `∷`
-chain of 2,000 terms, or 2,000 nested kernel forms overflowed the stack of the
-main thread, so the tool now runs its command on a thread with a 1 GiB stack,
-which has held 50,000 levels;
-`crates/command-line/tests/nesting.rs` runs 10,000.  Some of these programs take
-time that grows faster than their length.  An `else if` chain of 250 branches
-takes 2 seconds to expand and one of 1,000 takes 27, a sum of 50,000 terms takes
-13 seconds to compile, and 5,000 nested Lisp `(+ 1 ...)` forms take 16 seconds
-and 3.4 GB.  The benchmarks in `crates/driver/benches/front-end.rs` compile but
-have not been run, so this page records no numbers yet.
+them on a schedule, since the repository has no continuous integration.  On
+2026-12-03 each target ran for 20 minutes on the development machine, and on
+2026-12-04 for an hour on a GitHub-hosted `ubuntu-latest` runner, which meets
+the milestone's hour per reader target: 7.59 million inputs for `read-kernel`,
+5.83 million for `read-standard`, 284,000 for `parse-standard` and 616,000 for
+`format-idempotent`, without a failure.  The first hour of `parse-standard`
+ended in a segmentation fault without a saved input, most likely a stack
+overflow, since the target expanded its input on libFuzzer's thread; every check
+now runs on a thread with the stack that `mlisp` gives the compiler, and the
+hour after that change passed.  Fuzzing found a lexer panic on a fraction
+followed by a character of several bytes, and probing nested input found that
+each level of parentheses or brackets doubled the parser's time; both are fixed
+and tested.  About 2,000 levels of nested parentheses, a sum or a `∷` chain of
+2,000 terms, or 2,000 nested kernel forms overflowed the stack of the main
+thread, so the tool now runs its command on a thread with a 1 GiB stack, which
+has held 50,000 levels; `crates/command-line/tests/nesting.rs` runs 10,000.
+Some of these programs take time that grows faster than their length.  An
+`else if` chain of 250 branches takes 2 seconds to expand and one of 1,000 takes
+27, a sum of 50,000 terms takes 13 seconds to compile, and 5,000 nested Lisp
+`(+ 1 ...)` forms take 16 seconds and 3.4 GB.  The benchmarks in
+`crates/driver/benches/front-end.rs` compile but have not been run, so this page
+records no numbers yet.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
