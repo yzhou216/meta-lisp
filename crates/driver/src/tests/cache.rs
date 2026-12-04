@@ -75,21 +75,21 @@ fn project(files: &[(&str, &str)]) -> Memory {
 }
 
 fn names(modules: &[ModuleId]) -> Vec<String> {
-    modules
-        .iter()
-        .map(|module| {
-            // By components, and joined with slashes, since Windows writes backslashes
-            Path::new(&**module).strip_prefix("/project").map_or_else(
-                |_| module.to_string(),
-                |path| {
-                    path.components()
-                        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-                        .collect::<Vec<_>>()
-                        .join("/")
-                },
-            )
-        })
-        .collect()
+    modules.iter().map(name).collect()
+}
+
+/// A module's path below the project, by components and joined with slashes, since Windows
+/// writes backslashes.
+fn name(module: &ModuleId) -> String {
+    Path::new(&**module).strip_prefix("/project").map_or_else(
+        |_| module.to_string(),
+        |path| {
+            path.components()
+                .map(|component| component.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/")
+        },
+    )
 }
 
 /// A program whose modules import each other: `main` imports `top` and `side`, `top`
@@ -472,8 +472,14 @@ fn warm_chain() {
         MODULES
     );
     (1..MODULES).for_each(|number| {
-        let id = Symbol::from(format!("/project/source/module{number}.mlisp").as_str());
-        let loaded = session.done(&id).expect("the module is loaded");
+        // Found by its name, since the platform decides the separators of its path
+        let module = format!("source/module{number}.mlisp");
+        let id = report
+            .loaded
+            .iter()
+            .find(|id| name(id) == module)
+            .expect("the module is loaded");
+        let loaded = session.done(id).expect("the module is loaded");
         let included = loaded
             .included
             .iter()
