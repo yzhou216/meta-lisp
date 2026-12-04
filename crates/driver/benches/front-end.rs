@@ -4,8 +4,9 @@
 
 //! Benchmarks of the front end, which guard the speed of parsing with scoped notation.  Two
 //! read and expand a generated file of 10,000 lines, one in each surface, with the prelude
-//! compiled before the measurement starts.  Two check a generated project of 100 modules as
-//! `mlisp check` does, once against an empty cache and once against a cache that a first
+//! compiled before the measurement starts, and one checks the standard surface's file as
+//! `mlisp check` does, which also resolves, type checks and runs it.  Two check a generated
+//! project of 100 modules, once against an empty cache and once against a cache that a first
 //! check filled, so that every imported module is loaded from its interface.  Five compile
 //! programs of one long or deeply nested line each, whose time once grew faster than their
 //! length.
@@ -193,6 +194,22 @@ fn read_lisp(criterion: &mut Criterion) {
     );
 }
 
+/// Checks the generated file of the standard surface, with the prelude compiled beforehand.
+/// Its definitions form one recursive group, whose functions the evaluator once found by making
+/// the whole group's environment again at each call, which took time that grew with the
+/// square of the file's length.
+fn check_standard(criterion: &mut Criterion) {
+    let text = generated(STANDARD_GROUP, LINES);
+    let memory = Memory::project([]);
+    let session = Session::new("/project", manifest(PreludeChoice::Standard), &memory);
+    if let Err(diagnostic) = session.compile_text("main", &text) {
+        panic!("the generated file checks: {}", diagnostic.render());
+    }
+    criterion.bench_function("check 10,000 lines of the standard surface", |bencher| {
+        bencher.iter(|| black_box(session.compile_text("main", black_box(&text))))
+    });
+}
+
 /// A project of `MODULES` modules under `source/` and a `main.mlisp` that imports the last.
 /// Each module after the first imports the one before it and the one at half its number, so
 /// the imports form a graph with shared modules rather than a chain alone, and adds its own
@@ -327,7 +344,7 @@ fn configured() -> Criterion {
 criterion_group! {
     name = benchmarks;
     config = configured();
-    targets = read_standard, read_lisp, check_project, compile_long_programs
+    targets = read_standard, read_lisp, check_standard, check_project, compile_long_programs
 }
 
 /// The benchmarks run on a thread with the stack the tool gives its command, which the deeply
