@@ -180,7 +180,7 @@ impl Context {
             .collect();
         let (functions, values): (Vec<Definition>, Vec<Definition>) = definitions
             .into_iter()
-            .partition(|definition| matches!(definition.value, Term::Lambda(_)));
+            .partition(|definition| definition.value.lambda().is_some());
         let values = dependencies::value_order(&functions, values)?;
         Ok(Group {
             functions,

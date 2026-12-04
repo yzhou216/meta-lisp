@@ -82,6 +82,16 @@ impl Term {
         }
     }
 
+    /// The lambda that the term is, possibly under annotations.  A definition whose term is
+    /// one is a function of its group, which the group's definitions may refer to in a cycle.
+    pub fn lambda(&self) -> Option<&Arc<Lambda>> {
+        match self {
+            Term::Lambda(lambda) => Some(lambda),
+            Term::Annotate { term, .. } => term.lambda(),
+            _ => None,
+        }
+    }
+
     pub fn span(&self) -> Option<&Span> {
         match self {
             Term::Variable { span, .. }

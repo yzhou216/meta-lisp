@@ -1,0 +1,14 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; A lambda under an annotation is a function, so it may call itself.
+(%define count
+  (%annotate
+    (%lambda
+      (%clause (0) 0)
+      (%clause (n) (%integer.add 1 (count (%integer.subtract n 1)))))
+    (%arrow %integer %integer)))
+
+(%define main (count 3))

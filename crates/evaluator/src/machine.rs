@@ -249,9 +249,9 @@ fn instance(group: &Group, environment: Environment) -> Arc<GroupInstance> {
         group
             .functions
             .iter()
-            .map(|definition| match &definition.value {
-                Term::Lambda(lambda) => (definition.id, lambda.clone()),
-                _ => unreachable!("the resolver puts only lambdas among a group's functions"),
+            .map(|definition| match definition.value.lambda() {
+                Some(lambda) => (definition.id, lambda.clone()),
+                None => unreachable!("the resolver puts only lambdas among a group's functions"),
             })
             .collect(),
         group
