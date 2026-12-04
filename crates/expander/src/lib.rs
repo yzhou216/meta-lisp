@@ -169,8 +169,24 @@ pub struct ExpandedModule {
     pub expansions: Vec<Expansion>,
     /// The lines that use a syntax rule of the program, which a printer keeps as written
     pub rule_uses: Vec<Span>,
+    /// The stretches of the module's text that the reader read, each with the notation it was
+    /// read with, in the order they were read
+    pub readings: Vec<Reading>,
     /// Problems worth reporting that did not stop the module from expanding
     pub warnings: Vec<Diagnostic>,
+}
+
+/// A stretch of text and the notation the reader read it with.  Notation changes from one
+/// line to the next, and a block or a group can be read with notation of its own, so a tool
+/// that reads a module's text again, as an editor's highlighting does, takes the token rules
+/// of each stretch from here.  A line's stretch runs from its first token to the end of the
+/// physical line where its last token ends, so it holds a comment after the line but not the
+/// lines indented under it, which are stretches of their own; a group that the expander reads
+/// later, as the body of a local open, is a stretch inside its line's.
+#[derive(Clone, Debug)]
+pub struct Reading {
+    pub span: Span,
+    pub notation: Arc<NotationScope>,
 }
 
 /// A place in the program, hashed, which names the scopes and variables made there: a module,
@@ -223,6 +239,8 @@ pub(crate) struct State {
     /// The lines read so far that use a syntax rule of the program, which the printers keep as
     /// written
     pub(crate) rule_uses: Vector<Span>,
+    /// The stretches of text read so far, with the notation each was read with
+    pub(crate) readings: Vector<Reading>,
     /// Problems worth reporting that do not stop the module from compiling
     pub(crate) warnings: Vector<Diagnostic>,
     /// The bindings made so far at the top level of the module, which its interface keeps
@@ -289,6 +307,19 @@ impl State {
     pub(crate) fn with_rule_use(self, span: Option<&Span>) -> State {
         State {
             rule_uses: self.rule_uses.clone() + span.into_iter().cloned().collect(),
+            ..self
+        }
+    }
+
+    /// This state with a stretch of text recorded as read with the notation in this state,
+    /// when the text was read from a file.
+    pub(crate) fn with_reading(self, span: Option<Span>) -> State {
+        let reading = span.map(|span| Reading {
+            span,
+            notation: self.notation.clone(),
+        });
+        State {
+            readings: self.readings.clone() + reading.into_iter().collect(),
             ..self
         }
     }
@@ -391,6 +422,7 @@ pub fn expand_module(
         macro_calls: Vector::new(),
         expansions: Vector::new(),
         rule_uses: Vector::new(),
+        readings: Vector::new(),
         warnings: Vector::new(),
         module_bindings: Vector::unit(ModuleBinding::Exports {
             module: starting_exports.id.clone(),
@@ -418,6 +450,7 @@ pub fn expand_module(
         macro_calls: state.macro_calls.into_iter().collect(),
         expansions: state.expansions.into_iter().collect(),
         rule_uses: state.rule_uses.into_iter().collect(),
+        readings: state.readings.into_iter().collect(),
         warnings: state.warnings.into_iter().collect(),
     })
 }

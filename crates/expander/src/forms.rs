@@ -447,6 +447,7 @@ impl Module<'_> {
         })? {
             let is_last = !has_more(&line.rest, &state)?;
             sources = line.rest;
+            state = state.with_reading(line.read);
             let line_path = path.child(index);
             index += 1;
             if self.is_program_macro(&line.syntax, &state) {
@@ -464,6 +465,7 @@ impl Module<'_> {
             let line = NextLine {
                 syntax: expanded,
                 span: line.span,
+                read: None,
                 rest: Vec::new(),
             };
             // A macro that expands to a block of bindings on a binding line puts the block's
@@ -1894,6 +1896,11 @@ impl Module<'_> {
             )),
             SyntaxKind::Block(block) if block.group => {
                 let read = self.read_group(block, &syntax.scopes, &state.notation)?;
+                let state = state.with_reading(Some(Span::new(
+                    block.source.clone(),
+                    block.start,
+                    block.end,
+                )));
                 self.expression(&read, state, path)
             }
             SyntaxKind::Block(block) => {

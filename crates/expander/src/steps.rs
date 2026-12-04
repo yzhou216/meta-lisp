@@ -80,6 +80,9 @@ impl Macros for BoundMacros {
 pub(crate) struct NextLine {
     pub(crate) syntax: Syntax,
     pub(crate) span: Option<Span>,
+    /// The stretch of text the line was read from, as [`crate::Reading`] describes it, or
+    /// `None` for a line that a form already held as `Syntax`
+    pub(crate) read: Option<Span>,
     pub(crate) rest: Vec<Source>,
 }
 
@@ -128,6 +131,11 @@ pub(crate) fn next_line(
                 Ok(Some(NextLine {
                     syntax,
                     span: Some(line.span(source)),
+                    read: Some(Span::new(
+                        source.clone(),
+                        line.start,
+                        physical_line_end(source, line_end(&line)),
+                    )),
                     rest,
                 }))
             }
@@ -154,6 +162,7 @@ pub(crate) fn next_line(
                     _ => Ok(Some(NextLine {
                         syntax: item.with_scopes(added),
                         span: item.span.clone(),
+                        read: None,
                         rest: after,
                     })),
                 }
@@ -169,6 +178,15 @@ fn line_end(line: &Line) -> usize {
         .rev()
         .find(|item| !matches!(item, Item::Nested(_)))
         .map_or(line.start, |item| item.span().end())
+}
+
+/// Offset where the physical line after the one that holds an offset starts, or the end of
+/// the file.
+fn physical_line_end(source: &SourceFile, offset: usize) -> usize {
+    let text = source.text();
+    text[offset..]
+        .find('\n')
+        .map_or(text.len(), |newline| offset + newline + 1)
 }
 
 /// Whether a line starts with a literal that continues the line before it, such as `else` or
