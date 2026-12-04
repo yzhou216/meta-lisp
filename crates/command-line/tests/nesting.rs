@@ -147,10 +147,10 @@ fn nested_lisp_forms_run() {
     assert_eq!(source.mlisp(&["run"]), format!("{DEPTH}\n"));
 }
 
-/// How long the nested macro calls and the long sum below may take.  An optimized build ran
-/// each in half a second or less, and the code before they were made quick took about 12
-/// seconds for each on the same machine, so the limit sits clear of both, with room for a
-/// slower or busier machine.  The timed tests are left out of a debug build, whose code runs
+/// How long the nested macro calls, the long sum and the long module below may take.  An
+/// optimized build ran each in under a second, and the code before they were made quick took
+/// 12 seconds or more for each on the same machine, so the limit sits clear of both, with room
+/// for a slower or busier machine.  The timed tests are left out of a debug build, whose code runs
 /// about ten times slower and whose stack frames are too large for a sum of 60,000 terms even
 /// on the tool's thread; `nix flake check` runs them.
 const LIMIT: Duration = Duration::from_secs(8);
@@ -180,6 +180,48 @@ fn long_sums_take_time_linear_in_their_length() {
     let text = format!("main = {}\n", vec!["1"; terms].join(" + "));
     let source = Source::new("sum-timed", &text);
     assert_eq!(source.mlisp_within(&["run"], LIMIT), format!("{terms}\n"));
+}
+
+/// A module's top level is one recursive group, and a call of one of its functions once made
+/// the whole group's environment again, while the resolver and the type checker ordered its
+/// definitions in time that grew with the square of their number or faster: this module of
+/// 10,000 lines took 14 seconds to run, and takes half a second.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "sized for an optimized build")]
+fn long_modules_take_time_linear_in_their_length() {
+    let blocks = 625;
+    let block = |number: usize| {
+        format!(
+            "type Shape{number} =
+  | Circle{number} Integer
+  | Square{number} Integer
+
+area{number} shape = match shape
+  | Circle{number} radius ⇒ 3 * radius * radius
+  | Square{number} side ⇒ side * side
+
+total{number} shapes = match shapes
+  | [] ⇒ 0
+  | first ∷ rest ⇒ area{number} first + total{number} rest
+
+shapes{number} = [Circle{number} {number}, Square{number} 2]
+
+summary{number} = total{number} shapes{number}
+
+"
+        )
+    };
+    let text: String = (0..blocks)
+        .map(block)
+        .chain([format!("main = summary{}\n", blocks - 1)])
+        .collect();
+    assert!(text.lines().count() > 10_000);
+    let source = Source::new("module-timed", &text);
+    let last = blocks - 1;
+    assert_eq!(
+        source.mlisp_within(&["run"], LIMIT),
+        format!("{}\n", 3 * last * last + 4)
+    );
 }
 
 /// A line that continues the one above is read again with it, to see whether the joined line
