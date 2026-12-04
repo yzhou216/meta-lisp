@@ -258,6 +258,9 @@ pub(crate) struct LoadedModule {
     /// The hash of the code that the module's macros can run, its own and that of every
     /// module it imports, which the keys of the modules that ran its macros record
     reachable_code: Option<Digest>,
+    /// The modules it imports and those they import, each once and in the order a program
+    /// initializes them, whose own tables begin the table its importers resolve against
+    included: Vec<ModuleId>,
     /// Every stage of a module compiled from source by this session
     compiled: Option<Arc<CompiledModule>>,
 }

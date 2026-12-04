@@ -563,7 +563,7 @@ impl Session<'_> {
     }
 
     /// The module with this identifier, when it is done and compiled.
-    fn done(&self, id: &ModuleId) -> Option<Arc<LoadedModule>> {
+    pub(crate) fn done(&self, id: &ModuleId) -> Option<Arc<LoadedModule>> {
         lock(&self.modules).done(id).cloned()?.ok()
     }
 
@@ -635,11 +635,10 @@ impl Session<'_> {
             .try_fold(Vec::new(), |order, import| {
                 self.initialization_order(import, order)
             })?;
-        let bindings = included
+        let (made, start) = made_beginning(&included);
+        let bindings = included[made..]
             .iter()
-            .fold(BindingTable::new(), |bindings, loaded| {
-                bindings.union(&loaded.table)
-            })
+            .fold(start, |bindings, loaded| bindings.union(&loaded.table))
             .union(&table);
         let reachable_code = digests.and_then(|digests| {
             let imported = included
@@ -664,9 +663,35 @@ impl Session<'_> {
             table,
             observable: digests.map(|digests| digests.observable),
             reachable_code,
+            included: included.iter().map(|loaded| loaded.id().clone()).collect(),
             compiled,
         }))
     }
+}
+
+/// The longest beginning of a module's included modules whose own tables some module has
+/// joined already, as the number of modules it covers and the joined table.  The table its
+/// importers resolve against is the own tables of its included modules joined in order, and
+/// then its own, so a module whose included modules and itself begin the list has joined that
+/// beginning in its importers' table.  Starting from that table, a module that imports the
+/// module before it in a chain joins one table and its own, instead of one table for every
+/// module below it.
+pub(crate) fn made_beginning(included: &[Arc<LoadedModule>]) -> (usize, BindingTable) {
+    (1..=included.len())
+        .rev()
+        .find_map(|length| {
+            let (last, before) = included[..length]
+                .split_last()
+                .expect("the beginning is not empty");
+            let begins = last.included.len() == before.len()
+                && last
+                    .included
+                    .iter()
+                    .zip(before)
+                    .all(|(id, loaded)| id == loaded.id());
+            begins.then(|| (length, last.exports().bindings.clone()))
+        })
+        .unwrap_or_default()
 }
 
 impl ReadSources for Session<'_> {

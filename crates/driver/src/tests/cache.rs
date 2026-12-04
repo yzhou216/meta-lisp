@@ -401,6 +401,84 @@ fn a_path_that_leads_to_another_file_recompiles_its_importer() {
 /// A way to damage a file's bytes.
 type Damage = fn(&[u8]) -> Vec<u8>;
 
+/// A project of `count` modules under `source/`, each after the first importing the one before
+/// it and the one at half its number, as the benchmarks' project does, and a `main.mlisp` that
+/// imports the last.
+fn chain(count: usize) -> Memory {
+    let module = |number: usize| {
+        let text = match number {
+            0 => "value = 1\n".to_owned(),
+            _ => format!(
+                "Previous = import \"module{}\"\nHalf = import \"module{}\"\n\nvalue = Previous.value + Half.value\n",
+                number - 1,
+                number / 2
+            ),
+        };
+        (format!("source/module{number}.mlisp"), text)
+    };
+    let main = (
+        "main.mlisp".to_owned(),
+        format!("Last = import \"module{}\"\nmain = Last.value\n", count - 1),
+    );
+    Memory(
+        (0..count)
+            .map(module)
+            .chain([main])
+            .map(|(name, text)| (Path::new("/project").join(name), text))
+            .collect(),
+    )
+}
+
+/// Each module's importers resolve against the tables of every module below it, so making that
+/// table anew for each module would take time that grows with the square of the number of
+/// modules.  A warm session loads every module and compiles only the file it names, and each
+/// module of the chain starts from the table of the module before it, which covers all of its
+/// imports.
+#[test]
+fn each_module_of_a_chain_starts_from_the_table_of_the_one_before() {
+    // Each import is compiled inside the expansion of its importer, which a debug build's
+    // default stack holds only a few levels of
+    with_large_stack(warm_chain).expect("the thread starts");
+}
+
+fn warm_chain() {
+    const MODULES: usize = 30;
+    let memory = chain(MODULES);
+    let store = Store::default();
+    let (cold, _) = run_with_cache(&memory, &store);
+    let session = Session::new("/project", Manifest::default(), &memory).with_cache(&store);
+    let warm = session
+        .compile_file(Path::new("main.mlisp"))
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .unwrap_or_else(|error| panic!("{}", error.render()));
+    let expected = (1..MODULES).fold(vec![1_u64], |values, number| {
+        let value = values[number - 1] + values[number / 2];
+        values.into_iter().chain([value]).collect()
+    });
+    assert_eq!(cold, expected[MODULES - 1].to_string());
+    assert_eq!(warm, cold);
+    let report = session.cache_report();
+    assert_eq!(names(&report.compiled), ["main.mlisp"]);
+    assert_eq!(
+        names(&report.loaded)
+            .iter()
+            .filter(|name| name.starts_with("source/"))
+            .count(),
+        MODULES
+    );
+    (1..MODULES).for_each(|number| {
+        let id = Symbol::from(format!("/project/source/module{number}.mlisp").as_str());
+        let loaded = session.done(&id).expect("the module is loaded");
+        let included = loaded
+            .included
+            .iter()
+            .map(|id| session.done(id).expect("an included module is loaded"))
+            .collect::<Vec<_>>();
+        let (made, _) = crate::cache::made_beginning(&included);
+        assert_eq!(made, included.len(), "module {number} joins tables anew");
+    });
+}
+
 #[test]
 fn damaged_files_are_compiled_again() {
     let damages: [(&str, Damage); 5] = [
