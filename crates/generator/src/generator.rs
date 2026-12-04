@@ -19,6 +19,17 @@
 //!   is the same at every step of a loop, and the same holds for constructors that hold two
 //!   trees or forests.  `%integer.multiply` and `%string.append` take one closed operand, and
 //!   `%show` of a value that can hold strings takes a closed one, since showing escapes quotes.
+//!
+//! A NaN never becomes a value that a program keeps.  The processor chooses a NaN's sign bit,
+//! which is set on x86-64 and clear on AArch64, while the model has one NaN whose sign bit is
+//! clear, so a NaN shows its sign when `%show` writes it as a constructor's field, in
+//! parentheses when the bit is set, and when `%compare` orders it against another float.
+//! Arithmetic on two expressions and the square root of an expression can give a NaN, so their
+//! result passes through `numberOrZero`, which gives zero for a NaN.  Arithmetic with a finite
+//! constant other than zero on one side, such as `x - 1.5` or `1.0 / x`, gives no NaN when the
+//! other side is none, and stays as it is.  NaNs come only as an operand of `%float.toString`,
+//! of `%float.truncate`, of `%show` of a list of floats or of `%equal`, whose results do not
+//! depend on the sign.  Infinities are values like any other.
 
 use crate::{
     Features,
@@ -54,6 +65,78 @@ const INTEGERS: [&str; 10] = [
     "18446744073709551616",
     "100000000000000000000",
 ];
+
+/// Positive float literals, besides small integral ones: integral values, fractions that
+/// binary64 holds only approximately, the largest and smallest magnitudes, a subnormal, and
+/// spellings that round to a neighbor, among them one above the largest float that still reads
+/// as it.
+const FLOATS: [&str; 16] = [
+    "1.0",
+    "0.5",
+    "2.5",
+    "0.1",
+    "3.14",
+    "100.0",
+    "0.30000000000000004",
+    "1.0e-5",
+    "1.0e16",
+    "1.0e20",
+    "4.5035996273704955e15",
+    "9007199254740993.0",
+    "1.0e300",
+    "1.7976931348623158e308",
+    "2.2250738585072014e-308",
+    "5.0e-324",
+];
+
+/// Spellings of zero: the literal, one that rounds to it, and negative zero, which is no
+/// literal.
+const ZEROS: [&str; 3] = [
+    "0.0",
+    "2.0e-324",
+    "(%float.multiply 0.0 (%float.subtract 0.0 1.0))",
+];
+
+/// Expressions whose value is a NaN.
+const NOT_NUMBERS: [&str; 3] = [
+    "(%float.divide 0.0 0.0)",
+    "(%float.squareRoot (%float.subtract 0.0 2.0))",
+    "(%float.subtract (%float.divide 1.0 0.0) (%float.divide 1.0 0.0))",
+];
+
+/// A function that a program defines after its data types when it calls it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Helper {
+    /// Its float, or zero for a NaN
+    NumberOrZero,
+    /// Its float, or zero for an infinity or a NaN, which `%float.subtract` of the float from
+    /// itself turns into a NaN
+    FiniteOrZero,
+}
+
+impl Helper {
+    const ALL: [Helper; 2] = [Helper::NumberOrZero, Helper::FiniteOrZero];
+
+    fn name(self) -> &'static str {
+        match self {
+            Helper::NumberOrZero => "numberOrZero",
+            Helper::FiniteOrZero => "finiteOrZero",
+        }
+    }
+
+    /// The definition, which tells a NaN by its text, the same in every implementation.
+    fn definition(self) -> String {
+        let tested = match self {
+            Helper::NumberOrZero => "x",
+            Helper::FiniteOrZero => "(%float.subtract x x)",
+        };
+        format!(
+            "(%define {} (%lambda (%clause (x) (%when (%equal (%float.toString {tested}) \"NaN\") \
+             1) 0.0) (%clause (x) x)))",
+            self.name()
+        )
+    }
+}
 
 /// String literals in kernel spelling, with escapes and characters outside ASCII.
 const STRINGS: [&str; 10] = [
@@ -259,6 +342,8 @@ pub struct Generator<'a> {
     /// Work spent by the definition being generated, and the most it may spend
     spent: u64,
     budget: u64,
+    /// The helpers that the program calls so far
+    helpers: Vec<Helper>,
 }
 
 impl<'a> Generator<'a> {
@@ -269,11 +354,12 @@ impl<'a> Generator<'a> {
             names: 0,
             spent: 0,
             budget: MAIN_BUDGET,
+            helpers: Vec::new(),
         }
     }
 
-    /// The source of a whole program: the data types, a few top-level definitions and a `main`
-    /// whose record calls each of them.
+    /// The source of a whole program: the data types, the helpers it calls, a few top-level
+    /// definitions and a `main` whose record calls each of them.
     pub fn program(mut self) -> String {
         let primitives = Scope::default().with_globals(self.primitives());
         let definition_count = 1 + self.choices.below(4);
@@ -290,8 +376,13 @@ impl<'a> Generator<'a> {
             .features
             .laziness
             .then(|| LAZY_DATA_TYPE.trim_end().to_owned());
+        let helpers = Helper::ALL
+            .into_iter()
+            .filter(|helper| self.helpers.contains(helper))
+            .map(Helper::definition);
         std::iter::once(DATA_TYPES.trim_end().to_owned())
             .chain(lazy_data)
+            .chain(helpers)
             .chain(fragments)
             .chain(main)
             .collect::<Vec<_>>()
@@ -300,22 +391,27 @@ impl<'a> Generator<'a> {
     }
 
     /// The primitives that programs may use as values.  `%integer.multiply` and
-    /// `%string.append` are left out, since their operands are restricted, and so are the
-    /// primitives that abort when aborts are off.
+    /// `%string.append` are left out, since their operands are restricted, and so are the float
+    /// operations that can give a NaN and the primitives that abort when aborts are off.
     fn primitives(&self) -> Vec<Binding> {
         let integer = || Type::Integer;
+        let float = || Type::Float;
         let string = || Type::String;
         let always = [
             Binding::primitive("%integer.add", &[integer(), integer()], integer()),
             Binding::primitive("%integer.subtract", &[integer(), integer()], integer()),
             Binding::primitive("%integer.toString", &[integer()], string()),
+            Binding::primitive("%float.fromInteger", &[integer()], float()),
+            Binding::primitive("%float.toString", &[float()], string()),
             Binding::primitive("%string.length", &[string()], integer()),
             Binding::primitive("%compare", &[integer(), integer()], integer()),
+            Binding::primitive("%compare", &[float(), float()], integer()),
             Binding::primitive("%equal", &[string(), string()], integer()),
         ];
         let aborting = [
             Binding::primitive("%integer.divide", &[integer(), integer()], integer()),
             Binding::primitive("%integer.remainder", &[integer(), integer()], integer()),
+            Binding::primitive("%float.truncate", &[float()], integer()),
         ];
         always
             .into_iter()
@@ -359,6 +455,43 @@ impl<'a> Generator<'a> {
         format!("\"{}\"", self.choices.pick(&STRINGS))
     }
 
+    /// A positive float literal.
+    fn positive_float(&mut self) -> String {
+        if self.choices.chance(1, 2) {
+            self.choices.pick(&FLOATS).to_string()
+        } else {
+            format!("{}.0", 1 + self.choices.below(11))
+        }
+    }
+
+    /// A finite float constant other than zero: a positive literal, or one subtracted from
+    /// zero, since the kernel has no negative literals.
+    fn nonzero_float(&mut self) -> String {
+        let positive = self.positive_float();
+        if self.choices.chance(1, 3) {
+            format!("(%float.subtract 0.0 {positive})")
+        } else {
+            positive
+        }
+    }
+
+    /// A float constant: zero of either sign, a finite one, or now and then an infinity.
+    fn float_constant(&mut self) -> String {
+        match self.choices.weighted(&[2, 8, 1]) {
+            0 => self.choices.pick(&ZEROS).to_string(),
+            1 => self.nonzero_float(),
+            _ => format!("(%float.divide {} 0.0)", self.nonzero_float()),
+        }
+    }
+
+    /// A call of a helper, which the program then defines.
+    fn helper(&mut self, helper: Helper, argument: String) -> String {
+        if !self.helpers.contains(&helper) {
+            self.helpers.push(helper);
+        }
+        format!("({} {argument})", helper.name())
+    }
+
     /// Distinct literals made by `literal`, up to `count` of them.
     fn distinct_literals(&mut self, count: usize, literal: fn(&mut Self) -> String) -> Vec<String> {
         (0..count).fold(Vec::new(), |literals, _| {
@@ -386,6 +519,7 @@ impl<'a> Generator<'a> {
             nested,
             if showable { 0 } else { nested },
             usize::from(!showable && self.features.laziness),
+            3,
         ];
         match self.choices.weighted(&weights) {
             0 => Type::Integer,
@@ -401,6 +535,7 @@ impl<'a> Generator<'a> {
                 self.record_type(count, depth - 1, showable, Vec::new())
             }
             10 => Type::Delayed,
+            11 => Type::Float,
             _ => Type::function(
                 self.random_type(depth - 1, false),
                 self.random_type(depth - 1, false),
@@ -445,7 +580,7 @@ impl<'a> Generator<'a> {
             return self.leaf(scope, target);
         }
         let candidates = self.candidates(scope, target);
-        let scalar = matches!(target, Type::Integer | Type::String);
+        let scalar = matches!(target, Type::Integer | Type::Float | Type::String);
         // Aborts are rare, since one anywhere in `main` hides the rest of the program
         let weights = [
             12,
@@ -488,6 +623,7 @@ impl<'a> Generator<'a> {
         }
         match target {
             Type::Integer => self.integer_literal(),
+            Type::Float => self.float_constant(),
             Type::String => self.string_literal(),
             Type::List(element) => {
                 if self.choices.chance(1, 3) {
@@ -503,13 +639,18 @@ impl<'a> Generator<'a> {
                     "None".to_owned()
                 }
             }
-            Type::Shape => match self.choices.below(3) {
+            Type::Shape => match self.choices.below(4) {
                 0 => "Dot".to_owned(),
                 1 => format!("(Circle {})", self.integer_literal()),
-                _ => format!(
+                2 => format!(
                     "(Labeled {} {})",
                     self.string_literal(),
                     self.integer_literal()
+                ),
+                _ => format!(
+                    "(Point {} {})",
+                    self.float_constant(),
+                    self.float_constant()
                 ),
             },
             Type::Tree => {
@@ -668,6 +809,7 @@ impl<'a> Generator<'a> {
     fn construction(&mut self, scope: &Scope, target: &Type, depth: usize) -> String {
         match target {
             Type::Integer => self.integer_literal(),
+            Type::Float => self.float_constant(),
             Type::String => self.string_literal(),
             Type::List(element) => match self.choices.below(3) {
                 0 => "%nil".to_owned(),
@@ -749,13 +891,16 @@ impl<'a> Generator<'a> {
         format!("(%lambda {clauses})")
     }
 
-    /// A primitive operation that gives an integer or a string.
+    /// A primitive operation that gives an integer, a float or a string.
     fn primitive(&mut self, scope: &Scope, target: &Type, depth: usize) -> String {
         let below = depth - 1;
         let integer = Type::Integer;
         let string = Type::String;
+        if *target == Type::Float {
+            return self.float_operation(scope, below, false);
+        }
         if *target == Type::String {
-            return match self.choices.weighted(&[3, 2, 2, 2]) {
+            return match self.choices.weighted(&[3, 2, 2, 2, 2]) {
                 0 => {
                     let open = self.expression(scope, &string, below);
                     let closed = self.expression(&scope.closed(), &string, below);
@@ -782,10 +927,11 @@ impl<'a> Generator<'a> {
                         shown.spelling()
                     )
                 }
-                _ => self.slice(scope, below),
+                3 => self.slice(scope, below),
+                _ => self.float_text(scope, below),
             };
         }
-        match self.choices.weighted(&[3, 2, 2, 2, 1, 2, 2]) {
+        match self.choices.weighted(&[3, 2, 2, 2, 1, 2, 2, 2]) {
             0 => format!(
                 "(%integer.add {} {})",
                 self.expression(scope, &integer, below),
@@ -819,6 +965,7 @@ impl<'a> Generator<'a> {
                 "(%string.length {})",
                 self.expression(scope, &string, below)
             ),
+            5 => self.truncation(scope, below),
             _ => {
                 let operation = if self.choices.chance(1, 2) {
                     "%compare"
@@ -826,14 +973,126 @@ impl<'a> Generator<'a> {
                     "%equal"
                 };
                 let compared = self.random_type(1, true);
+                // Equality does not show a NaN's sign, so its floats may be NaNs
+                let operand = |generator: &mut Self| {
+                    if operation == "%equal" && compared == Type::Float {
+                        generator.any_float(scope, below)
+                    } else {
+                        generator.expression(scope, &compared, below)
+                    }
+                };
                 format!(
                     "({operation} (%annotate {} {}) {})",
-                    self.expression(scope, &compared, below),
+                    operand(self),
                     compared.spelling(),
-                    self.expression(scope, &compared, below)
+                    operand(self)
                 )
             }
         }
+    }
+
+    /// A float operation whose operands are expressions of depth `depth`.  One that can give a
+    /// NaN passes its result through `numberOrZero`, unless `raw` says that it may be a NaN,
+    /// and then its operands may be NaNs too.  Arithmetic has an expression on both sides, or a
+    /// finite constant other than zero on one, which keeps a NaN from arising.
+    fn float_operation(&mut self, scope: &Scope, depth: usize, raw: bool) -> String {
+        self.charge(1);
+        let operand = |generator: &mut Self| {
+            if raw {
+                generator.any_float(scope, depth)
+            } else {
+                generator.expression(scope, &Type::Float, depth)
+            }
+        };
+        let checked = |generator: &mut Self, operation: String| {
+            if raw {
+                operation
+            } else {
+                generator.charge(1);
+                generator.helper(Helper::NumberOrZero, operation)
+            }
+        };
+        let operations = [
+            "%float.add",
+            "%float.subtract",
+            "%float.multiply",
+            "%float.divide",
+        ];
+        match self.choices.weighted(&[2, 4, 4, 3, 3, 2]) {
+            0 => format!(
+                "(%float.fromInteger {})",
+                self.expression(scope, &Type::Integer, depth)
+            ),
+            index @ 1..=4 => {
+                let operation = operations[index - 1];
+                match self.choices.below(3) {
+                    0 => {
+                        let left = operand(self);
+                        let right = operand(self);
+                        checked(self, format!("({operation} {left} {right})"))
+                    }
+                    1 => {
+                        let constant = self.nonzero_float();
+                        format!("({operation} {constant} {})", operand(self))
+                    }
+                    _ => {
+                        let left = operand(self);
+                        format!("({operation} {left} {})", self.nonzero_float())
+                    }
+                }
+            }
+            _ => {
+                if self.choices.chance(1, 3) {
+                    format!("(%float.squareRoot {})", self.positive_float())
+                } else {
+                    let root = format!("(%float.squareRoot {})", operand(self));
+                    checked(self, root)
+                }
+            }
+        }
+    }
+
+    /// A float that may be a NaN, for an operand of a primitive whose result does not show a
+    /// NaN's sign.
+    fn any_float(&mut self, scope: &Scope, depth: usize) -> String {
+        // Operation needs depth left for its operands
+        let operation_weight = if depth > 0 { 3 } else { 0 };
+        match self.choices.weighted(&[4, operation_weight, 2]) {
+            0 => self.expression(scope, &Type::Float, depth),
+            1 => self.float_operation(scope, depth - 1, true),
+            _ => self.choices.pick(&NOT_NUMBERS).to_string(),
+        }
+    }
+
+    /// A float as text, by `%float.toString` or by `%show` of a list of floats, which shows no
+    /// NaN's sign, so the floats may be NaNs.
+    fn float_text(&mut self, scope: &Scope, depth: usize) -> String {
+        if self.choices.chance(1, 3) {
+            let count = 1 + self.choices.below(3);
+            let elements = (0..count)
+                .map(|_| self.any_float(scope, depth))
+                .collect::<Vec<_>>();
+            format!(
+                "(%show (%annotate (%list {}) (%list %float)))",
+                elements.join(" ")
+            )
+        } else {
+            format!("(%float.toString {})", self.any_float(scope, depth))
+        }
+    }
+
+    /// The integer part of a float.  With aborts on, the float may be an infinity or a NaN,
+    /// which aborts with the same message in every implementation; otherwise, and mostly even
+    /// then, `finiteOrZero` turns those into zero.
+    fn truncation(&mut self, scope: &Scope, depth: usize) -> String {
+        let float = self.any_float(scope, depth);
+        let checked = if self.features.aborts && self.choices.chance(1, 3) {
+            float
+        } else {
+            self.charge(1);
+            self.helper(Helper::FiniteOrZero, float)
+        };
+        format!("(%float.truncate {checked})")
     }
 
     /// A slice of a string.  With aborts on, the bounds may lie outside it; otherwise the slice

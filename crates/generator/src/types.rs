@@ -8,7 +8,7 @@
 /// The data types at the start of every program.  `Rose` and `Forest` are mutually recursive.
 pub const DATA_TYPES: &str = "\
 (%data Option (a) None (Some a))
-(%data Shape () Dot (Circle %integer) (Labeled %string %integer))
+(%data Shape () Dot (Circle %integer) (Labeled %string %integer) (Point %float %float))
 (%data Tree () Leaf (Node Tree %integer Tree))
 (%data Rose () (Bloom %integer Forest))
 (%data Forest () Empty (Grove Rose Forest))
@@ -26,6 +26,7 @@ pub const LAZY_DATA_TYPE: &str =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
     Integer,
+    Float,
     String,
     List(Box<Type>),
     Option(Box<Type>),
@@ -108,6 +109,7 @@ impl Type {
     pub fn spelling(&self) -> String {
         match self {
             Type::Integer => "%integer".to_owned(),
+            Type::Float => "%float".to_owned(),
             Type::String => "%string".to_owned(),
             Type::List(element) => format!("(%list {})", element.spelling()),
             Type::Option(element) => format!("(Option {})", element.spelling()),
@@ -163,7 +165,7 @@ impl Type {
             Type::Function(parameter, result) => {
                 parameter.contains_structure() || result.contains_structure()
             }
-            Type::Integer | Type::String | Type::Shape | Type::Delayed => false,
+            Type::Integer | Type::Float | Type::String | Type::Shape | Type::Delayed => false,
         }
     }
 
@@ -213,6 +215,7 @@ impl Type {
                 Constructor::new("Dot", Vec::new()),
                 Constructor::new("Circle", vec![Type::Integer]),
                 Constructor::new("Labeled", vec![Type::String, Type::Integer]),
+                Constructor::new("Point", vec![Type::Float, Type::Float]),
             ],
             Type::Tree => vec![
                 Constructor::new("Leaf", Vec::new()),
@@ -228,7 +231,9 @@ impl Type {
                 Constructor::new("Empty", Vec::new()),
                 Constructor::new("Grove", vec![Type::Rose, Type::Forest]).combining(),
             ],
-            Type::Integer | Type::String | Type::Record(_) | Type::Function(_, _) => Vec::new(),
+            Type::Integer | Type::Float | Type::String | Type::Record(_) | Type::Function(_, _) => {
+                Vec::new()
+            }
         }
     }
 }
