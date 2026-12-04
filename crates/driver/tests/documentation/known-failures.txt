@@ -27,7 +27,6 @@ types.md#version-1:3  fails  record types with type members, and so signatures a
 # Mixing surfaces
 
 # Macros
-macros.md#quote-and-unquote:1  fails  unquoteSplice is not implemented
 macros.md#debug:2  fails  the Lisp layer has no ' and , spellings of quote and unquote
 tour.md#macros-in-brief:4  fails  the Lisp layer has no ' and , spellings of quote and unquote
 macros.md#deriving-a-show-function:1  fails  unquoteSplice and Context.sameBinding are not implemented

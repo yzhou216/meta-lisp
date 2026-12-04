@@ -411,7 +411,10 @@ impl<'context> Parser<'context> {
     // Expressions
 
     /// An expression of at least `min` strength.  `cover` is set when the expression starts
-    /// where a hole or group starts, which is where a rule such as `=>` may reinterpret it.
+    /// where a hole or group starts, which is where a rule such as `=>` may reinterpret it.  At
+    /// the strength of an atom, as the last hole of a prefix rule at `level application` reads,
+    /// the expression is one argument of an application: an atom and the rules at `level
+    /// application` after it, such as projection.
     fn expression(
         &self,
         cursor: Cursor,
@@ -426,7 +429,7 @@ impl<'context> Parser<'context> {
             let (left, cursor) = self.postfix_application(left, cursor, mode)?;
             // With mixfix off, as in the Lisp surface, juxtaposition applies only to the
             // contents of a group, so an expression is one item
-            if self.scope().mixfix {
+            if self.scope().mixfix && min != ATOM {
                 self.application(left, cursor, stops, mode)?
             } else {
                 (left, cursor)
@@ -671,7 +674,8 @@ impl<'context> Parser<'context> {
     }
 
     /// Arguments applied to a term by juxtaposition.  A rule that starts with a literal may be
-    /// the last argument, since its last hole takes everything to its right.
+    /// the last argument, since its last hole takes everything to its right, unless it binds
+    /// as tightly as an atom, as a closed rule or a prefix rule at `level application` does.
     fn application(
         &self,
         function: Term,
@@ -696,9 +700,17 @@ impl<'context> Parser<'context> {
                         && !self.continues_expression(token, mode) =>
                 {
                     let (argument, after) = self.prefix(position.clone(), stops, mode)?;
+                    let (argument, after) = if argument.strength == ATOM {
+                        self.postfix_application(argument, after, mode)?
+                    } else {
+                        (argument, after)
+                    };
+                    let last = argument.strength != ATOM;
                     arguments.push(argument.syntax);
                     position = after;
-                    break;
+                    if last {
+                        break;
+                    }
                 }
                 _ => break,
             }
@@ -1439,9 +1451,10 @@ impl<'context> Parser<'context> {
                     _ => self.fail(&cursor, "expected a parenthesized group"),
                 }
             }
+            // One argument, which no rule such as `=>` reinterprets
             other => match Mode::of(other) {
                 Some(mode) => self
-                    .expression(cursor, min, stops, true, mode)
+                    .expression(cursor, min, stops, min != ATOM, mode)
                     .map(|(term, after)| (term.syntax, after)),
                 None => self.created(category, cursor, stops),
             },

@@ -95,10 +95,16 @@ syntax binding "type" typeName:name parameters:name* "=" aliased:type =
 syntax binding "type" typeName:name parameters:name* "=" constructors:("|" constructor:type)+ =
   %data typeName (parameters) (%each constructors constructor)
 
--- Quotation and procedural macros.  A macro is a function from syntax trees to a syntax tree
--- that runs at compile time; it can be used in the modules that import the one defining it.
-syntax expression "quote" body:block = %quote body
-syntax expression level 11 "unquote" body:expression = %unquote body
+-- Quotation.  `quote` and `unquote` each take one operand, as one argument of an application
+-- does, and `quote` also takes an indented block.  A binding line can be quoted in parentheses;
+-- the rule for it comes later and is tried first, so `quote (f x = 1)` is a definition, and
+-- `quote (x : Syntax)` is a signature rather than an annotation.
+syntax expression level application "quote" body:block = %quote body
+syntax expression level application "quote" "(" line:binding ")" = %quote line
+syntax expression level application "unquote" body:expression = %unquote body
+
+-- Procedural macros.  A macro is a function from syntax trees to a syntax tree that runs at
+-- compile time; it can be used in the modules that import the one defining it.
 syntax binding "macro" macroName:name parameters:pattern+ ":" result:type "=" body:block =
   %macro macroName (%lambda (%clause (parameters) body))
 

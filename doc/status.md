@@ -84,7 +84,7 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 15 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 14 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -158,6 +158,19 @@ module the documents do not show.
   mixfix name whose first part it is in every scope, and the resolver does it,
   not the parser.  The trees of `(- a b)` and `a - b` therefore differ until
   resolution.
+- **Prefix rules at `level application`.** A rule that starts with a literal
+  and ends with a hole may have `level application`, which
+  [notation](notation.md#levels) gives only to postfix rules.  Its last hole
+  then reads one argument of an application, an atom with the rules at
+  `level application` after it, and the rule's result is an argument too, so
+  more arguments may follow it.  The prelude's `quote`, `unquote` and
+  `unquoteSplice` use this to take one operand, so `unquote f unquote x` applies
+  one unquoted tree to another.  A closed rule that starts with a literal is an
+  argument in the same way.
+- **Quoted binding lines.** `quote (f x = 1)` quotes a definition: a second
+  `quote` rule reads a binding line in parentheses, and is tried before the
+  expression reading, in which `=` would be a name.  A quoted `(x : T)` is
+  therefore a signature, not an annotation.
 - **Literal-led rules cannot be shadowed by values.** A value named `if` does
   not hide the `if_then_else_` operator.
 - **The open warning is shorter.** An `open` that changes a spelling's fixity
