@@ -162,7 +162,7 @@ impl Pattern {
 }
 
 /// A type as written.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TypeSyntax {
     Name(Identifier),
     Apply(Arc<TypeSyntax>, Arc<[TypeSyntax]>, Option<Span>),

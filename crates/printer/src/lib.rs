@@ -28,7 +28,7 @@ use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_expander::{ExpandedModule, is_macro_function};
 use meta_lisp_kernel::{
     BindingTable, Expression, Fragment, Identifier, Literal, ModuleId, Pattern, Resolution, Target,
-    TypeSyntax,
+    TypeSyntax, TypeTarget,
 };
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxRule, mixfix_elements};
 
@@ -399,6 +399,48 @@ pub(crate) fn canonical(bindings: &BindingTable, identifier: &Identifier) -> Sym
         {
             info.name.clone()
         }
+        _ => identifier.name.clone(),
+    }
+}
+
+/// How the printers spell a type name: as written when formatting, and by `canonical_type`
+/// in a conversion.
+pub(crate) fn type_spelling(
+    bindings: &BindingTable,
+    identifier: &Identifier,
+    mode: Mode,
+) -> Symbol {
+    match mode {
+        Mode::Format => identifier.name.clone(),
+        Mode::Convert => canonical_type(bindings, identifier),
+    }
+}
+
+/// How a type name is spelled where the aliases of the surface it was written in may be
+/// missing.  A name that stands for a type operator, as the Lisp layer's `pair` stands for
+/// `_,_`, is spelled by that operator when exactly one operator refers to the same type at the
+/// same place.  Any other name is spelled as written.
+pub(crate) fn canonical_type(bindings: &BindingTable, identifier: &Identifier) -> Symbol {
+    let meaning = |name: &Symbol| {
+        let candidate = Identifier::new(name.clone(), identifier.scopes.clone(), None);
+        match bindings.resolve_type(&candidate) {
+            Resolution::Found(binding) if binding.target != TypeTarget::Hidden => {
+                Some(binding.target.clone())
+            }
+            _ => None,
+        }
+    };
+    let operators = meaning(&identifier.name)
+        .filter(|_| operator(&identifier.name).is_none())
+        .map(|target| {
+            bindings
+                .type_names()
+                .filter(|name| operator(name).is_some() && meaning(name).as_ref() == Some(&target))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    match operators.as_slice() {
+        [only] => (*only).clone(),
         _ => identifier.name.clone(),
     }
 }

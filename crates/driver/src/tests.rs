@@ -940,6 +940,7 @@ fn standard_programs_convert_to_lisp_and_back() {
         "main = foldLeft (total item => total + item.price) 0 [{ price = 3 }, { price = 4 }]",
         "main = foldLeft _+_ 0 [1, 2, 3]",
         "then = 3\nready = True\nmain = if ready then (then) else 0",
+        "swap : (a, b) → (b, a)\nswap (x, y) = (y, x)\nmain = swap (1, True)",
     ]
     .iter()
     .for_each(|program| assert_round_trip(Surface::Standard, program));
@@ -1044,6 +1045,7 @@ fn lisp_programs_convert_to_standard_and_back() {
         "(define describe (match-lambda (0 \"none\") (n (when (< n 0)) \"negative\") (_ \"many\")))\n(define main (map describe (list 0 (negate 3) 7)))",
         "(define (first list) (match list ((:: x _) x) (Nil 0)))\n(define main (first (list 4 5)))",
         "(define (swap (pair x y)) (pair y x))\n(define main (swap (pair 1 (foldLeft _+_ 0 (list 1 2)))))",
+        "(signature swap (→ (pair a b) (pair b a)))\n(define (swap (pair x y)) (pair y x))\n(define main (swap (pair 1 True)))",
     ]
     .iter()
     .for_each(|program| assert_round_trip(Surface::Lisp, program));

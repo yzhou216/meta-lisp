@@ -124,14 +124,14 @@ pub struct MacroShape {
 }
 
 /// A type alias with its parameters.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AliasDefinition {
     pub parameters: Arc<[Identifier]>,
     pub aliased: TypeSyntax,
 }
 
 /// What a name in the type namespace refers to.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TypeTarget {
     Kernel(KernelType),
     Data(TypeId),
@@ -224,6 +224,11 @@ impl BindingTable {
     /// Every name with a value binding, for diagnostics that suggest one.
     pub fn value_names(&self) -> impl Iterator<Item = &Symbol> {
         self.values.keys()
+    }
+
+    /// Every name with a type binding.
+    pub fn type_names(&self) -> impl Iterator<Item = &Symbol> {
+        self.types.keys()
     }
 }
 

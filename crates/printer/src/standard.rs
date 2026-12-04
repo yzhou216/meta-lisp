@@ -30,8 +30,8 @@ use crate::{
         start_in, with_unplaced,
     },
     cond, grouped, hole_count, is_arrow, is_bindings_record, local_open, operator, print_module,
-    spelling, surface_step, target, unconvertible, without_empty_blocks, written_as_local_open,
-    written_as_value, written_as_where,
+    spelling, surface_step, target, type_spelling, unconvertible, without_empty_blocks,
+    written_as_local_open, written_as_value, written_as_where,
 };
 
 /// Marker of the standard surface's line comments
@@ -354,6 +354,10 @@ impl Printer<'_> {
 
     fn spelling(&self, identifier: &Identifier) -> Symbol {
         spelling(self.bindings, identifier, self.mode)
+    }
+
+    fn type_spelling(&self, identifier: &Identifier) -> Symbol {
+        type_spelling(self.bindings, identifier, self.mode)
     }
 
     /// A name as an expression or a pattern, in parentheses when its spelling is also a
@@ -1671,7 +1675,7 @@ impl Printer<'_> {
 
     fn type_syntax(&self, syntax: &TypeSyntax, position: Position) -> Outcome<String> {
         match syntax {
-            TypeSyntax::Name(name) => Ok(name.name.to_string()),
+            TypeSyntax::Name(name) => Ok(self.type_spelling(name).to_string()),
             TypeSyntax::Apply(head, arguments, _) => match &arguments[..] {
                 [parameter, result] if is_arrow(head) => Ok(wrapped(
                     format!(
@@ -1721,15 +1725,17 @@ impl Printer<'_> {
 
     /// The spelling and fixity of a type operator applied to as many types as it has holes,
     /// such as the pair type `_,_`.
-    fn type_operator<'syntax>(
-        &'syntax self,
-        head: &'syntax TypeSyntax,
+    fn type_operator(
+        &self,
+        head: &TypeSyntax,
         operands: usize,
-    ) -> Option<(&'syntax Symbol, &'syntax Fixity, Vec<MixfixElement>)> {
+    ) -> Option<(Symbol, &Fixity, Vec<MixfixElement>)> {
         match head {
-            TypeSyntax::Name(name) => self
-                .fixity(&name.name, operands)
-                .map(|(fixity, elements)| (&name.name, fixity, elements)),
+            TypeSyntax::Name(name) => {
+                let spelling = self.type_spelling(name);
+                self.fixity(&spelling, operands)
+                    .map(|(fixity, elements)| (spelling.clone(), fixity, elements))
+            }
             _ => None,
         }
     }
@@ -1745,7 +1751,7 @@ impl Printer<'_> {
         let (spelling, fixity, elements) = self
             .type_operator(head, arguments.len())
             .ok_or_else(|| unconvertible("this type", None))?;
-        let is_pair = &**spelling == "_,_";
+        let is_pair = &*spelling == "_,_";
         let strength = Strength::of(fixity);
         let neighbors = match position {
             Position::Operand(neighbors) => neighbors,
@@ -1765,7 +1771,7 @@ impl Printer<'_> {
         };
         let operands = arguments
             .iter()
-            .zip(hole_positions(&elements, strength, spelling, inside))
+            .zip(hole_positions(&elements, strength, &spelling, inside))
             .map(|(argument, position)| self.type_syntax(argument, position))
             .collect::<Outcome<Vec<_>>>()?;
         Ok(wrapped(mixfix(&elements, operands), needs))
