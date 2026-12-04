@@ -64,11 +64,12 @@ fn macro_shape(function: &Syntax) -> Option<MacroShape> {
     if !lambda.is_name("%lambda") || !head.is_name("%clause") {
         return None;
     }
-    let kinds = parameters
-        .as_group()?
-        .iter()
-        .map(macro_parameter)
-        .collect::<Vec<_>>();
+    // Parentheses around one pattern only group it, so `((%annotate rest (List Syntax)))`
+    // reads as the one annotated pattern
+    let kinds = match parameters.as_group()? {
+        [head, ..] if head.is_name("%annotate") => vec![macro_parameter(parameters)],
+        items => items.iter().map(macro_parameter).collect::<Vec<_>>(),
+    };
     let last = kinds.len().saturating_sub(1);
     let placed = kinds.iter().enumerate().all(|(index, kind)| match kind {
         MacroParameter::Context => index == 0,
@@ -452,6 +453,9 @@ impl Module<'_> {
             if self.is_program_macro(&line.syntax, &state) {
                 state = state.with_macro_call(line.syntax.span.as_ref().or(line.span.as_ref()));
             }
+            if uses_program_rule(&line.syntax, &state) {
+                state = state.with_rule_use(line.span.as_ref().or(line.syntax.span.as_ref()));
+            }
             let calls_macro = self.head_macro(&line.syntax, &state).is_some();
             let call_span = line.syntax.span.clone().or_else(|| line.span.clone());
             let line = NextLine {
@@ -591,12 +595,49 @@ impl Module<'_> {
     }
 
     fn resolve_form(&self, syntax: &Syntax, state: &State) -> Option<KernelForm> {
-        let name = identifier(syntax)?;
-        match state.bindings.resolve(&name) {
-            Resolution::Found(Binding {
-                target: Target::Form(form),
-                ..
-            }) => Some(*form),
+        match self.head_target(syntax, state)? {
+            Target::Form(form) => Some(form),
+            _ => None,
+        }
+    }
+
+    /// What the head of a group refers to: a name's binding, or the field of a module known at
+    /// compile time that a qualified name such as `Form.clause` projects, since a form or a
+    /// macro can be a field of a module as well as a name.
+    fn head_target(&self, syntax: &Syntax, state: &State) -> Option<Target> {
+        match (identifier(syntax), syntax.as_group()) {
+            (Some(name), _) => match state.bindings.resolve(&name) {
+                Resolution::Found(binding) => Some(binding.target.clone()),
+                _ => None,
+            },
+            (None, Some([field, module, label])) => {
+                let is_field = matches!(
+                    identifier(field).map(|field| state.bindings.resolve(&field)),
+                    Some(Resolution::Found(Binding {
+                        target: Target::Form(KernelForm::Field),
+                        ..
+                    }))
+                );
+                let module = match state.bindings.resolve(&identifier(module)?) {
+                    Resolution::Found(Binding {
+                        target: Target::Module(id),
+                        ..
+                    }) if is_field => id.clone(),
+                    _ => return None,
+                };
+                let label = label.as_name()?;
+                let exports = self
+                    .loader
+                    .load(&module, &self.id, syntax.span.clone())
+                    .ok()?;
+                exports
+                    .values
+                    .iter()
+                    .rev()
+                    .find(|(name, _)| name == label)
+                    .map(|(_, target)| target.clone())
+                    .filter(|target| matches!(target, Target::Form(_) | Target::Macro { .. }))
+            }
             _ => None,
         }
     }
@@ -769,17 +810,12 @@ impl Module<'_> {
         syntax: &Syntax,
         state: &State,
     ) -> Option<(ModuleId, meta_lisp_kernel::VariableId, MacroShape)> {
-        let head = identifier(syntax.as_group()?.first()?)?;
-        match state.bindings.resolve(&head) {
-            Resolution::Found(Binding {
-                target:
-                    Target::Macro {
-                        module,
-                        function,
-                        shape,
-                    },
-                ..
-            }) => Some((module.clone(), *function, *shape)),
+        match self.head_target(syntax.as_group()?.first()?, state)? {
+            Target::Macro {
+                module,
+                function,
+                shape,
+            } => Some((module, function, shape)),
             _ => None,
         }
     }
@@ -883,13 +919,14 @@ impl Module<'_> {
         }
         let introduction = path.child(("macro", depth)).scope("introduction");
         // An indented group after the call is one argument, the tree of its line, or the block
-        // form of its lines
+        // form of its lines; a group of bindings that a rule's `bindings` hole read stays a
+        // block, which the macro can put where bindings go
         let items = syntax
             .as_group()
             .expect("a macro call is a group")
             .iter()
             .map(|item| match &item.kind {
-                SyntaxKind::Block(block) => {
+                SyntaxKind::Block(block) if !block.bindings_only => {
                     self.quoted_block(block, &item.scopes, &kernel_scopes(state), state)
                 }
                 _ => Ok(item.clone()),
@@ -2061,8 +2098,12 @@ impl Module<'_> {
                 ))
             }
             (KernelForm::Quote, [head, item]) => {
-                let (template, unquoted) =
-                    self.unquotes(item, &head.scopes, &state, 0, Vec::new())?;
+                // A qualified head such as `Form.quote` has no scopes of its own
+                let kernel = match head.as_name() {
+                    Some(_) => head.scopes.clone(),
+                    None => kernel_scopes(&state),
+                };
+                let (template, unquoted) = self.unquotes(item, &kernel, &state, 0, Vec::new())?;
                 let (splices, state) = unquoted.iter().enumerate().try_fold(
                     (Vec::new(), state),
                     |(splices, state), (index, expression)| {
@@ -2322,6 +2363,8 @@ impl Module<'_> {
 
     /// `(%clause (pattern ...) [(%when expression pattern)] body)`.
     fn clause(&self, syntax: &Syntax, state: State, path: Path) -> Outcome<(Clause, State)> {
+        // A clause can be a macro call, as `Form.clause` is
+        let syntax = &self.expand_macros(syntax.clone(), &state, path.child("clause"), &[])?;
         let items = group_items(syntax);
         if self.head_form(syntax, &state) != Some(KernelForm::Clause) {
             return Err(error(
@@ -2564,6 +2607,25 @@ impl Module<'_> {
 }
 
 /// The scopes on the first name of a tree, which `open` gives the names it brings in.
+/// Whether a syntax rule of the program built part of a line, as the introduction scope of one
+/// of its uses on a name of the line shows.  The printers find such a rule by its introduced
+/// names in the kernel terms too, but a rule whose template builds shared forms, such as
+/// `Form.lambda`, leaves none there.
+fn uses_program_rule(syntax: &Syntax, state: &State) -> bool {
+    match &syntax.kind {
+        SyntaxKind::Name(_) => syntax.span.as_ref().is_some_and(|span| {
+            state
+                .notation
+                .rules
+                .iter()
+                .filter(|rule| !rule.is_bundled())
+                .any(|rule| syntax.scopes.contains(rule.introduction(span)))
+        }),
+        SyntaxKind::Group(items) => items.iter().any(|item| uses_program_rule(item, state)),
+        _ => false,
+    }
+}
+
 /// The scopes where the kernel's forms are bound, as the block form of a macro's block
 /// argument needs for its `%let`.
 fn kernel_scopes(state: &State) -> ScopeSet {

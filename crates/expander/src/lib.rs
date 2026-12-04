@@ -152,6 +152,8 @@ pub struct ExpandedModule {
     /// Where the module calls macros.  A printer cannot print an expansion in place of its
     /// call, since the expansion's names mean what they meant in the macro's module.
     pub macro_calls: Vec<Span>,
+    /// The lines that use a syntax rule of the program, which a printer keeps as written
+    pub rule_uses: Vec<Span>,
     /// Problems worth reporting that did not stop the module from expanding
     pub warnings: Vec<Diagnostic>,
 }
@@ -201,6 +203,9 @@ pub(crate) struct State {
     /// Where the calls expanded so far of macros outside the bundled library are, which the
     /// printers keep as written
     pub(crate) macro_calls: Vector<Span>,
+    /// The lines read so far that use a syntax rule of the program, which the printers keep as
+    /// written
+    pub(crate) rule_uses: Vector<Span>,
     /// Problems worth reporting that do not stop the module from compiling
     pub(crate) warnings: Vector<Diagnostic>,
     /// The bindings made so far at the top level of the module, which its interface keeps
@@ -237,6 +242,14 @@ impl State {
     pub(crate) fn with_macro_call(self, span: Option<&Span>) -> State {
         State {
             macro_calls: self.macro_calls.clone() + span.into_iter().cloned().collect(),
+            ..self
+        }
+    }
+
+    /// This state with one more line that uses a syntax rule of the program recorded.
+    pub(crate) fn with_rule_use(self, span: Option<&Span>) -> State {
+        State {
+            rule_uses: self.rule_uses.clone() + span.into_iter().cloned().collect(),
             ..self
         }
     }
@@ -337,6 +350,7 @@ pub fn expand_module(
             Starting::Prelude(prelude) => Vector::unit(prelude.id.clone()),
         },
         macro_calls: Vector::new(),
+        rule_uses: Vector::new(),
         warnings: Vector::new(),
         module_bindings: Vector::unit(ModuleBinding::Exports {
             module: starting_exports.id.clone(),
@@ -362,6 +376,7 @@ pub fn expand_module(
         notation,
         module_bindings: state.module_bindings.into_iter().collect(),
         macro_calls: state.macro_calls.into_iter().collect(),
+        rule_uses: state.rule_uses.into_iter().collect(),
         warnings: state.warnings.into_iter().collect(),
     })
 }

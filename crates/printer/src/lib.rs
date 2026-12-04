@@ -701,6 +701,12 @@ pub(crate) fn print_module<P: Clone>(
         Unit::Body(body) => introducing_rule(body, &rules),
         Unit::Fragment(_) => None,
     };
+    // A line that uses a syntax rule of the program, which a rule that builds shared forms
+    // shows only by the names of its use before expansion
+    let rule_use = |index: usize| {
+        extent(index)?;
+        module.rule_uses.iter().find(|line| within(index, line))
+    };
     // An item follows a blank line where the source has one before it or its comments
     let separated = |index: usize, first: Option<usize>| {
         first
@@ -731,7 +737,8 @@ pub(crate) fn print_module<P: Clone>(
                     if switched
                         || is_raw(index)
                         || macro_call(index).is_some()
-                        || rule_name(index).is_some() =>
+                        || rule_name(index).is_some()
+                        || rule_use(index).is_some() =>
                 {
                     (as_written(index), true)
                 }
@@ -764,6 +771,16 @@ pub(crate) fn print_module<P: Clone>(
                             .at_optional(origins[index].map(|origin| {
                                 Span::new(module.source.clone(), origin.start, origin.start)
                             })),
+                        ));
+                    }
+                    (None, None) if rule_use(index).is_some() => {
+                        return Err(Box::new(
+                            Diagnostic::error(
+                                "convert-rule",
+                                "conversion cannot print what a syntax rule of the program builds \
+                                 in another surface yet",
+                            )
+                            .at_optional(rule_use(index).cloned()),
                         ));
                     }
                     (None, None) => (print(&printer, *unit, &placed.inner[index])?, false),
