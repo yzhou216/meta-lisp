@@ -21,8 +21,8 @@ use std::{
 
 use meta_lisp_diagnostics::{Diagnostic, Outcome, Span};
 use meta_lisp_kernel::{
-    Binding, BindingTable, Expression, Fragment, Identifier, ModuleId, Resolution, Target,
-    VariableId,
+    Binding, BindingTable, Expression, Fragment, Identifier, KERNEL_MODULE, ModuleId, Resolution,
+    Target, VariableId, kernel_values,
 };
 use meta_lisp_tree::Symbol;
 
@@ -43,6 +43,36 @@ trait BoxedNote {
 impl BoxedNote for Box<Diagnostic> {
     fn with_note_boxed(self, note: &str) -> Self {
         Box::new((*self).with_note(note))
+    }
+}
+
+/// A module as a value: its record.  The kernel module has no code of its own, so its record
+/// is built where it is used, from the kernel names that have a value.  A primitive of a record
+/// such as `%integer` is a field of that record, not of the kernel module.
+fn module_term(id: &ModuleId, span: &Option<Span>) -> Term {
+    if **id == *KERNEL_MODULE {
+        Term::Record {
+            fields: kernel_values()
+                .into_iter()
+                .filter(|(_, target)| {
+                    !matches!(target, Target::Primitive(primitive) if primitive.record_field().is_some())
+                })
+                .filter_map(|(name, target)| kernel_value(&target, span).map(|term| (name, term)))
+                .collect(),
+            span: span.clone(),
+        }
+    } else {
+        Term::Module(id.clone())
+    }
+}
+
+/// The value of a kernel name, or `None` for a kernel form, which has none.
+fn kernel_value(target: &Target, span: &Option<Span>) -> Option<Term> {
+    match target {
+        Target::Primitive(primitive) => Some(Term::Primitive(*primitive, span.clone())),
+        Target::PrimitiveRecord(record) => Some(Term::PrimitiveRecord(*record)),
+        Target::Constructor(info) => Some(Term::Constructor(info.clone(), span.clone())),
+        _ => None,
     }
 }
 
@@ -193,7 +223,7 @@ impl Context {
                 Target::Constructor(info) => Ok(Term::Constructor(info.clone(), span)),
                 Target::Primitive(primitive) => Ok(Term::Primitive(*primitive, span)),
                 Target::PrimitiveRecord(record) => Ok(Term::PrimitiveRecord(*record)),
-                Target::Module(id) => Ok(Term::Module(id.clone())),
+                Target::Module(id) => Ok(module_term(id, &span)),
                 Target::ModuleField(module, field) => Ok(Term::Field {
                     record: Arc::new(Term::Module(module.clone())),
                     label: field.clone(),
@@ -266,11 +296,14 @@ impl Context {
                 record,
                 label,
                 span,
-            } => Ok(Term::Field {
-                record: Arc::new(self.resolve(record)?),
-                label: label.name.clone(),
-                span: span.clone(),
-            }),
+            } => match self.kernel_field(record, &label.name, span) {
+                Some(term) => Ok(term),
+                None => Ok(Term::Field {
+                    record: Arc::new(self.resolve(record)?),
+                    label: label.name.clone(),
+                    span: span.clone(),
+                }),
+            },
             Expression::Update {
                 record,
                 fields,
@@ -301,11 +334,40 @@ impl Context {
                     .collect::<Outcome<_>>()?,
                 span: span.clone(),
             }),
-            Expression::Import { module, .. } => Ok(Term::Module(module.clone())),
+            Expression::Import { module, span, .. } => Ok(module_term(module, span)),
             Expression::Constructor(info, span) => {
                 Ok(Term::Constructor(info.clone(), span.clone()))
             }
         }
+    }
+
+    /// A field of the kernel module, as `Kernel.%integer` reaches it, which is the kernel's
+    /// value itself rather than a projection from the module's record.
+    fn kernel_field(
+        &self,
+        record: &Expression,
+        label: &Symbol,
+        span: &Option<Span>,
+    ) -> Option<Term> {
+        let is_kernel = match record {
+            Expression::Name(name) => matches!(
+                self.bindings.resolve(name),
+                Resolution::Found(Binding {
+                    target: Target::Module(id),
+                    ..
+                }) if **id == *KERNEL_MODULE
+            ),
+            Expression::Import { module, .. } => **module == *KERNEL_MODULE,
+            _ => false,
+        };
+        is_kernel
+            .then(|| {
+                kernel_values()
+                    .into_iter()
+                    .find(|(name, _)| name == label)
+                    .and_then(|(_, target)| kernel_value(&target, span))
+            })
+            .flatten()
     }
 
     fn fields(&self, fields: &[(Identifier, Expression)]) -> Outcome<Arc<[(Symbol, Term)]>> {

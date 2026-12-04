@@ -53,7 +53,7 @@ use crate::{
 };
 
 /// The module that kernel names come from, which a module may import but which has no code.
-const KERNEL: &str = "kernel";
+const KERNEL: &str = meta_lisp_kernel::KERNEL_MODULE;
 
 /// Where source text comes from.
 pub trait Sources: Sync {

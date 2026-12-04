@@ -23,6 +23,34 @@ use crate::{
 /// A module, named by the canonical path the driver gives it.
 pub type ModuleId = Symbol;
 
+/// The module that `import "kernel"` returns, which holds every kernel name.
+pub const KERNEL_MODULE: &str = "kernel";
+
+/// The kernel's names in the value namespace, with what each refers to: the forms, the
+/// primitives, the records of primitives such as `%integer`, and the constructors.
+pub fn kernel_values() -> Vec<(Symbol, Target)> {
+    let forms = KernelForm::ALL
+        .into_iter()
+        .map(|form| (Symbol::from(form.name()), Target::Form(form)));
+    let primitives = Primitive::ALL
+        .into_iter()
+        .map(|primitive| (Symbol::from(primitive.name()), Target::Primitive(primitive)));
+    let records = [KernelType::Integer, KernelType::Float, KernelType::String]
+        .into_iter()
+        .map(|record| (Symbol::from(record.name()), Target::PrimitiveRecord(record)));
+    let constructors = KernelConstructor::ALL.into_iter().map(|constructor| {
+        (
+            Symbol::from(constructor.name()),
+            Target::Constructor(Arc::new(ConstructorInfo::kernel(constructor))),
+        )
+    });
+    forms
+        .chain(primitives)
+        .chain(records)
+        .chain(constructors)
+        .collect()
+}
+
 /// A variable, named by a hash of the place that binds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct VariableId(pub u64);

@@ -15,8 +15,8 @@ use std::{hash::Hash, sync::Arc};
 use imbl::Vector;
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_kernel::{
-    Binding, BindingTable, ConstructorInfo, Expression, KernelConstructor, KernelForm, KernelType,
-    ModuleId, Primitive, Target, TypeTarget,
+    Binding, BindingTable, Expression, KERNEL_MODULE, KernelType, ModuleId, Target, TypeTarget,
+    kernel_values,
 };
 use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol};
 use serde::{Deserialize, Serialize};
@@ -240,7 +240,6 @@ impl State {
     }
 }
 
-/// The module that kernel names come from, which `import "kernel"` returns.
 /// The name of the hidden function that a macro definition binds, which runs the macro.
 pub fn macro_function_name(macro_name: &str) -> String {
     format!("{MACRO_FUNCTION}{macro_name}")
@@ -253,33 +252,15 @@ pub fn is_macro_function(name: &str) -> bool {
 
 const MACRO_FUNCTION: &str = "%macro:";
 
+/// The module that kernel names come from, which `import "kernel"` returns.
 pub fn kernel_exports() -> ModuleExports {
-    let forms = KernelForm::ALL
-        .into_iter()
-        .map(|form| (Symbol::from(form.name()), Target::Form(form)));
-    let primitives = Primitive::ALL
-        .into_iter()
-        .map(|primitive| (Symbol::from(primitive.name()), Target::Primitive(primitive)));
-    let records = [KernelType::Integer, KernelType::Float, KernelType::String]
-        .into_iter()
-        .map(|record| (Symbol::from(record.name()), Target::PrimitiveRecord(record)));
-    let constructors = KernelConstructor::ALL.into_iter().map(|constructor| {
-        (
-            Symbol::from(constructor.name()),
-            Target::Constructor(Arc::new(ConstructorInfo::kernel(constructor))),
-        )
-    });
     let types = KernelType::ALL
         .into_iter()
         .map(|kernel| (Symbol::from(kernel.name()), TypeTarget::Kernel(kernel)))
         .collect();
     ModuleExports {
-        id: Symbol::from("kernel"),
-        values: forms
-            .chain(primitives)
-            .chain(records)
-            .chain(constructors)
-            .collect(),
+        id: Symbol::from(KERNEL_MODULE),
+        values: kernel_values(),
         types,
         notation: Vec::new(),
         bindings: BindingTable::new(),

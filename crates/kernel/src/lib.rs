@@ -11,8 +11,8 @@ mod print;
 mod terms;
 
 pub use bindings::{
-    AliasDefinition, Binding, BindingTable, ConstructorId, ConstructorInfo, MacroShape, ModuleId,
-    Resolution, Target, TypeId, TypeTarget, VariableId,
+    AliasDefinition, Binding, BindingTable, ConstructorId, ConstructorInfo, KERNEL_MODULE,
+    MacroShape, ModuleId, Resolution, Target, TypeId, TypeTarget, VariableId, kernel_values,
 };
 pub use forms::{KernelConstructor, KernelForm, KernelType, Primitive};
 pub use terms::{

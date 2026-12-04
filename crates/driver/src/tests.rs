@@ -364,6 +364,23 @@ main = Counting.size (Counting.twice (Counting.Next Counting.Zero))";
 }
 
 #[test]
+fn the_kernel_module_is_a_record() {
+    let program = "Kernel = import \"kernel\"
+three = Kernel.%integer.add 1 2
+shown = (Kernel.%show (Kernel.%cons 1 Kernel.%nil) : String)
+
+main = (three, shown, (import \"kernel\").%integer.multiply 2 3)";
+    assert_eq!(standard(program), "(3, (\"[1]\", 6))");
+    // The module as a value, as a block that opens it would pass it on
+    let program = "Kernel = import \"kernel\"
+add = Kernel.%integer.add
+kernel = Kernel
+
+main = (add 1 2, kernel.%string.length \"four\")";
+    assert_eq!(standard(program), "(3, 4)");
+}
+
+#[test]
 fn where_takes_no_notation_or_other_steps() {
     // Notation applies to the text after it, and the body of `where` comes before it
     let fixity = "weighted a b c = a + b * c
