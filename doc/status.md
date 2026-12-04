@@ -805,8 +805,8 @@ constructed values.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 62
-  modules, 49 check, every library module among them; `mlisp` rejects 13, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 66
+  modules, 53 check, every library module among them; `mlisp` rejects 13, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.

@@ -1,0 +1,29 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- Macros that splice a list of trees, read where a tree is, and expand a declaration into
+-- several lines after asking what its head means at the call.
+
+-- A call with its arguments in reverse order
+macro backwards (function : Syntax) (arguments : List Syntax) : Syntax =
+  quote (unquote function unquoteSplice (reverse arguments))
+
+-- Where the argument starts in the source
+macro place (expression : Syntax) : Syntax = Syntax.text (Syntax.location expression)
+
+-- A data declaration, and the number of its constructors under the name `count` and the type's
+macro counted (context : Context) (declaration : Syntax) : Syntax = match declaration
+  | Group (head ∷ header ∷ constructors) when Context.sameBinding context head (Syntax.name "type") ⇒
+      counter context declaration header constructors
+  | _ ⇒ Syntax.reject declaration "counted expects a type declaration"
+
+counter context declaration header constructors =
+  name = Syntax.introduceAtUseSite context (Syntax.name ("count" ⧺ Syntax.render (nameOf header)))
+  quote
+    unquote declaration
+    unquote name = unquote (Syntax.integer (length constructors))
+
+nameOf header = match header
+  | Group (name ∷ _) ⇒ name
+  | name ⇒ name

@@ -1,0 +1,8 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/macros/features/main.mlisp
+---
+status: Some(0)
+stdout:
+(9, ("main.mlisp:12:41", 4))
