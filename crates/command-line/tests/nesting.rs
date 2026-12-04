@@ -147,15 +147,15 @@ fn nested_lisp_forms_run() {
     assert_eq!(source.mlisp(&["run"]), format!("{DEPTH}\n"));
 }
 
-/// How long each of the programs below may take.  An optimized build ran each in about two
-/// seconds or less on a loaded machine, and the code before they were made quick took between
-/// 11 and 27 seconds for each, so the limit sits well clear of both.  The timed tests are left
-/// out of a debug build, whose code runs about ten times slower and whose stack frames are too
-/// large for a sum of 60,000 terms even on the tool's thread; `nix flake check` runs them.
+/// How long each of the programs below may take.  An optimized build ran each in 3.5 seconds or
+/// less, and the code before they were made quick took about 12 seconds for each on the same
+/// machine, so the limit sits clear of both.  The timed tests are left out of a debug build,
+/// whose code runs about ten times slower and whose stack frames are too large for a sum of
+/// 60,000 terms even on the tool's thread; `nix flake check` runs them.
 const LIMIT: Duration = Duration::from_secs(8);
 
 /// Each macro call once copied its arguments and its result, so every call nested inside it
-/// was copied once more: 5,000 levels took 16 seconds and 3.4 GB.
+/// was copied once more: 5,000 levels took 12 seconds and 3.4 GB.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "sized for an optimized build")]
 fn nested_macro_calls_take_time_linear_in_their_depth() {
@@ -164,7 +164,7 @@ fn nested_macro_calls_take_time_linear_in_their_depth() {
 }
 
 /// The resolver and the type checker once copied the list of variables a term uses at each
-/// level of the term: a sum of 50,000 terms took 13 seconds.
+/// level of the term: a sum of 60,000 terms took 12 seconds.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "sized for an optimized build")]
 fn long_sums_take_time_linear_in_their_length() {
@@ -177,11 +177,11 @@ fn long_sums_take_time_linear_in_their_length() {
 /// A line that continues the one above is read again with it, to see whether the joined line
 /// has become a complete binding, so a chain of n `else` lines is read n times.  That stays,
 /// but each reading once went through every rule for every token and kept every earlier
-/// reading: 1,000 branches took 12 to 27 seconds and 600 MB.
+/// reading: 1,200 branches took 12 seconds, and 1,000 took 600 MB.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "sized for an optimized build")]
 fn else_if_chains_stay_quick() {
-    let branches = 1_000;
+    let branches = 1_200;
     let lines: Vec<String> = std::iter::once(format!("  if score ≥ {branches} then {branches}"))
         .chain(
             (1..branches)
