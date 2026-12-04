@@ -12,6 +12,6 @@ recursive-value
  6 │ -- own value before it has one.
  7 │ ones = 1 ∷ ones
    · ───────┬───────
-   ·        ╰── a value can refer to itself only from inside a function, as in `stream = Cons 1 (_ => stream)`
+   ·        ╰── evaluation is strict, so only functions may refer to themselves or to each other in a cycle
  8 │
    ╰────

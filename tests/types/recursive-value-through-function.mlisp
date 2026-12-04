@@ -1,0 +1,11 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- `total` calls `sum`, which reads `total`, so `total` would be needed before it exists, though
+-- the reference to it is inside a function.
+total = sum 3
+
+sum n = total + n
+
+main = total

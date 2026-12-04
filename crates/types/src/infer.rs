@@ -12,7 +12,10 @@ use meta_lisp_kernel::{
     BindingTable, ConstructorId, DataDeclaration, KernelType, Literal, ModuleId, Primitive,
     Resolution, TypeId, TypeTarget, VariableId,
 };
-use meta_lisp_resolver::{Clause, Definition, Group, Guard, Lambda, Pattern, Term};
+use meta_lisp_resolver::{
+    Clause, Definition, Group, Guard, Lambda, Pattern, Term, placement_order, references,
+    strongly_connected,
+};
 use meta_lisp_tree::{Symbol, Syntax, SyntaxKind, serialization::sorted_map};
 use serde::{Deserialize, Serialize};
 
@@ -1505,65 +1508,6 @@ fn with_list_splices(template: &Syntax, lists: &[bool]) -> Syntax {
     }
 }
 
-/// Every variable a term refers to, inside lambdas too.
-fn references(term: &Term) -> Vec<VariableId> {
-    references_after(Vec::new(), term)
-}
-
-/// The variables found so far followed by every variable a term refers to.  One list is
-/// passed through the whole term, so a deeply nested term takes time linear in its size
-/// rather than copying the list at each level.
-fn references_after(found: Vec<VariableId>, term: &Term) -> Vec<VariableId> {
-    let fields_after = |found, fields: &[(Symbol, Term)]| {
-        fields
-            .iter()
-            .fold(found, |found, (_, value)| references_after(found, value))
-    };
-    match term {
-        Term::Variable { id, .. } => {
-            let mut found = found;
-            found.push(*id);
-            found
-        }
-        Term::Constructor(..)
-        | Term::Primitive(..)
-        | Term::PrimitiveRecord(_)
-        | Term::Module(_)
-        | Term::Literal(..) => found,
-        Term::Quote { splices, .. } => splices.iter().fold(found, references_after),
-        Term::Apply {
-            function,
-            arguments,
-            ..
-        } => arguments
-            .iter()
-            .fold(references_after(found, function), references_after),
-        Term::Lambda(lambda) => lambda.clauses.iter().fold(found, |found, clause| {
-            let found = clause.guard.iter().fold(found, |found, guard| {
-                references_after(found, &guard.expression)
-            });
-            references_after(found, &clause.body)
-        }),
-        Term::Let { groups, body } => {
-            let found = groups
-                .iter()
-                .flat_map(|group| group.functions.iter().chain(group.values.iter()))
-                .fold(found, |found, definition| {
-                    references_after(found, &definition.value)
-                });
-            references_after(found, body)
-        }
-        Term::Record { fields, .. } => fields_after(found, fields),
-        Term::Field { record, .. } => references_after(found, record),
-        Term::Update { record, fields, .. } => {
-            fields_after(references_after(found, record), fields)
-        }
-        Term::Annotate { term, .. } | Term::Delay(term) | Term::Force(term) => {
-            references_after(found, term)
-        }
-    }
-}
-
 /// The definitions of a group split into strongly connected components of their dependencies,
 /// each after the components it depends on.  A use of a definition with a signature is not a
 /// dependency, since the signature already gives its type.  The members of a component keep
@@ -1612,7 +1556,7 @@ fn dependency_components<'group>(
                 .collect()
         })
         .collect();
-    meta_lisp_resolver::placement_order(&needs)
+    placement_order(&needs)
         .into_iter()
         .map(|component| {
             components[component]
@@ -1621,90 +1565,6 @@ fn dependency_components<'group>(
                 .collect()
         })
         .collect()
-}
-
-/// The strongly connected components of a graph whose nodes are positions, given the
-/// successors of each, by Tarjan's algorithm.  Each component lists its nodes in increasing
-/// order, and the components come in the order of their first nodes.  The search keeps its own
-/// stack of nodes to return to, so a long chain of dependencies cannot overflow the thread's.
-fn strongly_connected(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    /// What the search knows of a node it has reached.
-    #[derive(Clone, Copy)]
-    struct Visit {
-        /// When the search reached the node
-        order: usize,
-        /// The earliest node still open that the node reaches
-        lowest: usize,
-        open: bool,
-    }
-    let mut visits: Vec<Option<Visit>> = vec![None; successors.len()];
-    let mut open: Vec<usize> = Vec::new();
-    let mut components: Vec<Vec<usize>> = Vec::new();
-    let mut reached = 0;
-    (0..successors.len()).for_each(|root| {
-        if visits[root].is_some() {
-            return;
-        }
-        // Nodes being searched, each with the position of its next successor to follow
-        let mut path: Vec<(usize, usize)> = Vec::new();
-        let mut enter = |node: usize, visits: &mut Vec<Option<Visit>>, open: &mut Vec<usize>| {
-            visits[node] = Some(Visit {
-                order: reached,
-                lowest: reached,
-                open: true,
-            });
-            reached += 1;
-            open.push(node);
-        };
-        enter(root, &mut visits, &mut open);
-        path.push((root, 0));
-        while let Some(&(node, next)) = path.last() {
-            match successors[node].get(next) {
-                Some(&successor) => {
-                    path.last_mut().expect("the path is not empty").1 += 1;
-                    match visits[successor] {
-                        None => {
-                            enter(successor, &mut visits, &mut open);
-                            path.push((successor, 0));
-                        }
-                        Some(visit) if visit.open => {
-                            let current = visits[node]
-                                .as_mut()
-                                .expect("a node on the path is visited");
-                            current.lowest = current.lowest.min(visit.order);
-                        }
-                        Some(_) => {}
-                    }
-                }
-                None => {
-                    path.pop();
-                    let visit = visits[node].expect("a node on the path is visited");
-                    if let Some(&(parent, _)) = path.last() {
-                        let above = visits[parent]
-                            .as_mut()
-                            .expect("a node on the path is visited");
-                        above.lowest = above.lowest.min(visit.lowest);
-                    }
-                    if visit.lowest == visit.order {
-                        let start = open
-                            .iter()
-                            .rposition(|member| *member == node)
-                            .expect("an open node is on the stack");
-                        let mut component: Vec<usize> = open.split_off(start);
-                        component.iter().for_each(|member| {
-                            if let Some(visit) = visits[*member].as_mut() {
-                                visit.open = false;
-                            }
-                        });
-                        component.sort_unstable();
-                        components.push(component);
-                    }
-                }
-            }
-        }
-    });
-    components.sort_by_key(|component| component[0]);
-    components
 }
 
 fn literal_type(literal: &Literal) -> Type {
@@ -1733,31 +1593,5 @@ fn admits_equality(type_: &Type, admission: &Admission) -> bool {
             .fields
             .values()
             .all(|field| admits_equality(field, admission)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn components_come_in_the_order_of_their_first_nodes() {
-        let successors = [vec![3], vec![2], vec![1, 3], vec![0], vec![4], vec![]];
-        assert_eq!(
-            strongly_connected(&successors),
-            [vec![0, 3], vec![1, 2], vec![4], vec![5]]
-        );
-    }
-
-    #[test]
-    fn a_long_chain_does_not_overflow_the_stack() {
-        let nodes = 200_000;
-        let chain: Vec<Vec<usize>> = (0..nodes)
-            .map(|node| (node + 1..nodes).take(1).collect())
-            .collect();
-        let components = strongly_connected(&chain);
-        assert_eq!(components.len(), nodes);
-        let cycle: Vec<Vec<usize>> = (0..nodes).map(|node| vec![(node + 1) % nodes]).collect();
-        assert_eq!(strongly_connected(&cycle), [(0..nodes).collect::<Vec<_>>()]);
     }
 }

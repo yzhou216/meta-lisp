@@ -1,0 +1,18 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/types/recursive-value-through-function.mlisp
+---
+status: Some(1)
+stderr:
+recursive-value
+
+  error: `total` needs its own value to be computed, so it has none
+   ╭─[recursive-value-through-function.mlisp:7:1]
+ 6 │ -- the reference to it is inside a function.
+ 7 │ total = sum 3
+   · ──────┬──────
+   ·       ╰─┤ `total` refers to `sum`, which refers to `total`
+   ·         │ evaluation is strict, so only functions may refer to themselves or to each other in a cycle
+ 8 │
+   ╰────

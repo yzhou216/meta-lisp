@@ -1,0 +1,14 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A lazy field delays its argument, but a value still cannot be needed to compute itself:
+-- forcing the field of `later` would call `inside`, which forces the same field again.
+type Later a = | Later (Lazy a)
+
+later = Later (inside 0)
+
+inside _ = match later
+  | Later value ⇒ value
+
+main = inside 0

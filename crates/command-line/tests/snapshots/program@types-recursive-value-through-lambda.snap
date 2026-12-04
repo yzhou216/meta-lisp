@@ -1,0 +1,17 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/types/recursive-value-through-lambda.mlisp
+---
+status: Some(1)
+stderr:
+recursive-value
+
+  error: `ones` needs its own value to be computed, so it has none
+    ╭─[recursive-value-through-lambda.mlisp:9:1]
+  8 │
+  9 │ ones = More 1 (_ ⇒ ones)
+    · ────────────┬───────────
+    ·             ╰── evaluation is strict, so only functions may refer to themselves or to each other in a cycle
+ 10 │
+    ╰────

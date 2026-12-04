@@ -550,11 +550,13 @@ fn a_starting_scope_made_of_several_modules_is_made_once() {
 }
 
 #[test]
-fn a_function_sees_the_values_of_its_block_computed_before_the_call() {
+fn a_value_is_computed_after_the_values_that_its_functions_read() {
     let early = "after x = (| _ => later)\nearly = after 0\nlater = 5\nmain = early {}";
-    assert_eq!(standard_error(early), "abort");
+    assert_eq!(standard(early), "5");
     let late = "after x = (| _ => later)\nlater = 5\nlate = after 0\nmain = late {}";
     assert_eq!(standard(late), "5");
+    let cyclic = "after x = (| _ => early)\nearly = after 0\nmain = 1";
+    assert_eq!(standard_error(cyclic), "recursive-value");
 }
 
 #[test]

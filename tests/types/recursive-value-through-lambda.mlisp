@@ -1,0 +1,11 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A value cannot refer to itself even from inside a lambda, since the lambda could be called
+-- while the value is computed.  Only a function may refer to itself.
+type Stream = | More Integer (Integer → Stream)
+
+ones = More 1 (_ ⇒ ones)
+
+main = 1

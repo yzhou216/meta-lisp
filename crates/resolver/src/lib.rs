@@ -6,18 +6,16 @@
 //! refers to, by the largest-subset rule of the sets-of-scopes model; every pattern name becomes
 //! a constructor or a new variable, decided by scope; pattern lists are split by constructor
 //! arity; and each block becomes a sequence of recursive groups, with the group's non-function
-//! values in dependency order.
+//! values in dependency order, as the `dependencies` module describes.
 //!
 //! Laziness is left to the type checker, which knows the types that decide it: the resolved
 //! terms have no delays or forces until it inserts them.
 
+mod dependencies;
 mod patterns;
 mod terms;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use meta_lisp_diagnostics::{Diagnostic, Outcome, Span};
 use meta_lisp_kernel::{
@@ -26,6 +24,7 @@ use meta_lisp_kernel::{
 };
 use meta_lisp_tree::Symbol;
 
+pub use dependencies::{placement_order, references, strongly_connected};
 pub use terms::{
     Clause, Definition, Group, Guard, Lambda, Pattern, ResolvedModule, Signature, Term,
 };
@@ -34,16 +33,6 @@ use crate::patterns::{single_pattern, split_patterns};
 
 fn error(code: &'static str, message: impl Into<String>, span: Option<&Span>) -> Box<Diagnostic> {
     Box::new(Diagnostic::error(code, message).at_optional(span.cloned()))
-}
-
-trait BoxedNote {
-    fn with_note_boxed(self, note: &str) -> Self;
-}
-
-impl BoxedNote for Box<Diagnostic> {
-    fn with_note_boxed(self, note: &str) -> Self {
-        Box::new((*self).with_note(note))
-    }
 }
 
 /// A module as a value: its record.  The kernel module has no code of its own, so its record
@@ -192,9 +181,10 @@ impl Context {
         let (functions, values): (Vec<Definition>, Vec<Definition>) = definitions
             .into_iter()
             .partition(|definition| matches!(definition.value, Term::Lambda(_)));
+        let values = dependencies::value_order(&functions, values)?;
         Ok(Group {
             functions,
-            values: dependency_order(values)?,
+            values,
             data,
             signatures,
         })
@@ -467,162 +457,5 @@ impl Context {
             body: Arc::new(body_context.resolve(&clause.body)?),
             span: clause.span.clone(),
         })
-    }
-}
-
-/// Orders a group's non-function values so that each comes after the values it uses outside a
-/// lambda.  A value that needs itself that way has no value at all, as in `ones = 1 :: ones`.
-fn dependency_order(values: Vec<Definition>) -> Outcome<Vec<Definition>> {
-    let positions: BTreeMap<VariableId, usize> = values
-        .iter()
-        .enumerate()
-        .map(|(position, value)| (value.id, position))
-        .collect();
-    let needs: Vec<BTreeSet<usize>> = values
-        .iter()
-        .map(|value| {
-            direct_references(&value.value)
-                .into_iter()
-                .filter_map(|id| positions.get(&id).copied())
-                .collect()
-        })
-        .collect();
-    let order = placement_order(&needs);
-    let placed: BTreeSet<usize> = order.iter().copied().collect();
-    match (0..values.len()).find(|position| !placed.contains(position)) {
-        None => Ok(order
-            .into_iter()
-            .map(|position| values[position].clone())
-            .collect()),
-        Some(stuck) => Err(error(
-            "recursive-value",
-            format!(
-                "`{}` needs its own value to be computed, so it has none",
-                values[stuck].name
-            ),
-            values[stuck].span.as_ref(),
-        )
-        .with_note_boxed("a value can refer to itself only from inside a function, as in `stream = Cons 1 (_ => stream)`")),
-    }
-}
-
-/// The order to place items in when each needs the items at some positions before it: each
-/// round places the first item, by position, whose needs are all placed.  Items that need
-/// themselves, directly or through others, are never placed and are left out.  Each item is
-/// looked at once for each of its needs, so the order takes time in proportion to the number of
-/// items and needs.
-pub fn placement_order(needs: &[BTreeSet<usize>]) -> Vec<usize> {
-    let needed_by = needs.iter().enumerate().fold(
-        vec![Vec::new(); needs.len()],
-        |mut needed_by: Vec<Vec<usize>>, (position, needs)| {
-            needs
-                .iter()
-                .for_each(|need| needed_by[*need].push(position));
-            needed_by
-        },
-    );
-    // How many needs of each item are not placed yet, and the items whose needs all are
-    let mut waiting: Vec<usize> = needs.iter().map(BTreeSet::len).collect();
-    let mut ready: BTreeSet<usize> = (0..needs.len())
-        .filter(|position| waiting[*position] == 0)
-        .collect();
-    std::iter::from_fn(|| {
-        let placed = ready.pop_first()?;
-        needed_by[placed].iter().for_each(|dependent| {
-            waiting[*dependent] -= 1;
-            if waiting[*dependent] == 0 {
-                ready.insert(*dependent);
-            }
-        });
-        Some(placed)
-    })
-    .collect()
-}
-
-/// Variables a term uses without going through a lambda.  A delayed argument still counts,
-/// though the resolver's terms have none, since a value that refers to itself through a lazy
-/// field or parameter has no value either.
-fn direct_references(term: &Term) -> Vec<VariableId> {
-    direct_references_after(Vec::new(), term)
-}
-
-/// The variables found so far followed by those a term uses without going through a lambda.
-/// One list is passed through the whole term, so a deeply nested term takes time linear in
-/// its size rather than copying the list at each level.
-fn direct_references_after(found: Vec<VariableId>, term: &Term) -> Vec<VariableId> {
-    let fields_after = |found, fields: &[(Symbol, Term)]| {
-        fields.iter().fold(found, |found, (_, value)| {
-            direct_references_after(found, value)
-        })
-    };
-    match term {
-        Term::Variable { id, .. } => {
-            let mut found = found;
-            found.push(*id);
-            found
-        }
-        Term::Lambda(_)
-        | Term::Constructor(..)
-        | Term::Primitive(..)
-        | Term::PrimitiveRecord(_)
-        | Term::Module(_)
-        | Term::Literal(..) => found,
-        Term::Quote { splices, .. } => splices.iter().fold(found, direct_references_after),
-        Term::Delay(inner) | Term::Force(inner) => direct_references_after(found, inner),
-        Term::Apply {
-            function,
-            arguments,
-            ..
-        } => arguments.iter().fold(
-            direct_references_after(found, function),
-            direct_references_after,
-        ),
-        Term::Let { groups, body } => {
-            let found = groups
-                .iter()
-                .flat_map(|group| group.values.iter())
-                .fold(found, |found, value| {
-                    direct_references_after(found, &value.value)
-                });
-            direct_references_after(found, body)
-        }
-        Term::Record { fields, .. } => fields_after(found, fields),
-        Term::Field { record, .. } => direct_references_after(found, record),
-        Term::Update { record, fields, .. } => {
-            fields_after(direct_references_after(found, record), fields)
-        }
-        Term::Annotate { term, .. } => direct_references_after(found, term),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn needs(lists: &[&[usize]]) -> Vec<BTreeSet<usize>> {
-        lists
-            .iter()
-            .map(|list| list.iter().copied().collect())
-            .collect()
-    }
-
-    #[test]
-    fn each_round_places_the_first_item_whose_needs_are_placed() {
-        assert_eq!(placement_order(&needs(&[&[2], &[], &[]])), [1, 2, 0]);
-        assert_eq!(placement_order(&needs(&[&[1], &[], &[0, 1]])), [1, 0, 2]);
-        // Items that need themselves, or another such item, are left out
-        assert_eq!(placement_order(&needs(&[&[1], &[1], &[], &[0]])), [2]);
-    }
-
-    #[test]
-    fn a_long_chain_is_placed_in_one_pass() {
-        let items = 100_000;
-        let chain: Vec<BTreeSet<usize>> = (0..items)
-            .map(|item| (item + 1..items).take(1).collect())
-            .collect();
-        assert_eq!(
-            placement_order(&chain),
-            (0..items).rev().collect::<Vec<_>>()
-        );
     }
 }
