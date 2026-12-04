@@ -473,50 +473,70 @@ impl Context {
 /// Orders a group's non-function values so that each comes after the values it uses outside a
 /// lambda.  A value that needs itself that way has no value at all, as in `ones = 1 :: ones`.
 fn dependency_order(values: Vec<Definition>) -> Outcome<Vec<Definition>> {
-    let ids: BTreeSet<VariableId> = values.iter().map(|value| value.id).collect();
-    let needs: BTreeMap<VariableId, BTreeSet<VariableId>> = values
+    let positions: BTreeMap<VariableId, usize> = values
+        .iter()
+        .enumerate()
+        .map(|(position, value)| (value.id, position))
+        .collect();
+    let needs: Vec<BTreeSet<usize>> = values
         .iter()
         .map(|value| {
-            let used = direct_references(&value.value)
+            direct_references(&value.value)
                 .into_iter()
-                .filter(|id| ids.contains(id))
-                .collect();
-            (value.id, used)
+                .filter_map(|id| positions.get(&id).copied())
+                .collect()
         })
         .collect();
-    // Each round places the first value whose needs are all placed; a round that finds none
-    // means the rest need themselves
-    let placed = (0..values.len()).try_fold(Vec::<usize>::new(), |placed, _| {
-        let is_placed = |id: &VariableId| placed.iter().any(|&index| values[index].id == *id);
-        values
-            .iter()
-            .enumerate()
-            .find(|(index, value)| {
-                !placed.contains(index) && needs[&value.id].iter().all(is_placed)
-            })
-            .map(|(index, _)| placed.iter().copied().chain([index]).collect())
-            .ok_or_else(|| placed.clone())
-    });
-    match placed {
-        Ok(order) => Ok(order
+    let order = placement_order(&needs);
+    let placed: BTreeSet<usize> = order.iter().copied().collect();
+    match (0..values.len()).find(|position| !placed.contains(position)) {
+        None => Ok(order
             .into_iter()
-            .map(|index| values[index].clone())
+            .map(|position| values[position].clone())
             .collect()),
-        Err(placed) => {
-            let stuck = values
-                .iter()
-                .enumerate()
-                .find(|(index, _)| !placed.contains(index))
-                .map(|(_, value)| value)
-                .expect("some value is not placed");
-            Err(error(
-                "recursive-value",
-                format!("`{}` needs its own value to be computed, so it has none", stuck.name),
-                stuck.span.as_ref(),
-            )
-            .with_note_boxed("a value can refer to itself only from inside a function, as in `stream = Cons 1 (_ => stream)`"))
-        }
+        Some(stuck) => Err(error(
+            "recursive-value",
+            format!(
+                "`{}` needs its own value to be computed, so it has none",
+                values[stuck].name
+            ),
+            values[stuck].span.as_ref(),
+        )
+        .with_note_boxed("a value can refer to itself only from inside a function, as in `stream = Cons 1 (_ => stream)`")),
     }
+}
+
+/// The order to place items in when each needs the items at some positions before it: each
+/// round places the first item, by position, whose needs are all placed.  Items that need
+/// themselves, directly or through others, are never placed and are left out.  Each item is
+/// looked at once for each of its needs, so the order takes time in proportion to the number of
+/// items and needs.
+pub fn placement_order(needs: &[BTreeSet<usize>]) -> Vec<usize> {
+    let needed_by = needs.iter().enumerate().fold(
+        vec![Vec::new(); needs.len()],
+        |mut needed_by: Vec<Vec<usize>>, (position, needs)| {
+            needs
+                .iter()
+                .for_each(|need| needed_by[*need].push(position));
+            needed_by
+        },
+    );
+    // How many needs of each item are not placed yet, and the items whose needs all are
+    let mut waiting: Vec<usize> = needs.iter().map(BTreeSet::len).collect();
+    let mut ready: BTreeSet<usize> = (0..needs.len())
+        .filter(|position| waiting[*position] == 0)
+        .collect();
+    std::iter::from_fn(|| {
+        let placed = ready.pop_first()?;
+        needed_by[placed].iter().for_each(|dependent| {
+            waiting[*dependent] -= 1;
+            if waiting[*dependent] == 0 {
+                ready.insert(*dependent);
+            }
+        });
+        Some(placed)
+    })
+    .collect()
 }
 
 /// Variables a term uses without going through a lambda.  A delayed argument still counts,
@@ -572,5 +592,37 @@ fn direct_references_after(found: Vec<VariableId>, term: &Term) -> Vec<VariableI
             fields_after(direct_references_after(found, record), fields)
         }
         Term::Annotate { term, .. } => direct_references_after(found, term),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn needs(lists: &[&[usize]]) -> Vec<BTreeSet<usize>> {
+        lists
+            .iter()
+            .map(|list| list.iter().copied().collect())
+            .collect()
+    }
+
+    #[test]
+    fn each_round_places_the_first_item_whose_needs_are_placed() {
+        assert_eq!(placement_order(&needs(&[&[2], &[], &[]])), [1, 2, 0]);
+        assert_eq!(placement_order(&needs(&[&[1], &[], &[0, 1]])), [1, 0, 2]);
+        // Items that need themselves, or another such item, are left out
+        assert_eq!(placement_order(&needs(&[&[1], &[1], &[], &[0]])), [2]);
+    }
+
+    #[test]
+    fn a_long_chain_is_placed_in_one_pass() {
+        let items = 100_000;
+        let chain: Vec<BTreeSet<usize>> = (0..items)
+            .map(|item| (item + 1..items).take(1).collect())
+            .collect();
+        assert_eq!(
+            placement_order(&chain),
+            (0..items).rev().collect::<Vec<_>>()
+        );
     }
 }
