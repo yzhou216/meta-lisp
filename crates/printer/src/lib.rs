@@ -640,10 +640,30 @@ pub(crate) fn print_module<P: Clone>(
         .map(Unit::Fragment)
         .chain(body.iter().map(Unit::Body))
         .collect::<Vec<_>>();
-    let origins = units
+    // The items that one macro call expands to, as a call on a line of its own can expand to
+    // several, are that call: the first stands at the call, and the others leave nothing
+    let call_at = |origin: &Origin| {
+        module.macro_calls.iter().find(|call| {
+            call.source().path() == source.path()
+                && (call.start()..call.end().max(call.start() + 1)).contains(&origin.start)
+        })
+    };
+    let (origins, repeated): (Vec<Option<Origin>>, Vec<bool>) = units
         .iter()
-        .map(|unit| unit.origin(source))
-        .collect::<Vec<_>>();
+        .scan(None::<usize>, |previous_call, unit| {
+            let origin = unit.origin(source);
+            let call = origin.as_ref().and_then(call_at).map(Span::start);
+            let repeated = call.is_some() && call == *previous_call;
+            *previous_call = call;
+            Some(match (origin, call) {
+                _ if repeated => (None, true),
+                (Some(origin), Some(start)) if start < origin.start => {
+                    (Some(Origin::new(source, start, start)), false)
+                }
+                (origin, _) => (origin, false),
+            })
+        })
+        .unzip();
     let placed = place(&module_comments(module, &fragments)?, &origins);
     let as_written =
         |index: usize| verbatim(source, &origins, &placed.leading, &placed.trailing, index);
@@ -698,8 +718,11 @@ pub(crate) fn print_module<P: Clone>(
         initial,
         |(printer, switched, items), (index, unit)| -> Outcome<_> {
             let switched = switched || (mode == Mode::Format && switches_surface(unit));
-            // The hidden function of a macro is printed as the macro's own line
-            if matches!(unit, Unit::Fragment(Fragment::Define { name, .. }) if is_macro_function(&name.name)) {
+            // The hidden function of a macro is printed as the macro's own line, and the items
+            // after the first that a macro call expands to as the call
+            if repeated[index]
+                || matches!(unit, Unit::Fragment(Fragment::Define { name, .. }) if is_macro_function(&name.name))
+            {
                 return Ok((printer, switched, items));
             }
             // Text kept as written already holds the comments before it

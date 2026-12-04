@@ -452,11 +452,35 @@ impl Module<'_> {
             if self.is_program_macro(&line.syntax, &state) {
                 state = state.with_macro_call(line.syntax.span.as_ref().or(line.span.as_ref()));
             }
+            let calls_macro = self.head_macro(&line.syntax, &state).is_some();
+            let call_span = line.syntax.span.clone().or_else(|| line.span.clone());
             let line = NextLine {
                 syntax: self.expand_macros(line.syntax, &state, line_path, &[])?,
                 span: line.span,
                 rest: Vec::new(),
             };
+            // A macro that expands to a block of bindings on a binding line puts the block's
+            // lines into this block, in place of its call, and each line is located at the call
+            let ends_file = is_last && kind == BlockKind::File;
+            if calls_macro
+                && (!is_last || ends_file)
+                && let Some(lines) = self.block_of_bindings(&line.syntax, &state, is_last)
+            {
+                sources = pushed(
+                    sources,
+                    Source::Syntax {
+                        items: lines
+                            .into_iter()
+                            .map(|line| Syntax {
+                                span: call_span.clone(),
+                                ..line
+                            })
+                            .collect(),
+                        index: 0,
+                    },
+                );
+                continue;
+            }
             match self.fragment_form(&line.syntax, &state) {
                 Some(form) => {
                     let line_span = line.span.as_ref().or(line.syntax.span.as_ref());
@@ -520,8 +544,6 @@ impl Module<'_> {
                         naming = naming.after("value", std::mem::take(&mut group_names));
                         scope_steps += 1;
                         added = added.with(step_scope);
-                        // A macro definition also defines its hidden function
-                        fragments.extend(outcome.fragment);
                         fragments.push(Fragment::Step {
                             form: Symbol::from(form.name()),
                             syntax: line.syntax.clone(),
@@ -529,6 +551,9 @@ impl Module<'_> {
                             module: outcome.opened,
                             span: line.span.clone(),
                         });
+                        // A macro definition also defines its hidden function, which starts
+                        // the recursive group after the step
+                        fragments.extend(outcome.fragment);
                     }
                     if is_last && matches!(kind, BlockKind::Let { .. }) {
                         return Err(error(
@@ -668,7 +693,7 @@ impl Module<'_> {
                     )),
                 }
             }
-            KernelForm::Macro => self.macro_definition(&items, span, state, path, naming),
+            KernelForm::Macro => self.macro_definition(&items, span, state, step, path, naming),
             other => Err(error(
                 "internal",
                 format!("`{}` is not a binding fragment", other.name()),
@@ -678,12 +703,16 @@ impl Module<'_> {
     }
 
     /// `(%macro name function)`: the function becomes a hidden definition, and the name a
-    /// macro that importing modules can call.
+    /// macro that importing modules can call.  The function is a value of the recursive group
+    /// after the macro's line, read with the scope of that group, so it can use the helpers
+    /// defined below it.
+    #[allow(clippy::too_many_arguments)]
     fn macro_definition(
         &self,
         items: &[Syntax],
         span: Option<&Span>,
         state: State,
+        step: Scope,
         path: Path,
         naming: &Naming,
     ) -> Outcome<FragmentOutcome> {
@@ -710,7 +739,8 @@ impl Module<'_> {
             name.scopes.with(named.scope("macro")),
             name.span.clone(),
         );
-        let (value, state) = self.expression(function, state, path.child("function"))?;
+        let (value, state) =
+            self.expression(&function.with_scope(step), state, path.child("function"))?;
         let id = named.variable();
         let state = self.bind_value(state, &hidden, Target::Variable(id));
         let state = self.bind_value(
@@ -852,12 +882,20 @@ impl Module<'_> {
             .map_hint("raise or turn off `depth-limit` in the `[expansion]` table of mlisp.toml"));
         }
         let introduction = path.child(("macro", depth)).scope("introduction");
+        // An indented group after the call is one argument, the tree of its line, or the block
+        // form of its lines
         let items = syntax
             .as_group()
             .expect("a macro call is a group")
             .iter()
-            .map(|item| item.with_scope(introduction))
-            .collect::<Vec<_>>();
+            .map(|item| match &item.kind {
+                SyntaxKind::Block(block) => {
+                    self.quoted_block(block, &item.scopes, &kernel_scopes(state), state)
+                }
+                _ => Ok(item.clone()),
+            })
+            .map(|item| item.map(|item| item.with_scope(introduction)))
+            .collect::<Outcome<Vec<_>>>()?;
         let (head, arguments) = items.split_first().expect("a macro call has a head");
         let fits = if shape.rest {
             arguments.len() >= shape.fixed
@@ -2167,6 +2205,7 @@ impl Module<'_> {
             scope: notation.clone(),
             scopes: scopes.clone(),
             source: block.source.clone(),
+            macros: None,
         };
         parse_expression(Arc::from([item]), block.end, &context)
     }
@@ -2202,6 +2241,29 @@ impl Module<'_> {
                 None,
             )),
             None => Err(error("malformed-quote", "a quoted block is empty", None)),
+        }
+    }
+
+    /// The lines of a block form `(%let (line ...) line ...)`, as a quoted block of several
+    /// lines builds, where they can stand as lines of the enclosing block: in its middle, or at
+    /// the end of a file when the last of them is a binding.
+    fn block_of_bindings(&self, syntax: &Syntax, state: &State, last: bool) -> Option<Vec<Syntax>> {
+        match (self.head_form(syntax, state), syntax.as_group()) {
+            (Some(KernelForm::Let), Some([_, earlier, later @ ..])) if !later.is_empty() => {
+                // A let of one fragment holds it directly
+                let earlier = match self.fragment_form(earlier, state) {
+                    Some(_) => vec![earlier.clone()],
+                    None => group_items(earlier),
+                };
+                let lines: Vec<Syntax> = earlier.into_iter().chain(later.iter().cloned()).collect();
+                let fits = !last
+                    || lines.last().is_some_and(|line| {
+                        self.fragment_form(line, state).is_some()
+                            || self.head_macro(line, state).is_some()
+                    });
+                fits.then_some(lines)
+            }
+            _ => None,
         }
     }
 
@@ -2502,6 +2564,18 @@ impl Module<'_> {
 }
 
 /// The scopes on the first name of a tree, which `open` gives the names it brings in.
+/// The scopes where the kernel's forms are bound, as the block form of a macro's block
+/// argument needs for its `%let`.
+fn kernel_scopes(state: &State) -> ScopeSet {
+    state
+        .bindings
+        .value_bindings(&Symbol::from(KernelForm::Let.name()))
+        .filter(|binding| binding.target == Target::Form(KernelForm::Let))
+        .map(|binding| binding.scopes.clone())
+        .min_by_key(ScopeSet::len)
+        .unwrap_or_default()
+}
+
 fn first_name_scopes(syntax: &Syntax) -> ScopeSet {
     match &syntax.kind {
         SyntaxKind::Group(items) => items.first().map(first_name_scopes).unwrap_or_default(),

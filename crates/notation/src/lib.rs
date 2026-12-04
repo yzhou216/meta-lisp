@@ -17,7 +17,7 @@ use meta_lisp_diagnostics::Outcome;
 use meta_lisp_reader::Item;
 use meta_lisp_tree::Syntax;
 
-pub use parser::Context;
+pub use parser::{Context, Macros};
 pub use pieces::parse_pieces;
 pub use template::{Bindings, Matched, instantiate};
 
@@ -100,6 +100,7 @@ mod tests {
             scope: Arc::new(scope.clone()),
             scopes: ScopeSet::empty(),
             source: source.clone(),
+            macros: None,
         };
         let lines = block_lines(&source, 0, BlockShape::file(&source), &scope.tokens)
             .expect("template reads");
@@ -185,6 +186,7 @@ mod tests {
             scope: Arc::new(scope.clone()),
             scopes: ScopeSet::empty(),
             source: source.clone(),
+            macros: None,
         };
         let lines = block_lines(&source, 0, BlockShape::file(&source), &scope.tokens)?;
         parse_line(lines[0].items.clone(), lines[0].end, &context).map(|syntax| syntax.to_string())

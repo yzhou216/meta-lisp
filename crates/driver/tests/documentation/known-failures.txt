@@ -27,5 +27,4 @@ types.md#version-1:3  fails  record types with type members, and so signatures a
 # Mixing surfaces
 
 # Macros
-macros.md#deriving-a-show-function:1  fails  unquoteSplice and Context.sameBinding are not implemented
-macros.md#deriving-a-show-function:2  fails  it imports deriving, which fails above
+macros.md#deriving-a-show-function:2  unformatted  the comment after main is three spaces from the code, where mlisp format writes one

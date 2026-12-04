@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
-use meta_lisp_notation::{Context, parse_line};
+use meta_lisp_kernel::{Binding, BindingTable, Identifier, Resolution, Target};
+use meta_lisp_notation::{Context, Macros, parse_line};
 use meta_lisp_reader::{BlockShape, Item, Line, TokenKind, next_block_line, peek_line};
 use meta_lisp_tree::{BlockReference, ScopeSet, Syntax, SyntaxKind};
 
@@ -53,6 +54,28 @@ impl Source {
     }
 }
 
+/// The macros of a binding table, which a name read from a line names when it resolves to one.
+#[derive(Debug)]
+struct BoundMacros(BindingTable);
+
+impl Macros for BoundMacros {
+    fn is_macro(&self, name: &Syntax) -> bool {
+        name.as_name().is_some_and(|spelling| {
+            matches!(
+                self.0.resolve(&Identifier::new(
+                    spelling.clone(),
+                    name.scopes.clone(),
+                    None
+                )),
+                Resolution::Found(Binding {
+                    target: Target::Macro { .. },
+                    ..
+                })
+            )
+        })
+    }
+}
+
 /// One line and where reading continues after it.
 pub(crate) struct NextLine {
     pub(crate) syntax: Syntax,
@@ -90,6 +113,7 @@ pub(crate) fn next_line(
                     scope: state.notation.clone(),
                     scopes: base.union(added),
                     source: source.clone(),
+                    macros: Some(Arc::new(BoundMacros(state.bindings.clone()))),
                 };
                 let (syntax, line) = joined_line(source, *shape, line, &context, is_binding)?;
                 let rest = replaced(

@@ -84,7 +84,7 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 12 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 11 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -103,7 +103,13 @@ that open a module the documents do not show.
 - **Templates produce kernel terms.** The shared form tree and the `Form` module
   from [surfaces](surfaces.md#the-shared-form-tree) do not exist yet.  Templates
   build kernel forms directly, so surface conversion and formatting work on
-  kernel terms and the source around them (see below).
+  kernel terms and the source around them (see below).  The one named form is
+  `type`, which the prelude binds to `%data` with `%alias`: a data declaration
+  in either surface is `(type (Name parameter ...) constructor ...)`, so a macro
+  can recognize it by its head with `Context.sameBinding`.  The header is a
+  group even without parameters, `(type (Color) Red Green)`, where the table in
+  [macros](macros.md#the-syntax-type) shows `(type Color Red Green)`, since
+  `%data` reads a name followed by a group as a name and its parameters.
 - **`%list` is a form.** `(%list a b c)` builds a list in expressions and
   patterns.  The design has `Form.list`.
 - **`%define` has a function shape.**
@@ -276,9 +282,27 @@ that open a module the documents do not show.
   the whole call.  A group led by a macro is a call even without arguments, so
   `(+)` calls `+`.
 - **A `Context` is the call's head.** `type Context = Syntax`, and the value is
-  the head of the call with the call site's scopes. `Syntax.introduceAtUseSite`
-  is the one thing it supports; `Context.isBound`, `Context.sameBinding` and the
-  name supply are not implemented.
+  the head of the call with the call site's scopes.  `Context` is also a record
+  of the prelude with `isBound`, `isConstructor` and `sameBinding`, on the
+  kernel primitives `%isBound`, `%isConstructor` and `%sameBinding`, which ask
+  the binding table at the call while the macro runs and abort at any other
+  time.  A name that a macro builds from text resolves where the macro is
+  defined.  Two names are the same binding when they resolve to bindings with
+  the same target, so an alias is the same binding as what it names, and two
+  unbound names are when they are spelled alike.  Native code aborts on these
+  primitives.  The name supply is not implemented.
+- **Block arguments.** An indented group after a macro call is one argument:
+  the parser reads it as a block when the name before it resolves to a macro,
+  and the macro receives the tree of its one line, or the block form
+  `(%let (line ...) last)` of several lines.  A call on a binding line whose
+  expansion is such a block form puts the block's lines into the enclosing
+  block, as lines of its recursive group, each located at the call.
+- **A macro's function sees the group after it.** The function of
+  `macro name ... = body` is a value of the recursive group that starts after
+  the macro's line, so it can call the helpers defined below it, as the deriving
+  example of [macros](macros.md#deriving-a-show-function) does.
+  [Kernel](kernel.md#recursive-groups) makes `%macro` a step of its own, whose
+  scope is what follows it, and says nothing of what its function can see.
 - **A small `Syntax` module.** `Syntax.name`, `integer`, `float`, `text`,
   `group`, `children`, `render`, `location`, `introduceAtUseSite` and `reject`
   exist; `withChildren` does not. `reject` reports its message at the call, not
@@ -327,7 +351,8 @@ sets how many.
   several conditions converts to the Lisp surface as a `cond`.
 - **The program's own macros and rules stay as written.** A line that calls a
   macro from outside the bundled library, or uses a syntax rule the program
-  defines, is printed as written when formatting, and conversion refuses it,
+  defines, is printed as written when formatting, once for all the items that a
+  call expands to, and conversion refuses it,
   since its expansion's names resolve where the macro or rule is defined and
   printing them would change what they mean.  The printer finds such a rule's
   names by their introduction scope, which it recomputes from each name's span.
