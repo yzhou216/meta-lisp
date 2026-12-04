@@ -71,6 +71,25 @@ impl Change {
         }
     }
 
+    /// Where a stretch that encloses other places, such as the scope of a name, is in the new
+    /// version.  An end in the changed lines moves to the end of what changed, and a start to
+    /// its beginning, so that the stretch still holds everything that changed within it.
+    pub(crate) fn enclosing(&self, start: usize, end: usize) -> (usize, usize) {
+        let start = if start < self.old_rest {
+            start.min(self.cut)
+        } else {
+            self.moved(start)
+        };
+        let end = if end <= self.cut {
+            end
+        } else if end >= self.old_rest {
+            self.moved(end)
+        } else {
+            self.new_rest
+        };
+        (start, end)
+    }
+
     /// The place in the new version of a place in the old version that a whole line starts
     /// at or follows, such as where some notation starts to apply, or `None` for a place in
     /// the changed lines.
@@ -119,6 +138,20 @@ mod tests {
         assert_eq!(change.kept(0, 4), None);
         // The edit's own line is the whole text, so nothing moves either
         assert_eq!(change.kept(7, 8), None);
+    }
+
+    #[test]
+    fn enclosing_stretches_grow_over_the_change() {
+        let old = "f x =\n  x + 1\n\ng = 2\n";
+        let new = "f x =\n  x + y.\n\ng = 2\n";
+        let change = Change::between(old, new);
+        let body_end = old.find("\n\n").expect("the text has a blank line");
+        let (start, end) = change.enclosing(0, body_end);
+        assert_eq!(start, 0);
+        assert_eq!(
+            end,
+            new.find("\n\n").expect("the new text has a blank line") + 1
+        );
     }
 
     #[test]

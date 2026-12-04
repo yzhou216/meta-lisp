@@ -819,3 +819,247 @@ fn exiting_without_shutting_down_is_an_error() {
     let served = editor.server.join().expect("the server does not panic");
     assert!(served.is_err());
 }
+
+/// Document symbols written briefly: each symbol's name, kind, detail, the lines and columns of
+/// its range and of its selection range, and its children.
+fn outline(symbols: &Value) -> Vec<Value> {
+    let place = |range: &Value| {
+        json!([
+            range["start"]["line"],
+            range["start"]["character"],
+            range["end"]["line"],
+            range["end"]["character"],
+        ])
+    };
+    symbols
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|symbol| {
+            json!({
+                "name": symbol["name"],
+                "kind": symbol["kind"],
+                "detail": symbol["detail"],
+                "range": place(&symbol["range"]),
+                "selection": place(&symbol["selectionRange"]),
+                "children": outline(&symbol["children"]),
+            })
+        })
+        .collect()
+}
+
+const OUTLINED: &str = "double : Integer → Integer\n\
+    double x = x * 2\n\
+    \n\
+    type Größe =\n  \
+      | Klein\n  \
+      | Groß Integer\n\
+    \n\
+    type Point = { x : Integer, y : Integer }\n\
+    \n\
+    area (Klein) = 0\n\
+    area (Groß s) = s * s\n\
+    \n\
+    macro twice (expression : Syntax) : Syntax =\n  \
+      quote (unquote expression)\n\
+    \n\
+    syntax expression \"doubled\" value:expression = double value\n\
+    \n\
+    alias again double\n\
+    größe𝔸 = \"→\"\n";
+
+#[test]
+fn document_symbols_outline_the_top_level() {
+    let mut editor = Editor::start();
+    let capabilities = editor.initialize()["capabilities"].clone();
+    assert_eq!(capabilities["documentSymbolProvider"], json!(true));
+    let uri = document("symbols", "main.mlisp");
+    editor.open(&uri, 1, OUTLINED);
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    let symbols = editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    // The kinds are the protocol's numbers: 10 an enum, 12 a function, 13 a variable, 22 an
+    // enum member, 23 a structure and 25 an operator
+    let entry = |name: &str, kind: u32, detail: Value, range: [u32; 4], selection: [u32; 4]| {
+        json!({
+            "name": name,
+            "kind": kind,
+            "detail": detail,
+            "range": range,
+            "selection": selection,
+            "children": [],
+        })
+    };
+    let shape = {
+        let mut shape = entry("Größe", 10, Value::Null, [3, 0, 5, 16], [3, 5, 3, 10]);
+        shape["children"] = json!([
+            entry("Klein", 22, json!("Größe"), [4, 4, 4, 9], [4, 4, 4, 9]),
+            entry(
+                "Groß",
+                22,
+                json!("Integer → Größe"),
+                [5, 4, 5, 16],
+                [5, 4, 5, 8]
+            ),
+        ]);
+        shape
+    };
+    assert_eq!(
+        outline(&symbols),
+        [
+            entry(
+                "double",
+                12,
+                json!("Integer → Integer"),
+                [0, 0, 1, 16],
+                [1, 0, 1, 6]
+            ),
+            shape,
+            entry(
+                "Point",
+                23,
+                json!("{ x : Integer, y : Integer }"),
+                [7, 0, 7, 41],
+                [7, 5, 7, 10]
+            ),
+            entry(
+                "area",
+                12,
+                json!("Größe → Integer"),
+                [9, 0, 10, 21],
+                [9, 0, 9, 4]
+            ),
+            entry(
+                "twice",
+                12,
+                json!("macro Syntax → Syntax"),
+                [12, 0, 13, 28],
+                [12, 6, 12, 11]
+            ),
+            entry(
+                "doubled value",
+                25,
+                json!("expression"),
+                [15, 0, 15, 59],
+                [15, 0, 15, 59]
+            ),
+            entry(
+                "again",
+                12,
+                json!("Integer → Integer"),
+                [17, 0, 17, 18],
+                [17, 6, 17, 11]
+            ),
+            entry(
+                "größe𝔸",
+                13,
+                json!("String"),
+                [18, 0, 18, 13],
+                [18, 0, 18, 7]
+            ),
+        ]
+    );
+    // A version that does not check keeps the outline, with the entry around the change grown
+    // over it, and each later version that does not check keeps what the one before kept,
+    // without an entry whose name the change touched
+    let broken = OUTLINED.replace("s * s", "s * missing");
+    editor.change(&uri, 2, &broken);
+    assert_eq!(editor.diagnostics(&uri, 2).len(), 1);
+    let symbols = outline(&editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    ));
+    assert_eq!(symbols.len(), 8);
+    assert_eq!(symbols[3]["name"], json!("area"));
+    assert_eq!(symbols[3]["range"], json!([9, 0, 11, 0]));
+    assert_eq!(symbols[3]["selection"], json!([9, 0, 9, 4]));
+    let renamed = broken.replace("again double", "agian double");
+    editor.change(&uri, 3, &renamed);
+    assert_eq!(editor.diagnostics(&uri, 3).len(), 1);
+    let symbols = outline(&editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    ));
+    let names = symbols
+        .iter()
+        .map(|symbol| symbol["name"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "double",
+            "Größe",
+            "Point",
+            "area",
+            "twice",
+            "doubled value",
+            "größe𝔸"
+        ]
+    );
+    assert_eq!(symbols[1]["children"][1]["selection"], json!([5, 4, 5, 8]));
+    assert_eq!(symbols[6]["selection"], json!([18, 0, 18, 7]));
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+#[test]
+fn document_symbols_of_the_lisp_surface() {
+    let directory = project("lisp-symbols", &[("mlisp.toml", "prelude = \"lisp\"\n")]);
+    let text = "; Größe\n\
+        (signature double (-> Integer Integer))\n\
+        (define (double x) (* x 2))\n\
+        (type (Tree a) (Leaf) (Node (Tree a) a (Tree a)))\n";
+    let mut editor = Editor::start();
+    editor.initialize();
+    let uri = uri_in(&directory, "main.mlisp");
+    editor.open(&uri, 1, text);
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    let symbols = outline(&editor.request(
+        "textDocument/documentSymbol",
+        json!({"textDocument": {"uri": uri}}),
+    ));
+    let summary = symbols
+        .iter()
+        .map(|symbol| {
+            (
+                symbol["name"].clone(),
+                symbol["detail"].clone(),
+                symbol["range"].clone(),
+                symbol["selection"].clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [
+            (
+                json!("double"),
+                json!("Integer → Integer"),
+                json!([1, 0, 2, 27]),
+                json!([2, 9, 2, 15])
+            ),
+            (
+                json!("Tree"),
+                Value::Null,
+                json!([3, 0, 3, 49]),
+                json!([3, 7, 3, 11])
+            ),
+        ]
+    );
+    let constructors = symbols[1]["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|constructor| (constructor["name"].clone(), constructor["detail"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        constructors,
+        [
+            (json!("Leaf"), json!("Tree a")),
+            (json!("Node"), json!("Tree a → a → Tree a → Tree a")),
+        ]
+    );
+    editor.shut_down().expect("the server exits cleanly");
+    std::fs::remove_dir_all(&directory).expect("the test's directory is removed");
+}

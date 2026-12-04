@@ -23,6 +23,7 @@ use crate::{
     changes::Change,
     names::{self, Classifier, Occurrence},
     positions::{Lines, uri_of},
+    symbols::{Declaration, Outliner},
     tokens::{self, Classified, Names, Region},
 };
 
@@ -55,6 +56,8 @@ pub(crate) struct Analysis {
     pub(crate) tokens: Vec<Classified>,
     /// The notation each part of the text was read with
     pub(crate) regions: Vec<Region>,
+    /// The outline of the document
+    pub(crate) symbols: Vec<Declaration>,
 }
 
 impl Analysis {
@@ -72,7 +75,8 @@ impl Analysis {
     /// afresh, with the notation the analysis before had where the change keeps it, or with
     /// the notation the document starts in when there is no analysis before; its other tokens
     /// are those of the analysis before that the change leaves alone.  It has no hovers or
-    /// definitions, since no types or bindings are known for the new text.
+    /// definitions, since no types or bindings are known for the new text, and its outline is
+    /// that of the analysis before, without the entries whose names the change touched.
     pub(crate) fn unchecked(
         diagnostics: Vec<lsp_types::Diagnostic>,
         name: &str,
@@ -104,6 +108,15 @@ impl Analysis {
             ),
             text: text.clone(),
             regions,
+            symbols: kept
+                .map(|(before, change)| {
+                    before
+                        .symbols
+                        .iter()
+                        .filter_map(|symbol| symbol.moved(change))
+                        .collect()
+                })
+                .unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -329,5 +342,6 @@ pub(crate) fn checked(
         text: document.text.clone(),
         tokens: tokens::classified(source, &regions, &names),
         regions,
+        symbols: Outliner::new(checked, &schemes).outline(),
     }
 }

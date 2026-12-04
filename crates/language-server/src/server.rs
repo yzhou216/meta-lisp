@@ -11,8 +11,8 @@ use std::{path::PathBuf, sync::Arc};
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    GotoDefinitionResponse, Hover, HoverContents, MarkupContent, MarkupKind,
-    PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensRangeParams,
+    DocumentSymbolResponse, GotoDefinitionResponse, Hover, HoverContents, MarkupContent,
+    MarkupKind, PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensRangeParams,
     SemanticTokensRangeResult, SemanticTokensResult, TextDocumentIdentifier,
     TextDocumentPositionParams, Uri,
     notification::{
@@ -20,15 +20,15 @@ use lsp_types::{
         Notification as _, PublishDiagnostics,
     },
     request::{
-        Formatting, GotoDefinition, HoverRequest, Request as _, SemanticTokensFullRequest,
-        SemanticTokensRangeRequest,
+        DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest, Request as _,
+        SemanticTokensFullRequest, SemanticTokensRangeRequest,
     },
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
     analysis::Analysis,
-    positions::path_of,
+    positions::{Lines, path_of},
     tokens,
     worker::{Finished, Job, OpenDocuments},
 };
@@ -101,6 +101,7 @@ fn needs_analysis(method: &str) -> bool {
         GotoDefinition::METHOD,
         SemanticTokensFullRequest::METHOD,
         SemanticTokensRangeRequest::METHOD,
+        DocumentSymbolRequest::METHOD,
     ]
     .contains(&method)
 }
@@ -415,6 +416,17 @@ fn answer(request: &Request, analysis: Option<&Analysis>) -> Response {
                 None => invalid(request),
             }
         }
+        DocumentSymbolRequest::METHOD => Response::new_ok(
+            id,
+            DocumentSymbolResponse::Nested(analysis.map_or_else(Vec::new, |analysis| {
+                let lines = Lines::new(&analysis.text);
+                analysis
+                    .symbols
+                    .iter()
+                    .map(|symbol| symbol.symbol(&lines))
+                    .collect()
+            })),
+        ),
         _ => Response::new_ok(id, serde_json::Value::Null),
     }
 }
