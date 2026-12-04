@@ -27,10 +27,10 @@ use comments::{
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_expander::{ExpandedModule, is_macro_function};
 use meta_lisp_kernel::{
-    BindingTable, Expression, Fragment, Identifier, Literal, ModuleId, Pattern, Resolution, Target,
-    TypeSyntax, TypeTarget,
+    BindingTable, Clause, ConstructorId, Expression, Fragment, Guard, Identifier,
+    KernelConstructor, Literal, ModuleId, Pattern, Resolution, Target, TypeSyntax, TypeTarget,
 };
-use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxRule, mixfix_elements};
+use meta_lisp_tree::{MixfixElement, ScopeSet, Symbol, Syntax, SyntaxRule, mixfix_elements};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -392,14 +392,33 @@ pub(crate) fn canonical(bindings: &BindingTable, identifier: &Identifier) -> Sym
         .value_names()
         .filter(|name| operator(name).is_some() && means_the_same(name))
         .collect();
-    match (operators.as_slice(), &meaning) {
-        ([only], _) => (*only).clone(),
-        (_, Target::Constructor(info))
+    // A list constructor named by its kernel spelling, as a module that starts in the kernel's
+    // scope names it, takes the spelling of the preludes where nothing else has it
+    let prelude_spelling = match &meaning {
+        Target::Constructor(info) => list_constructor_spelling(info.id).filter(|spelling| {
+            let candidate = Identifier::new(*spelling, identifier.scopes.clone(), None);
+            matches!(bindings.resolve(&candidate), Resolution::Unbound)
+        }),
+        _ => None,
+    };
+    match (operators.as_slice(), &meaning, prelude_spelling) {
+        ([only], _, _) => (*only).clone(),
+        (_, Target::Constructor(info), _)
             if !info.name.starts_with('%') && means_the_same(&info.name) =>
         {
             info.name.clone()
         }
+        (_, _, Some(spelling)) => Symbol::from(spelling),
         _ => identifier.name.clone(),
+    }
+}
+
+/// How the bundled preludes spell the kernel's list constructors.
+fn list_constructor_spelling(id: ConstructorId) -> Option<&'static str> {
+    match id {
+        ConstructorId::Kernel(KernelConstructor::Cons) => Some("_∷_"),
+        ConstructorId::Kernel(KernelConstructor::Nil) => Some("Nil"),
+        _ => None,
     }
 }
 
@@ -841,12 +860,105 @@ pub(crate) fn print_module<P: Clone>(
     ))
 }
 
-/// Prints a module in a surface.
+/// Prints a module in a surface.  A module that starts in the prelude's starting scope, as the
+/// programs of a project with `prelude = "none"` do, names the kernel's forms and primitives
+/// without importing them, and so its output opens the kernel module on its first line.
 pub fn convert(module: &ExpandedModule, surface: Surface) -> Outcome<String> {
-    match surface {
+    let printed = match surface {
         Surface::Lisp => lisp::module(module, Mode::Convert),
         Surface::Standard => standard::module(module, Mode::Convert),
+    }?;
+    Ok(if module.starts_in_kernel() {
+        let opened = match surface {
+            Surface::Lisp => "(open (import \"kernel\"))",
+            Surface::Standard => "open (import \"kernel\")",
+        };
+        format!("{opened}\n{printed}")
+    } else {
+        printed
+    })
+}
+
+/// Whether a step only tells the reader how the source writes comments: a `%token comment`
+/// rule, or a `%hide` of one.  The printers write each comment with the target surface's
+/// marker, so a conversion leaves such a step out.
+pub(crate) fn is_comment_rule(form: &str, syntax: &Syntax) -> bool {
+    let is_comment_token = |syntax: &Syntax| {
+        matches!(syntax.as_group(), Some([head, kind, ..])
+            if head.is_name("%token") && kind.is_name("comment"))
+    };
+    match (form, syntax.as_group()) {
+        ("%token", _) => is_comment_token(syntax),
+        ("%hide", Some([_, hidden @ ..])) => {
+            !hidden.is_empty() && hidden.iter().all(is_comment_token)
+        }
+        _ => false,
     }
+}
+
+/// Whether a pattern binds no variable: every name in it is a constructor.
+pub(crate) fn binds_nothing(bindings: &BindingTable, pattern: &Pattern) -> bool {
+    match pattern {
+        Pattern::Name(name) => matches!(target(bindings, name), Some(Target::Constructor(_))),
+        Pattern::Wildcard(_) | Pattern::Literal(..) => true,
+        Pattern::Group(items, _) | Pattern::Or(items, _) | Pattern::Constructor(_, items, _) => {
+            items.iter().all(|item| binds_nothing(bindings, item))
+        }
+        Pattern::Annotated(inner, _) => binds_nothing(bindings, inner),
+        Pattern::As(..) => false,
+    }
+}
+
+/// Whether the program binds `True` or `False` itself, rather than only through the prelude:
+/// a module that starts in the kernel's scope binds them only so, and any other module when the
+/// spelling has more than one meaning in it.
+pub(crate) fn binds_own_boolean(module: &ExpandedModule) -> bool {
+    let bindings = &module.exports.bindings;
+    ["True", "False"].iter().any(|name| {
+        let targets = bindings
+            .value_bindings(&Symbol::from(*name))
+            .map(|binding| &binding.target)
+            .collect::<Vec<_>>();
+        if module.starts_in_kernel() {
+            !targets.is_empty()
+        } else {
+            targets.windows(2).any(|pair| pair[0] != pair[1])
+        }
+    })
+}
+
+/// The condition that a guard which matches a pattern means, as neither surface's guard can
+/// match one: a function that gives `True` for what the pattern matches and `False` for
+/// anything else, applied to the guard's expression.  It is `None` when the pattern binds a
+/// variable, which the clause's body could use, or when the program binds `True` or `False`
+/// itself, since the surfaces' guards compare with the prelude's `True`.
+pub(crate) fn guard_condition(
+    bindings: &BindingTable,
+    own_boolean: bool,
+    guard: &Guard,
+) -> Option<Expression> {
+    let constant = |name: &str| Expression::Name(Identifier::new(name, ScopeSet::empty(), None));
+    (binds_nothing(bindings, &guard.pattern) && !own_boolean).then(|| Expression::Apply {
+        function: Arc::new(Expression::Lambda {
+            clauses: Arc::from([
+                Clause {
+                    patterns: Arc::from([guard.pattern.clone()]),
+                    guard: None,
+                    body: constant("True"),
+                    span: None,
+                },
+                Clause {
+                    patterns: Arc::from([Pattern::Wildcard(None)]),
+                    guard: None,
+                    body: constant("False"),
+                    span: None,
+                },
+            ]),
+            span: None,
+        }),
+        arguments: Arc::from([guard.expression.clone()]),
+        span: None,
+    })
 }
 
 /// How the formatter prints what it may spell in more than one way.

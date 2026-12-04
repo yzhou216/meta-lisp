@@ -142,6 +142,7 @@ const ALLOWED: &[Allowed] = &[
             "cond",
             "Cons",
             "define",
+            "False",
             "hide",
             "if_then_else_",
             "import",

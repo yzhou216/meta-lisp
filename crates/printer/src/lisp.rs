@@ -14,10 +14,11 @@ use meta_lisp_kernel::{
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
-    Mode, Surface, Unit, WIDTH, canonical,
+    Mode, Surface, Unit, WIDTH, binds_own_boolean, canonical,
     comments::{Comment, rendered, start_in, with_unplaced},
-    cond, grouped, is_arrow, is_cond_fallthrough, local_open, operator, print_module, surface_step,
-    target, unconvertible, without_empty_blocks, written_as_value,
+    cond, grouped, guard_condition, is_arrow, is_comment_rule, is_cond_fallthrough, local_open,
+    operator, print_module, surface_step, target, unconvertible, without_empty_blocks,
+    written_as_value,
 };
 
 /// S-expression to lay out
@@ -291,6 +292,12 @@ struct Printer<'module> {
     /// Source of the module, where its spans point
     source: &'module SourceFile,
     mode: Mode,
+    /// Whether the program binds `True` or `False` itself
+    own_boolean: bool,
+    /// Whether a conversion prints a module that starts in the kernel's scope, where a function
+    /// can only be written as a name bound to a lambda, so that each is written clause by
+    /// clause
+    in_kernel: bool,
 }
 
 /// Prints a module.  A comment at the end of a line inside a top-level item stays after the item
@@ -301,6 +308,8 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         bindings: &module.exports.bindings,
         source: &module.source,
         mode,
+        own_boolean: binds_own_boolean(module),
+        in_kernel: mode == Mode::Convert && module.starts_in_kernel(),
     };
     print_module(
         module,
@@ -451,16 +460,24 @@ impl Printer<'_> {
                     self.expression(&guard.expression)?,
                 ])))
             }
-            Some(_) => Err(unconvertible(
-                "a guard that matches a pattern other than True",
-                clause.span.as_ref(),
-            )),
+            Some(guard) => match guard_condition(self.bindings, self.own_boolean, guard) {
+                Some(condition) => Ok(Some(list([atom("when"), self.expression(&condition)?]))),
+                None => Err(unconvertible(
+                    "a guard that matches a pattern which binds a name",
+                    clause.span.as_ref(),
+                )),
+            },
         }
     }
 
+    /// The patterns of a clause.  A conversion groups each constructor with the patterns of
+    /// its fields, as in `(Circle radius)`, which reads as the same clause.
     fn patterns(&self, clause: &Clause) -> Outcome<Vec<Sexp>> {
-        clause
-            .patterns
+        let grouped = (self.mode == Mode::Convert)
+            .then(|| grouped(self.bindings, &clause.patterns))
+            .flatten()
+            .unwrap_or_else(|| clause.patterns.to_vec());
+        grouped
             .iter()
             .map(|pattern| self.pattern(pattern))
             .collect()
@@ -504,6 +521,7 @@ impl Printer<'_> {
         let spelled = self.located(name.span.as_ref(), atom(&*name.name));
         let value = without_empty_blocks(value);
         let as_value = matches!(value, Expression::Lambda { .. })
+            && !self.in_kernel
             && written_as_value(self.source, start, value);
         match value {
             // A lambda without an expression form, as one of several clauses and several
@@ -975,9 +993,19 @@ fn step(
     {
         return outcome.map(|()| None);
     }
+    if mode == Mode::Convert && is_comment_rule(form, syntax) {
+        return Ok(None);
+    }
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
         ("%open", [_, module]) => Ok(Some(list([atom("open"), module_expression(module)]))),
+        ("%hide", [_, names @ ..])
+            if !names.is_empty() && names.iter().all(|name| name.as_name().is_some()) =>
+        {
+            Ok(Some(list(
+                std::iter::once(atom("hide")).chain(names.iter().map(raw)),
+            )))
+        }
         ("%fixity", [_, associativity, level, names @ ..]) => {
             let words = match associativity.as_name().map(|name| &**name) {
                 Some("left") => vec!["infix", "left"],
