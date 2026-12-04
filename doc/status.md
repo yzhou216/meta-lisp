@@ -22,7 +22,7 @@ target, and the entries below say what the code does today.
 | Notation | `syntax` rules with every piece kind, mixfix operators with levels and associativity, the cover grammar for `=>` and definitions, scoped and exported fixity, token rules and aliases |
 | Hygiene | Sets of scopes, for templates and for procedural macros |
 | Standard prelude | `library/standard/notation.mlisp`, the standard surface's notation, built from raw kernel forms one rule at a time, and `library/standard/prelude.mlisp`, the values every surface shares, written in it, with `if`, `∧` and `∨` as functions with `Lazy` parameters, and Unicode main spellings for its symbols with ASCII shorthands from `library/standard/symbols.mlisp` |
-| Lisp surface | `library/lisp/notation.mlisp`, selected with `prelude = "lisp"` or by opening it in a standard-surface file |
+| Lisp surface | `library/lisp/notation.mlisp`, selected with `prelude = "lisp"`, or with `open Lisp.Notation` or `Lisp.Notation.( ... )` in a standard-surface file, which `Standard.Notation` undoes |
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
 | Modules | `import`, `open`, notation export, cycle detection, parallel compilation of independent files, and a cache of interfaces and code under `build/` that later commands load imported modules from |
@@ -111,8 +111,8 @@ are fragments that open a module the documents do not show.
   `(%data (Name parameter ...) constructor ...)` is accepted next to the
   separate form, for the Lisp surface.
 - **Hiding a whole layer.** `(%hide %syntax)` and `(%hide %token)` remove every
-  syntax rule or every token rule.  The Lisp layer starts with both, so opening
-  it replaces the standard surface's notation.
+  syntax rule or every token rule.  Both surfaces' notation layers start with
+  both, so opening one replaces the other's notation.
 - **Quote placeholders.** The expander replaces each `(%unquote e)` with
   `(%splice n)` and evaluates the splices when the quote is evaluated.
 - **Steps keep their notation.** Each step in the expanded module records the
@@ -175,10 +175,11 @@ are fragments that open a module the documents do not show.
   A local open inside a quotation is read with the notation of the quotation.
 - **Steps after the body of a `%let`.** A step, such as a fixity declaration or
   an `open`, whose line comes after the body of its `%let` in the source is the
-  `misplaced-form` error that [notation](notation.md#forward-only-notation-scope)
-  gives for one inside `where`.  The compiler knows the kernel form, not the
-  rule, so the message names the step's first word and says that it comes after
-  the expression it would apply to, without naming `where`.
+  `misplaced-form` error that
+  [notation](notation.md#forward-only-notation-scope) gives for one inside
+  `where`.  The compiler knows the kernel form, not the rule, so the message
+  names the step's first word and says that it comes after the expression it
+  would apply to, without naming `where`.
 - **Missing forms.** Destructuring bindings such as `(low, high) = bounds` are
   not implemented.  There are no record patterns, which matches the kernel.
 
@@ -324,8 +325,9 @@ sets how many.
   top-level items or between the lines of a block stays; layout inside one
   expression is the printer's own.
 - **Formatting keeps what it cannot print.** A raw kernel form, an item the
-  printer cannot write, and the rest of a standard-surface file after it opens
-  the Lisp notation stay as written. `mlisp format` expands its result again and
+  printer cannot write, an item with a block or local open that switches to the
+  other surface, and the rest of a file after it opens the other surface's
+  notation stay as written. `mlisp format` expands its result again and
   refuses it if the kernel terms differ, which is the round-trip check that
   [surfaces](surfaces.md#the-round-trip-check) describes.
 - **No fallback.** A construct the target surface cannot write is reported with
@@ -352,8 +354,10 @@ sets how many.
   `cond` or `match-lambda` puts each clause on its own line.  Other long lines
   stay long.
 - **One surface per output.** The output is meant for a project whose prelude
-  reads the target surface.  Opening `lisp/notation` in a standard-surface file
-  is dropped from the output, so a mixed file converts to one surface.
+  reads the target surface.  Opening either surface's notation, whether for the
+  rest of a file, a block or one local open, is dropped from the output, so a
+  mixed file converts to one surface.  The printers know such an open by the
+  module it opens, whichever expression names it.
 - **No checking.** `mlisp convert` and `mlisp expand` only expand the file, so
   they do not run it, and they convert a program with a type error as it is.
   `mlisp expand --typed` resolves and type checks the file, but does not run it
@@ -375,8 +379,8 @@ sets how many.
   include, and `Lisp` is `library/lisp/lisp.mlisp`, whose one field `Notation`
   is the Lisp layer.  The prelude cannot bind itself, so these names are not
   fields of `Standard`.  Every program therefore compiles the Lisp layer, and
-  the Lisp layer's variadic operators, which are written in the standard surface,
-  start in the standard starting scope without the two names, since the
+  the Lisp layer's variadic operators, which are written in the standard
+  surface, start in the standard starting scope without the two names, since the
   packages import them.
 - **The standard notation replaces what is in scope.** `Standard.Notation`
   starts with `(%hide %token)`, `(%hide %syntax)` and `(%mixfix on)`, as the
