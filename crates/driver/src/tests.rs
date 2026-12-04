@@ -1230,14 +1230,28 @@ fn constructs_without_a_spelling_are_reported() {
         ),
         "unconvertible"
     );
+    // The quoted line is a definition, which the standard rules build of the kernel's %define
     assert_eq!(
-        unconvertible(Surface::Standard, "main = show (quote (x + 1))"),
+        unconvertible(Surface::Lisp, "main = show (quote (f x = 1))"),
         "unconvertible"
     );
     assert_eq!(
         unconvertible(Surface::Lisp, "list x = [x]\nmain = list 1"),
         "unconvertible"
     );
+}
+
+/// A quotation converts when the other surface reads its tree as the same tree, so that every
+/// version shows the same tree.
+#[test]
+fn quotations_convert_as_the_same_trees() {
+    assert_round_trip(Surface::Standard, "main = show (quote (x + f (g y) 1))");
+    assert_round_trip(Surface::Lisp, "(define main (show '(f (g x) \"text\")))");
+    let lisp = converted(
+        &compiled_in(Surface::Standard, "main = show (quote (x + 1))"),
+        Surface::Lisp,
+    );
+    assert_eq!(lisp, "(define main (show (quote (_+_ x 1))))\n");
 }
 
 #[test]

@@ -10,7 +10,10 @@
 //! steps, and leaves out parentheses only where the parser would read the same tree without
 //! them.  An operator without a fixity is written as a function, as in `_<=>_ a b`.
 
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
@@ -24,14 +27,15 @@ use meta_lisp_tree::{
 };
 
 use crate::{
-    Mode, Surface, Unit, WIDTH, binds_own_boolean,
+    MacroParameter, Mode, Surface, Unit, WIDTH, binds_own_boolean,
     comments::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
     cond, grouped, guard_condition, hole_count, is_arrow, is_bindings_record, is_comment_rule,
-    local_open, operator, print_module, spelling, surface_step, target, type_spelling,
-    unconvertible, without_empty_blocks, written_as_local_open, written_as_value, written_as_where,
+    local_open, macro_clause, macro_functions, macro_parameter, operator, print_module, spelling,
+    splice_index, surface_step, target, type_spelling, unconvertible, unquoted,
+    without_empty_blocks, written_as_local_open, written_as_value, written_as_where,
 };
 
 /// Marker of the standard surface's line comments
@@ -358,6 +362,8 @@ struct Printer<'module> {
     source: &'module SourceFile,
     /// Whether the module stays in its own surface, where the source's line breaks are kept
     mode: Mode,
+    /// The function of each macro that the module defines, by its hidden name
+    macros: &'module HashMap<Symbol, Expression>,
     /// Whether the program binds `True` or `False` itself
     own_boolean: bool,
     /// Whether a conversion prints a module that starts in the kernel's scope, where a function
@@ -381,9 +387,11 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         .map(|keyword| Symbol::from(*keyword))
         .chain(parts_of_operators)
         .collect::<HashSet<_>>();
+    let macros = macro_functions(module);
     let printer = Printer {
         bindings,
         reserved: &reserved,
+        macros: &macros,
         notation: module.notation.clone(),
         source: &module.source,
         mode,
@@ -653,6 +661,13 @@ impl Printer<'_> {
                 Some(format!("{} = import {}", name.name, text_literal(path)))
             }
             Fragment::Step {
+                form, syntax, span, ..
+            } if &**form == "%macro" && self.mode == Mode::Convert => {
+                return self
+                    .macro_definition(syntax, span.as_ref(), indent, comments)
+                    .map(Some);
+            }
+            Fragment::Step {
                 form,
                 syntax,
                 module,
@@ -665,6 +680,103 @@ impl Printer<'_> {
             None if comments.is_empty() => None,
             None => Some(comment_lines(comments).join(&format!("\n{}", indentation(indent)))),
         })
+    }
+
+    /// A macro definition, `macro name (tree : Syntax) : Syntax = body`, from the function that
+    /// the expander binds to a hidden name.
+    fn macro_definition(
+        &self,
+        syntax: &Syntax,
+        span: Option<&Span>,
+        indent: usize,
+        comments: &[Comment],
+    ) -> Outcome<String> {
+        let (name, clause) = macro_clause(self.macros, syntax, span)?;
+        let parameters = clause
+            .patterns
+            .iter()
+            .map(|pattern| match macro_parameter(pattern) {
+                Some(MacroParameter::Tree(parameter)) => {
+                    Ok(format!("({} : Syntax)", parameter.name))
+                }
+                Some(MacroParameter::Context(parameter)) => {
+                    Ok(format!("({} : Context)", parameter.name))
+                }
+                Some(MacroParameter::Rest(parameter)) => {
+                    Ok(format!("({} : List Syntax)", parameter.name))
+                }
+                None => Err(unconvertible("a macro parameter that is not a name", span)),
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        if parameters.is_empty() {
+            return Err(unconvertible("a macro without parameters", span));
+        }
+        let header = format!("macro {name} {} : Syntax =", parameters.join(" "));
+        let body = self.in_standard_forms(&clause.body);
+        let (right, unplaced) = self.right_side(&body, indent, header.len(), comments)?;
+        Ok(with_unplaced(
+            format!("{header}{right}"),
+            &unplaced,
+            indent,
+            MARKER,
+        ))
+    }
+
+    /// A quoted tree, written so that the standard surface reads the same tree: a group of
+    /// several items in parentheses, and a placeholder as `unquote` or `unquoteSplice` of the
+    /// expression whose value fills it.  A tree that the standard surface reads otherwise, such
+    /// as a group of one item or a part of an operator, is refused.  So is a kernel form that a
+    /// rule of the source surface built, which the target's scope does not bind.
+    fn quoted(
+        &self,
+        tree: &Syntax,
+        splices: &[Expression],
+        span: Option<&Span>,
+        indent: usize,
+    ) -> Outcome<String> {
+        if let Some(spliced) = splice_index(tree).and_then(|index| splices.get(index)) {
+            let (expression, list) = unquoted(spliced);
+            return Ok(format!(
+                "({} {})",
+                if list { "unquoteSplice" } else { "unquote" },
+                self.expression(expression, Position::Argument, indent)?
+            ));
+        }
+        let refused = |what: &str| Err(unconvertible(what, span));
+        match &tree.kind {
+            SyntaxKind::Name(name) if name.starts_with('%') => {
+                refused("a quoted kernel form, which a rule of the source surface wrote")
+            }
+            SyntaxKind::Name(name) if self.reserved.contains(name) => refused(&format!(
+                "the quoted name `{name}`, which the standard surface reads as part of a rule"
+            )),
+            SyntaxKind::Name(name) => Ok(name.to_string()),
+            SyntaxKind::Integer(_) | SyntaxKind::Float(_) | SyntaxKind::Text(_) => {
+                let literal = tree.to_string();
+                if literal.starts_with('-') {
+                    refused(
+                        "a quoted negative number, which the standard surface reads as a negation",
+                    )
+                } else {
+                    Ok(literal)
+                }
+            }
+            SyntaxKind::Group(_) => match tree.as_group().unwrap_or_default() {
+                items @ [_, _, ..] => Ok(format!(
+                    "({})",
+                    items
+                        .iter()
+                        .map(|item| self.quoted(item, splices, span, indent))
+                        .collect::<Outcome<Vec<_>>>()?
+                        .join(" ")
+                )),
+                _ => refused(
+                    "a quoted group of fewer than two items, which the standard surface reads as \
+                     its item",
+                ),
+            },
+            SyntaxKind::Block(_) => refused("a quoted block"),
+        }
     }
 
     /// The start of an item in the source, for the blank lines around its comments.
@@ -1436,6 +1548,17 @@ impl Printer<'_> {
                 ConstructorId::Kernel(KernelConstructor::Cons) => "_∷_".to_owned(),
                 _ => info.name.to_string(),
             }),
+            Expression::Quote {
+                template,
+                splices,
+                span,
+            } if self.mode == Mode::Convert => Ok(wrapped(
+                format!(
+                    "quote {}",
+                    self.quoted(template, splices, span.as_ref(), indent)?
+                ),
+                position == Position::Argument,
+            )),
             Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
         }
     }

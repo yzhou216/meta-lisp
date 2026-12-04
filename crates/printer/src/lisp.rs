@@ -5,7 +5,7 @@
 //! The Lisp surface printer.  Kernel terms become s-expressions in the forms of
 //! `library/lisp/notation.mlisp`, laid out on one line when they fit.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
@@ -16,11 +16,12 @@ use meta_lisp_kernel::{
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
-    Mode, Surface, Unit, WIDTH, binds_own_boolean, canonical,
+    MacroParameter, Mode, Surface, Unit, WIDTH, binds_own_boolean, canonical,
     comments::{Comment, rendered, start_in, with_unplaced},
     cond, grouped, guard_condition, is_arrow, is_comment_rule, is_cond_fallthrough, local_open,
-    operator, print_module, surface_step, target, unconvertible, with_children,
-    without_empty_blocks, written_as_value,
+    macro_clause, macro_functions, macro_parameter, operator, print_module, splice_index,
+    surface_step, target, unconvertible, unquoted, with_children, without_empty_blocks,
+    written_as_value,
 };
 
 /// S-expression to lay out
@@ -318,6 +319,18 @@ fn substituted(expression: &Expression, variable: &Identifier, fresh: &Symbol) -
     }
 }
 
+/// Atoms that start a form of the Lisp layer besides those of `FORMS`, which a quoted group
+/// cannot start with either
+const QUOTED_FORMS: &[&str] = &[
+    "quote",
+    "unquote",
+    "unquoteSplice",
+    "macro",
+    "syntax",
+    "hide",
+    "type-alias",
+];
+
 /// Forms of the Lisp layer that hold only clauses after their head
 const CLAUSE_FORMS: &[&str] = &["cond", "match-lambda"];
 
@@ -415,6 +428,8 @@ struct Printer<'module> {
     /// Source of the module, where its spans point
     source: &'module SourceFile,
     mode: Mode,
+    /// The function of each macro that the module defines, by its hidden name
+    macros: &'module HashMap<Symbol, Expression>,
     /// Whether the program binds `True` or `False` itself
     own_boolean: bool,
     /// Whether a conversion prints a module that starts in the kernel's scope, where a function
@@ -427,7 +442,9 @@ struct Printer<'module> {
 /// it follows.  The other comments inside the item go just before it, except a single comment
 /// at the end of its last line, which stays at the end of the item.
 pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
+    let macros = macro_functions(module);
     let printer = Printer {
+        macros: &macros,
         bindings: &module.exports.bindings,
         source: &module.source,
         mode,
@@ -704,12 +721,97 @@ impl Printer<'_> {
                 list([atom("import"), atom(text_literal(path))]),
             ]))),
             Fragment::Step {
+                form, syntax, span, ..
+            } if &**form == "%macro" && self.mode == Mode::Convert => {
+                self.macro_definition(syntax, span.as_ref()).map(Some)
+            }
+            Fragment::Step {
                 form,
                 syntax,
                 module,
                 span,
                 ..
             } => step(form, syntax, module.as_ref(), span.as_ref(), self.mode),
+        }
+    }
+
+    /// A macro definition, `(macro (name tree (context site) (rest trees)) body)`, from the
+    /// function that the expander binds to a hidden name.
+    fn macro_definition(&self, syntax: &Syntax, span: Option<&Span>) -> Outcome<Sexp> {
+        let (name, clause) = macro_clause(self.macros, syntax, span)?;
+        let parameters = clause
+            .patterns
+            .iter()
+            .map(|pattern| match macro_parameter(pattern) {
+                Some(MacroParameter::Tree(parameter)) => Ok(atom(&*parameter.name)),
+                Some(MacroParameter::Context(parameter)) => {
+                    Ok(list([atom("context"), atom(&*parameter.name)]))
+                }
+                Some(MacroParameter::Rest(parameter)) => {
+                    Ok(list([atom("rest"), atom(&*parameter.name)]))
+                }
+                None => Err(unconvertible("a macro parameter that is not a name", span)),
+            })
+            .collect::<Outcome<Vec<_>>>()?;
+        Ok(list([
+            atom("macro"),
+            list(std::iter::once(atom(&*name)).chain(parameters)),
+            self.expression(&self.with_free_variables(&clause.body))?,
+        ]))
+    }
+
+    /// A quoted tree, written so that the Lisp surface reads the same tree, with each
+    /// placeholder as `unquote` or `unquoteSplice` of the expression whose value fills it.  A
+    /// name that the Lisp surface reads as several tokens, a group that it reads as one of its
+    /// forms, and a kernel form that a rule of the source surface built, which the target's
+    /// scope does not bind, are refused.
+    fn quoted(&self, tree: &Syntax, splices: &[Expression], span: Option<&Span>) -> Outcome<Sexp> {
+        if let Some(spliced) = splice_index(tree).and_then(|index| splices.get(index)) {
+            let (expression, spliced_list) = unquoted(spliced);
+            return Ok(list([
+                atom(if spliced_list {
+                    "unquoteSplice"
+                } else {
+                    "unquote"
+                }),
+                self.expression(expression)?,
+            ]));
+        }
+        let refused = |what: &str| Err(unconvertible(what, span));
+        match &tree.kind {
+            SyntaxKind::Name(name) if name.starts_with('%') => {
+                refused("a quoted kernel form, which a rule of the source surface wrote")
+            }
+            SyntaxKind::Name(name)
+                if name.chars().any(|character| {
+                    character.is_whitespace() || "'\",.;()[]".contains(character)
+                }) =>
+            {
+                refused(&format!(
+                    "the quoted name `{name}`, which the Lisp surface reads as several tokens"
+                ))
+            }
+            SyntaxKind::Name(name) => Ok(atom(&**name)),
+            SyntaxKind::Integer(_) | SyntaxKind::Float(_) | SyntaxKind::Text(_) => {
+                Ok(atom(tree.to_string()))
+            }
+            SyntaxKind::Group(_) => {
+                let items = tree.as_group().unwrap_or_default();
+                match items.first().and_then(Syntax::as_name) {
+                    Some(head) if FORMS.contains(&&**head) || QUOTED_FORMS.contains(&&**head) => {
+                        refused(&format!(
+                            "a quoted group led by `{head}`, which the Lisp surface reads as its form"
+                        ))
+                    }
+                    _ => Ok(list(
+                        items
+                            .iter()
+                            .map(|item| self.quoted(item, splices, span))
+                            .collect::<Outcome<Vec<_>>>()?,
+                    )),
+                }
+            }
+            SyntaxKind::Block(_) => refused("a quoted block"),
         }
     }
 
@@ -918,6 +1020,14 @@ impl Printer<'_> {
                 ConstructorId::Kernel(KernelConstructor::Cons) => "Cons".to_owned(),
                 _ => info.name.to_string(),
             })),
+            Expression::Quote {
+                template,
+                splices,
+                span,
+            } if self.mode == Mode::Convert => Ok(list([
+                atom("quote"),
+                self.quoted(template, splices, span.as_ref())?,
+            ])),
             Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
         }
     }

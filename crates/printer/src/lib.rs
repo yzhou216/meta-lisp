@@ -19,18 +19,20 @@ mod comments;
 mod lisp;
 mod standard;
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use comments::{
     Comment, Origin, after_leading, blank_line_before, module_comments, place, rendered,
 };
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
-use meta_lisp_expander::{ExpandedModule, is_macro_function};
+use meta_lisp_expander::{ExpandedModule, is_macro_function, macro_function_name};
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, Expression, Fragment, Guard, Identifier,
     KernelConstructor, Literal, ModuleId, Pattern, Resolution, Target, TypeSyntax, TypeTarget,
 };
-use meta_lisp_tree::{MixfixElement, ScopeSet, Symbol, Syntax, SyntaxRule, mixfix_elements};
+use meta_lisp_tree::{
+    MixfixElement, ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, mixfix_elements,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -1007,6 +1009,106 @@ pub(crate) fn is_comment_rule(form: &str, syntax: &Syntax) -> bool {
             !hidden.is_empty() && hidden.iter().all(is_comment_token)
         }
         _ => false,
+    }
+}
+
+/// The function of each macro that a module defines at its top level, by the hidden name that
+/// the expander binds it to.
+pub(crate) fn macro_functions(module: &ExpandedModule) -> HashMap<Symbol, Expression> {
+    let (fragments, _) = parts(module);
+    fragments
+        .into_iter()
+        .filter_map(|fragment| match fragment {
+            Fragment::Define { name, value, .. } if is_macro_function(&name.name) => {
+                Some((name.name, value))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What a macro parameter receives, by its annotation: a tree, the call site, or the trees of
+/// the remaining arguments.
+pub(crate) enum MacroParameter<'pattern> {
+    Tree(&'pattern Identifier),
+    Context(&'pattern Identifier),
+    Rest(&'pattern Identifier),
+}
+
+pub(crate) fn macro_parameter(pattern: &Pattern) -> Option<MacroParameter<'_>> {
+    match pattern {
+        Pattern::Name(name) => Some(MacroParameter::Tree(name)),
+        Pattern::Annotated(inner, annotation) => {
+            let Pattern::Name(name) = &**inner else {
+                return None;
+            };
+            match annotation {
+                TypeSyntax::Name(kind) if matches!(&*kind.name, "Syntax" | "%tree") => {
+                    Some(MacroParameter::Tree(name))
+                }
+                TypeSyntax::Name(kind) if &*kind.name == "Context" => {
+                    Some(MacroParameter::Context(name))
+                }
+                TypeSyntax::Apply(_, arguments, _) if arguments.len() == 1 => {
+                    Some(MacroParameter::Rest(name))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The clause of a macro's function: its parameters and its body.
+pub(crate) fn macro_clause<'module>(
+    macros: &'module HashMap<Symbol, Expression>,
+    syntax: &Syntax,
+    span: Option<&Span>,
+) -> Outcome<(Symbol, &'module Clause)> {
+    let name = match syntax.as_group() {
+        Some([_, name, ..]) => name.as_name().cloned(),
+        _ => None,
+    };
+    let clause = name
+        .as_ref()
+        .and_then(|name| macros.get(&Symbol::from(macro_function_name(name))))
+        .and_then(|function| match without_empty_blocks(function) {
+            Expression::Lambda { clauses, .. } => match &clauses[..] {
+                [clause] if clause.guard.is_none() => Some(clause),
+                _ => None,
+            },
+            _ => None,
+        });
+    name.zip(clause)
+        .ok_or_else(|| unconvertible("this macro definition", span))
+}
+
+/// The number of the placeholder that a quoted tree is, `(%splice n)`, where the value of the
+/// quotation's `n`th unquoted expression goes.
+pub(crate) fn splice_index(tree: &Syntax) -> Option<usize> {
+    match tree.as_group() {
+        Some([head, index]) if head.is_name("%splice") => match &index.kind {
+            SyntaxKind::Integer(index) => index.to_string().parse().ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The expression that a quotation unquotes, without the annotation that the surfaces' unquote
+/// rules give it, and whether its trees are spliced among the items around it: an annotation
+/// that applies a type, as `List Syntax` does, says so.
+pub(crate) fn unquoted(expression: &Expression) -> (&Expression, bool) {
+    match expression {
+        Expression::Annotate {
+            expression: inner,
+            annotation,
+            ..
+        } => (
+            inner,
+            matches!(annotation, TypeSyntax::Apply(_, arguments, _) if arguments.len() == 1),
+        ),
+        other => (other, false),
     }
 }
 
