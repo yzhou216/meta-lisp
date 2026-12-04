@@ -1247,22 +1247,25 @@ impl Checker<'_> {
                 |(environment, checked, state), component| {
                     let (environment, typed, state) =
                         self.component(component, &signatures, &environment, level, state)?;
-                    Ok::<_, Box<Diagnostic>>((
-                        environment,
-                        checked.into_iter().chain(typed).collect::<Vec<_>>(),
-                        state,
-                    ))
+                    // Extended in place, since collecting both into a new list at every
+                    // component would copy the whole list each time
+                    let mut checked: Vec<CheckedDefinition> = checked;
+                    checked.extend(typed);
+                    Ok::<_, Box<Diagnostic>>((environment, checked, state))
                 },
             )?;
+        let checked_values: StandardMap<VariableId, &Term> = checked
+            .iter()
+            .map(|(typed, value)| (typed.id, value))
+            .collect();
         let elaborated = |definitions: &[Definition]| {
             definitions
                 .iter()
                 .map(|definition| {
-                    checked
-                        .iter()
-                        .find(|(typed, _)| typed.id == definition.id)
-                        .map(|(_, value)| Definition {
-                            value: value.clone(),
+                    checked_values
+                        .get(&definition.id)
+                        .map(|value| Definition {
+                            value: (*value).clone(),
                             ..definition.clone()
                         })
                         .ok_or_else(|| {
@@ -1568,90 +1571,145 @@ fn references_after(found: Vec<VariableId>, term: &Term) -> Vec<VariableId> {
 
 /// The definitions of a group split into strongly connected components of their dependencies,
 /// each after the components it depends on.  A use of a definition with a signature is not a
-/// dependency, since the signature already gives its type.
+/// dependency, since the signature already gives its type.  The members of a component keep
+/// the order of the group, the components are numbered by their first members, and each round
+/// places the first component whose dependencies are all placed.
 fn dependency_components<'group>(
     definitions: &[&'group Definition],
     signatures: &Signatures,
 ) -> Vec<Vec<&'group Definition>> {
     use std::collections::BTreeSet;
-    let ids: BTreeSet<VariableId> = definitions.iter().map(|definition| definition.id).collect();
-    let edges: StandardMap<VariableId, BTreeSet<VariableId>> = definitions
+    let positions: StandardMap<VariableId, usize> = definitions
+        .iter()
+        .enumerate()
+        .map(|(position, definition)| (definition.id, position))
+        .collect();
+    let successors: Vec<Vec<usize>> = definitions
         .iter()
         .map(|definition| {
-            let needs = references(&definition.value)
+            references(&definition.value)
                 .into_iter()
-                .filter(|id| ids.contains(id) && !signatures.contains_key(id))
-                .collect();
-            (definition.id, needs)
+                .filter(|id| !signatures.contains_key(id))
+                .filter_map(|id| positions.get(&id).copied())
+                .collect::<BTreeSet<usize>>()
+                .into_iter()
+                .collect()
         })
         .collect();
-    // What each definition reaches, by growing the sets until nothing changes
-    let reach = std::iter::successors(Some(edges.clone()), |reach| {
-        let next: StandardMap<VariableId, BTreeSet<VariableId>> = reach
-            .iter()
-            .map(|(id, reached)| {
-                let grown = reached
-                    .iter()
-                    .flat_map(|other| reach.get(other).into_iter().flatten().copied())
-                    .chain(reached.iter().copied())
-                    .collect();
-                (*id, grown)
-            })
-            .collect();
-        (next != *reach).then_some(next)
-    })
-    .last()
-    .expect("successors yields its first state");
-    let together = |first: VariableId, second: VariableId| {
-        first == second || (reach[&first].contains(&second) && reach[&second].contains(&first))
-    };
-    let components: Vec<Vec<&Definition>> =
-        definitions
-            .iter()
-            .fold(Vec::new(), |components, definition| {
-                if components.iter().any(|component: &Vec<&Definition>| {
-                    component.iter().any(|member| member.id == definition.id)
-                }) {
-                    components
-                } else {
-                    let component = definitions
-                        .iter()
-                        .copied()
-                        .filter(|other| together(definition.id, other.id))
-                        .collect();
-                    components.into_iter().chain([component]).collect()
-                }
+    let components = strongly_connected(&successors);
+    let component_of = components.iter().enumerate().fold(
+        vec![0; definitions.len()],
+        |mut component_of, (component, members)| {
+            members
+                .iter()
+                .for_each(|member| component_of[*member] = component);
+            component_of
+        },
+    );
+    let needs: Vec<BTreeSet<usize>> = components
+        .iter()
+        .enumerate()
+        .map(|(component, members)| {
+            members
+                .iter()
+                .flat_map(|member| successors[*member].iter().map(|next| component_of[*next]))
+                .filter(|other| *other != component)
+                .collect()
+        })
+        .collect();
+    meta_lisp_resolver::placement_order(&needs)
+        .into_iter()
+        .map(|component| {
+            components[component]
+                .iter()
+                .map(|member| definitions[*member])
+                .collect()
+        })
+        .collect()
+}
+
+/// The strongly connected components of a graph whose nodes are positions, given the
+/// successors of each, by Tarjan's algorithm.  Each component lists its nodes in increasing
+/// order, and the components come in the order of their first nodes.  The search keeps its own
+/// stack of nodes to return to, so a long chain of dependencies cannot overflow the thread's.
+fn strongly_connected(successors: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    /// What the search knows of a node it has reached.
+    #[derive(Clone, Copy)]
+    struct Visit {
+        /// When the search reached the node
+        order: usize,
+        /// The earliest node still open that the node reaches
+        lowest: usize,
+        open: bool,
+    }
+    let mut visits: Vec<Option<Visit>> = vec![None; successors.len()];
+    let mut open: Vec<usize> = Vec::new();
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut reached = 0;
+    (0..successors.len()).for_each(|root| {
+        if visits[root].is_some() {
+            return;
+        }
+        // Nodes being searched, each with the position of its next successor to follow
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut enter = |node: usize, visits: &mut Vec<Option<Visit>>, open: &mut Vec<usize>| {
+            visits[node] = Some(Visit {
+                order: reached,
+                lowest: reached,
+                open: true,
             });
-    // Each round places a component whose dependencies outside it are placed
-    (0..components.len())
-        .fold(
-            (Vec::new(), BTreeSet::new()),
-            |(ordered, placed): (Vec<Vec<&Definition>>, BTreeSet<VariableId>), _| {
-                let ready = components.iter().find(|component| {
-                    component.iter().all(|member| !placed.contains(&member.id))
-                        && component.iter().all(|member| {
-                            edges[&member.id].iter().all(|need| {
-                                placed.contains(need)
-                                    || component.iter().any(|inside| inside.id == *need)
-                            })
-                        })
-                });
-                match ready {
-                    Some(component) => {
-                        let placed = placed
-                            .into_iter()
-                            .chain(component.iter().map(|member| member.id))
-                            .collect();
-                        (
-                            ordered.into_iter().chain([component.clone()]).collect(),
-                            placed,
-                        )
+            reached += 1;
+            open.push(node);
+        };
+        enter(root, &mut visits, &mut open);
+        path.push((root, 0));
+        while let Some(&(node, next)) = path.last() {
+            match successors[node].get(next) {
+                Some(&successor) => {
+                    path.last_mut().expect("the path is not empty").1 += 1;
+                    match visits[successor] {
+                        None => {
+                            enter(successor, &mut visits, &mut open);
+                            path.push((successor, 0));
+                        }
+                        Some(visit) if visit.open => {
+                            let current = visits[node]
+                                .as_mut()
+                                .expect("a node on the path is visited");
+                            current.lowest = current.lowest.min(visit.order);
+                        }
+                        Some(_) => {}
                     }
-                    None => (ordered, placed),
                 }
-            },
-        )
-        .0
+                None => {
+                    path.pop();
+                    let visit = visits[node].expect("a node on the path is visited");
+                    if let Some(&(parent, _)) = path.last() {
+                        let above = visits[parent]
+                            .as_mut()
+                            .expect("a node on the path is visited");
+                        above.lowest = above.lowest.min(visit.lowest);
+                    }
+                    if visit.lowest == visit.order {
+                        let start = open
+                            .iter()
+                            .rposition(|member| *member == node)
+                            .expect("an open node is on the stack");
+                        let mut component: Vec<usize> = open.split_off(start);
+                        component.iter().for_each(|member| {
+                            if let Some(visit) = visits[*member].as_mut() {
+                                visit.open = false;
+                            }
+                        });
+                        component.sort_unstable();
+                        components.push(component);
+                    }
+                }
+            }
+        }
+    });
+    components.sort_by_key(|component| component[0]);
+    components
 }
 
 fn literal_type(literal: &Literal) -> Type {
@@ -1680,5 +1738,31 @@ fn admits_equality(type_: &Type, admission: &Admission) -> bool {
             .fields
             .values()
             .all(|field| admits_equality(field, admission)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn components_come_in_the_order_of_their_first_nodes() {
+        let successors = [vec![3], vec![2], vec![1, 3], vec![0], vec![4], vec![]];
+        assert_eq!(
+            strongly_connected(&successors),
+            [vec![0, 3], vec![1, 2], vec![4], vec![5]]
+        );
+    }
+
+    #[test]
+    fn a_long_chain_does_not_overflow_the_stack() {
+        let nodes = 200_000;
+        let chain: Vec<Vec<usize>> = (0..nodes)
+            .map(|node| (node + 1..nodes).take(1).collect())
+            .collect();
+        let components = strongly_connected(&chain);
+        assert_eq!(components.len(), nodes);
+        let cycle: Vec<Vec<usize>> = (0..nodes).map(|node| vec![(node + 1) % nodes]).collect();
+        assert_eq!(strongly_connected(&cycle), [(0..nodes).collect::<Vec<_>>()]);
     }
 }
