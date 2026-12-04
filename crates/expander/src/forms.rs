@@ -107,19 +107,18 @@ enum BlockKind {
 /// The names that a block's lines define in one namespace, each once, in the order of their
 /// last definitions.
 fn latest(defined: &[Defined], values: bool) -> Vec<Symbol> {
-    let names: Vec<Symbol> = defined
+    // Walking back from the end meets each name's last definition first
+    let mut seen = std::collections::HashSet::new();
+    let backwards: Vec<Symbol> = defined
         .iter()
+        .rev()
         .filter_map(|defined| match (defined, values) {
             (Defined::Value(name), true) | (Defined::Type(name), false) => Some(name.clone()),
             _ => None,
         })
+        .filter(|name| seen.insert(name.clone()))
         .collect();
-    names
-        .iter()
-        .enumerate()
-        .filter(|(index, name)| !names[index + 1..].contains(name))
-        .map(|(_, name)| name.clone())
-        .collect()
+    backwards.into_iter().rev().collect()
 }
 
 /// The values that a block's lines define and that are still visible at its end, where names
