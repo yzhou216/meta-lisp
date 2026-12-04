@@ -1,0 +1,14 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; A value waits for the values it needs, and meanwhile the values after it whose needs are
+; computed go first, in the order of the group.  `early` needs `late` through `read`, so
+; `middle` is computed before `late` and before `early`, and its abort ends the program.
+(%define early (read 0))
+(%define read (%lambda (%clause (_) late)))
+(%define middle (%abort "middle is computed first"))
+(%define late (%abort "late is computed second"))
+
+(%define main early)

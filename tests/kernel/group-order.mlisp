@@ -1,0 +1,49 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; The values of a recursive group are computed in the order of their dependencies, and a value
+; depends on every value that the group's functions it refers to can read.  Each value below
+; comes before `base`, which it needs, so `base` is computed first.  The values need it
+; directly, through a function they call, through a function stored in a record and called
+; later, through a closure or a lazy field that a function builds, and through a function of
+; seven parameters applied to six.  `local` does the same in a block inside a function.
+(%data Later (a) (Later (%lazy a)))
+
+(%define direct (%integer.add base 1))
+
+(%define called (plus 1))
+(%define plus (%lambda (%clause (x) (%integer.add base x))))
+
+(%define stored (%record (function plus)))
+
+(%define closure (adder 0))
+(%define adder (%lambda (%clause (_) (%lambda (%clause (y) (%integer.add base y))))))
+
+(%define delayed (postpone 0))
+(%define postpone (%lambda (%clause (_) (Later base))))
+(%define force (%lambda (%clause ((Later value)) value)))
+
+(%define partial (seven 1 2 3 4 5 6))
+(%define seven (%lambda (%clause (a b c d e f g) (%integer.add base g))))
+
+(%define local
+  (%lambda
+    (%clause (n)
+      (%let ((%define first (add 1))
+             (%define add (%lambda (%clause (x) (%integer.add second x))))
+             (%define second n))
+        first))))
+
+(%define base 2)
+
+(%define main
+  (%list
+    direct
+    called
+    ((%field stored function) 3)
+    (closure 4)
+    (force delayed)
+    (partial 7)
+    (local 5)))

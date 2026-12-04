@@ -1,0 +1,16 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/kernel/group-order-abort.mlisp
+---
+status: Some(2)
+stderr:
+abort
+
+  error: evaluation aborted: middle is computed first
+    ╭─[group-order-abort.mlisp:11:18]
+ 10 │ (%define read (%lambda (%clause (_) late)))
+ 11 │ (%define middle (%abort "middle is computed first"))
+    ·                  ─────────────────────────────────
+ 12 │ (%define late (%abort "late is computed second"))
+    ╰────

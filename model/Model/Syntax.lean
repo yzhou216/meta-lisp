@@ -13,6 +13,15 @@ The untyped kernel: the terms that `mlisp expand` prints for a module, read from
 s-expressions.  A list of patterns is split by constructor arity, as the resolver splits it,
 so `(Some (Some x))` as a clause's patterns is the one pattern `Some (Some x)`.  Signatures,
 token rules and other forms that only matter to reading and typing are dropped.
+
+A block's fragments are split into recursive groups as the resolver splits them: each maximal
+run of value fragments is one group, which a token rule or another form that only matters to
+reading ends.  Each group is a block of its own, inside the block of the group before it, and
+its values come in the order the resolver computes them, after its functions, so the evaluator
+computes them in sequence.  Each round takes the first value, in the order of the group, whose
+needs are all taken, where a value needs the values of its group that it refers to, inside
+lambdas too, and those that the group's functions it refers to reach in turn.  A value that
+needs itself has no value, which `mlisp` rejects, and the model reports as an error.
 -/
 
 namespace Model
@@ -177,6 +186,104 @@ def clausePatterns (table : Constructors) (sexp : Sexp) : Except String (List Pa
     | .group items => patterns table items
     | other => do .ok [← single table other]
 
+/-- A fragment of a block as the model sees it: a step, which ends a recursive group, or a value
+fragment of one, with the definition it makes, if any. -/
+inductive Fragment where
+  | step
+  | value (definition : Option (String × Term))
+
+/-- The names a pattern binds. -/
+partial def patternNames : Pattern → List String
+  | .wildcard | .integer _ | .text _ => []
+  | .variable name => [name]
+  | .constructor _ arguments => arguments.flatMap patternNames
+  | .as name pattern => name :: patternNames pattern
+  | .or alternatives => alternatives.flatMap patternNames
+
+/-- The names among some names that a list of bound names does not hide. -/
+def unbound (bound : List String) (names : List String) : List String :=
+  names.filter fun name => !bound.contains name
+
+mutual
+  /-- The names a term refers to and does not bind itself, inside lambdas too. -/
+  partial def freeNames : Term → List String
+    | .variable name => [name]
+    | .integer _ | .text _ | .constructor _ | .primitive _ => []
+    | .lambda clauses => clauses.flatMap clauseFreeNames
+    | .apply function arguments => freeNames function ++ arguments.flatMap freeNames
+    | .block definitions body =>
+      unbound (definitions.map (·.1)) (definitions.flatMap (freeNames ·.2) ++ freeNames body)
+    | .record fields => fields.flatMap (freeNames ·.2)
+    | .field record _ => freeNames record
+    | .update record fields => freeNames record ++ fields.flatMap (freeNames ·.2)
+    | .delay inner | .force inner => freeNames inner
+
+  /-- The names a clause refers to that its patterns do not bind. -/
+  partial def clauseFreeNames : Clause → List String
+    | .mk patterns guard body =>
+      let inner := match guard with
+        | none => freeNames body
+        | some (condition, pattern) =>
+          freeNames condition ++ unbound (patternNames pattern) (freeNames body)
+      unbound (patterns.flatMap patternNames) inner
+end
+
+/-- The names of values that some names reach among a recursive group's definitions: the name of
+a value is reached, and the name of a function leads on to the names that its term refers to.
+`seen` holds the names already followed. -/
+partial def reachedValues (functions : List (String × List String)) (values : List String) :
+    List String → List String → List String
+  | [], _ => []
+  | name :: pending, seen =>
+    if seen.contains name then reachedValues functions values pending seen
+    else if values.contains name then
+      name :: reachedValues functions values pending (name :: seen)
+    else
+      match functions.find? (·.1 == name) with
+      | some (_, next) => reachedValues functions values (next ++ pending) (name :: seen)
+      | none => reachedValues functions values pending (name :: seen)
+
+/-- Values in the order they are computed, each with the values it needs: each round takes the
+first value whose needs are all among the names in `done`.  Values that are never taken need
+themselves. -/
+partial def placeValues :
+    List (String × Term × List String) → List String → Except String (List (String × Term))
+  | [], _ => .ok []
+  | waiting, done =>
+    match waiting.find? fun (_, _, needs) => needs.all done.contains with
+    | some (name, value, _) => do
+      let rest ← placeValues (waiting.filter (·.1 != name)) (name :: done)
+      .ok ((name, value) :: rest)
+    | none =>
+      let names := ", ".intercalate (waiting.map fun (name, _, _) => s!"`{name}`")
+      .error s!"no value among {names} can be computed, since each needs itself or another"
+
+/-- The definitions of a recursive group, its functions first and then its values in the order
+they are computed. -/
+def orderGroup (definitions : List (String × Term)) : Except String (List (String × Term)) := do
+  let names := definitions.map (·.1)
+  let refersTo (term : Term) := (freeNames term).filter names.contains
+  let (functions, values) := definitions.partition fun (_, term) =>
+    match term with
+    | .lambda _ => true
+    | _ => false
+  let followed := functions.map fun (name, term) => (name, refersTo term)
+  let valueNames := values.map (·.1)
+  let needs := values.map fun (name, term) =>
+    (name, term, reachedValues followed valueNames (refersTo term) [])
+  .ok (functions ++ (← placeValues needs []))
+
+/-- The recursive groups of a block's fragments: the definitions of each maximal run of value
+fragments. -/
+def runs (fragments : List Fragment) : List (List (String × Term)) :=
+  let groups := fragments.foldr (init := [[]]) fun fragment groups =>
+    match fragment, groups with
+    | .step, _ => [] :: groups
+    | .value none, _ => groups
+    | .value (some definition), first :: rest => (definition :: first) :: rest
+    | .value (some definition), [] => [[definition]]
+  groups.filter (!·.isEmpty)
+
 mutual
   partial def term (table : Constructors) : Sexp → Except String Term
     | .integer value => .ok (.integer value)
@@ -189,7 +296,9 @@ mutual
     | .group [] => .error "an empty group has no value"
     | .group (.atom "%lambda" :: clauses) => do .ok (.lambda (← clauses.mapM (clause table)))
     | .group [.atom "%let", .group bindings, body] => do
-      .ok (.block (← definitions table bindings) (← term table body))
+      let groups ← (runs (← bindings.mapM (fragment table))).mapM orderGroup
+      let inner ← term table body
+      .ok (groups.foldr .block inner)
     | .group (.atom "%record" :: fields) => do .ok (.record (← fields.mapM (labeled table)))
     | .group [.atom "%field", record, .atom label] => do .ok (.field (← term table record) label)
     | .group (.atom "%update" :: record :: fields) => do
@@ -213,21 +322,19 @@ mutual
         (some (← term table condition, ← single table pattern)) (← term table body))
     | _ => .error "a `%lambda` holds `%clause` forms"
 
-  /-- The definitions of a block.  A function shape `(%define (name pattern ...) body)` is a
-  lambda of one clause, and forms that only matter to reading and typing are dropped. -/
-  partial def definitions (table : Constructors) (bindings : List Sexp) :
-      Except String (List (String × Term)) :=
-    bindings.filterMapM fun binding =>
-      match binding with
-      | .group [.atom "%define", .atom name, value] => do .ok (some (name, ← term table value))
-      | .group (.atom "%define" :: .group (.atom name :: parameters) :: rest) => do
-        let clause ← clause table (.group (.atom "%clause" :: .group parameters :: rest))
-        .ok (some (name, .lambda [clause]))
-      | .group (.atom head :: _) =>
-        if ["%data", "%signature", "%token", "%hide", "%alias", "%fixity", "%syntax"].contains head
-        then .ok none
-        else .error s!"the model does not know the binding form `{head}`"
-      | _ => .error "a block holds binding forms"
+  /-- A fragment of a block.  A function shape `(%define (name pattern ...) body)` is a lambda
+  of one clause, and forms that only matter to reading and typing make no definition. -/
+  partial def fragment (table : Constructors) : Sexp → Except String Fragment
+    | .group [.atom "%define", .atom name, value] => do
+      .ok (.value (some (name, ← term table value)))
+    | .group (.atom "%define" :: .group (.atom name :: parameters) :: rest) => do
+      let clause ← clause table (.group (.atom "%clause" :: .group parameters :: rest))
+      .ok (.value (some (name, .lambda [clause])))
+    | .group (.atom head :: _) =>
+      if ["%data", "%signature"].contains head then .ok (.value none)
+      else if ["%token", "%hide", "%alias", "%fixity", "%syntax"].contains head then .ok .step
+      else .error s!"the model does not know the binding form `{head}`"
+    | _ => .error "a block holds binding forms"
 end
 
 /-- A module's term from the s-expression `mlisp expand` prints for it. -/
