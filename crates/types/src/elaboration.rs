@@ -174,3 +174,68 @@ pub struct Elaboration {
     pub(crate) state: State,
     pub(crate) environment: Environment,
 }
+
+impl Elaboration {
+    /// The type of each variable that the module binds and inference recorded a type for: the
+    /// scheme of every definition, those of nested blocks included, and the type of every
+    /// parameter that a clause binds to a variable as a whole.  The types are resolved against
+    /// the final state of inference, so they are complete, and tooling can show them.
+    pub fn bound_types(&self) -> Vec<(VariableId, Scheme)> {
+        let terms = self
+            .groups
+            .iter()
+            .flat_map(|group| group.definitions.iter())
+            .map(|definition| &definition.value)
+            .chain([&*self.body])
+            .flat_map(Typed::descendants)
+            .collect::<Vec<_>>();
+        let nested = terms
+            .iter()
+            .filter_map(|term| match term {
+                Typed::Let { groups, .. } => Some(groups.iter()),
+                _ => None,
+            })
+            .flatten();
+        let definitions = self
+            .groups
+            .iter()
+            .chain(nested)
+            .flat_map(|group| group.definitions.iter())
+            .map(|definition| {
+                let scheme = Scheme {
+                    quantified: definition.scheme.quantified.clone(),
+                    body: self.state.resolve(&definition.scheme.body),
+                };
+                (definition.id, scheme)
+            });
+        let parameters = terms
+            .iter()
+            .filter_map(|term| match term {
+                Typed::Lambda(lambda) => Some(lambda),
+                _ => None,
+            })
+            .flat_map(|lambda| {
+                lambda.clauses.iter().flat_map(|clause| {
+                    clause.patterns.iter().zip(&lambda.parameters).filter_map(
+                        |(pattern, parameter)| {
+                            let resolved = Scheme::monomorphic(self.state.resolve(parameter));
+                            Some((whole_variable(pattern)?, resolved))
+                        },
+                    )
+                })
+            });
+        definitions.chain(parameters).collect()
+    }
+}
+
+/// The variable that a pattern binds to the whole value it matches, if it binds one.
+fn whole_variable(pattern: &Pattern) -> Option<VariableId> {
+    match pattern {
+        Pattern::Variable { id, .. } | Pattern::As { id, .. } => Some(*id),
+        Pattern::Annotated { pattern, .. } => whole_variable(pattern),
+        Pattern::Wildcard(_)
+        | Pattern::Literal(..)
+        | Pattern::Constructor { .. }
+        | Pattern::Or { .. } => None,
+    }
+}
