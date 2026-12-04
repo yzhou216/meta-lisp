@@ -261,20 +261,30 @@ def treePrimitive : String → Option Term
   | "%location" => some (opaquePrimitive "%location" [treeType] .string)
   | _ => none
 
-/-- The template of a quotation with `count` splices, from the tree that its string holds.  A
-placeholder `(%splice n)` refers to the splice at position `n`; one without such a splice stays
-in the tree, as in the interpreter.  A block of bindings, which the string shows only by its
-position in the source, is outside the core. -/
-partial def template (count : Nat) : Sexp → Reading Template
-  | .atom spelling => .ok (.name spelling)
-  | .integer value => .ok (.integer value)
-  | .float spelling => .ok (.float spelling)
-  | .text value => .ok (.text value)
-  | .group [.atom "%splice", .integer index] =>
-    if index < count then .ok (.splice index.toNat)
-    else .ok (.group [.name "%splice", .integer index])
-  | .group (.atom "%block" :: _) => unsupported "quotations of blocks of bindings"
-  | .group items => do .ok (.group (← items.mapM (template count)))
+mutual
+  /-- The template of a quotation with `count` splices, from the tree that its string holds.  A
+  placeholder `(%splice n)` refers to the splice at position `n`, and `(%spliceList n)` among
+  the items of a group to the list that the splice at position `n` gives; one without such a
+  splice stays in the tree, as in the interpreter.  A block of bindings, which the string shows
+  only by its position in the source, is outside the core. -/
+  partial def template (count : Nat) : Sexp → Reading Template
+    | .atom spelling => .ok (.name spelling)
+    | .integer value => .ok (.integer value)
+    | .float spelling => .ok (.float spelling)
+    | .text value => .ok (.text value)
+    | .group [.atom "%splice", .integer index] =>
+      if index < count then .ok (.splice index.toNat)
+      else .ok (.group [.one (.name "%splice"), .one (.integer index)])
+    | .group (.atom "%block" :: _) => unsupported "quotations of blocks of bindings"
+    | .group items => do .ok (.group (← items.mapM (templateItem count)))
+
+  /-- An item of a group in a template. -/
+  partial def templateItem (count : Nat) : Sexp → Reading Item
+    | .group [.atom "%spliceList", .integer index] =>
+      if index < count then .ok (.spliced index.toNat)
+      else .ok (.one (.group [.one (.name "%spliceList"), .one (.integer index)]))
+    | item => do .ok (.one (← template count item))
+end
 
 /-- A name, with the types its scheme's variables stand for: a constructor, a primitive or a
 variable. -/
@@ -328,7 +338,8 @@ mutual
       let tree ← match Sexp.read text with
         | .ok tree => .ok tree
         | .error message => malformed s!"the template of a quotation is not a tree: {message}"
-      .ok (quotation (← template splices.length tree) (← splices.mapM (term tables)))
+      let template ← template splices.length tree
+      .ok (quotation template (template.spliceTypes splices.length) (← splices.mapM (term tables)))
     | .group (.atom "%quote" :: _) =>
       malformed "a quotation is `(%quote template splice ...)`, with its template as a string"
     | .group [_] => malformed "an application needs arguments"
@@ -707,6 +718,13 @@ def evaluate (text : String) : String :=
 #guard fails "(%let () (%integer.add (%render (%name \"x\")) 1))"
 #guard checks "(%let () (%string.append (%location (%name \"x\")) \"!\"))"
 #guard fails "(%let () (%location \"text\"))"
+
+-- A splice of a list of trees checks against the type of lists of trees, and only that
+#guard checks "(%let () (%quote \"(f (%spliceList 0) x)\" ((%at %cons %tree) (%name \"a\") (%at %nil %tree))))"
+#guard fails "(%let () (%quote \"(f (%spliceList 0))\" (%name \"a\")))"
+#guard fails "(%let () (%quote \"(f (%splice 0))\" ((%at %cons %tree) (%name \"a\") (%at %nil %tree))))"
+#guard evaluate "(%let () (%quote \"(f (%spliceList 0))\" (%at %nil %tree)))" ==
+  "aborted: the model does not compute the splice of a list of trees"
 
 -- A quotation's erasure builds the tree with the splice's tree in place of its placeholder,
 -- `%introduce` gives its tree as it is, since the model keeps no scopes, and `%render` aborts

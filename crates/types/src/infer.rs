@@ -13,7 +13,7 @@ use meta_lisp_kernel::{
     Resolution, TypeId, TypeTarget, VariableId,
 };
 use meta_lisp_resolver::{Clause, Definition, Group, Guard, Lambda, Pattern, Term};
-use meta_lisp_tree::{Symbol, serialization::sorted_map};
+use meta_lisp_tree::{Symbol, Syntax, SyntaxKind, serialization::sorted_map};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -358,13 +358,35 @@ impl Checker<'_> {
                 splices,
                 span,
             } => {
-                let (typed_splices, elaborated_splices, state) = splices.iter().try_fold(
-                    (Vec::new(), Vec::new(), state),
-                    |(typed_splices, elaborated_splices, state), splice| {
+                // A splice of a list of trees, as `unquoteSplice` annotates its operand, puts
+                // the trees among the items of the group around it; any other splice is one tree
+                let (typed_splices, elaborated_splices, lists, state) = splices.iter().try_fold(
+                    (Vec::new(), Vec::new(), Vec::new(), state),
+                    |(typed_splices, elaborated_splices, lists, state), splice| {
                         let (found, typed_splice, elaborated_splice, state) =
                             self.infer(splice, environment, level, state)?;
-                        let state =
-                            self.unify(&Type::tree(), &found, environment, splice.span(), state)?;
+                        let (is_list, state) = match state.shallow(&found) {
+                            Type::Constant(Constant::List, elements) => (
+                                true,
+                                self.unify(
+                                    &Type::tree(),
+                                    &elements[0],
+                                    environment,
+                                    splice.span(),
+                                    state,
+                                )?,
+                            ),
+                            _ => (
+                                false,
+                                self.unify(
+                                    &Type::tree(),
+                                    &found,
+                                    environment,
+                                    splice.span(),
+                                    state,
+                                )?,
+                            ),
+                        };
                         Ok::<_, Box<Diagnostic>>((
                             typed_splices
                                 .into_iter()
@@ -374,10 +396,22 @@ impl Checker<'_> {
                                 .into_iter()
                                 .chain([elaborated_splice])
                                 .collect::<Vec<_>>(),
+                            lists.into_iter().chain([is_list]).collect::<Vec<_>>(),
                             state,
                         ))
                     },
                 )?;
+                if spliced_index(template).is_some_and(|index| lists[index]) {
+                    return Err(Box::new(
+                        Diagnostic::error(
+                            "misplaced-splice",
+                            "a list of trees can only be spliced among the items of a group",
+                        )
+                        .at_optional(span.clone())
+                        .with_hint("put the splice inside a group, as in `quote (f unquoteSplice arguments)`"),
+                    ));
+                }
+                let template = with_list_splices(template, &lists);
                 Ok((
                     Type::tree(),
                     Typed::Quote {
@@ -385,7 +419,7 @@ impl Checker<'_> {
                         splices: typed_splices.into(),
                     },
                     Term::Quote {
-                        template: template.clone(),
+                        template,
                         splices: elaborated_splices.into(),
                         span: span.clone(),
                     },
@@ -1432,6 +1466,42 @@ type CheckedDefinition = (TypedDefinition, Term);
 /// The scheme of each definition with a signature, the names of its variables, and where
 /// the signature is.
 type Signatures = StandardMap<VariableId, (Scheme, Vec<Symbol>, Option<Span>)>;
+
+/// The index of a quotation's placeholder `(%splice n)`, when the tree is one.
+fn spliced_index(template: &Syntax) -> Option<usize> {
+    match template.as_group() {
+        Some([head, index]) if head.is_name("%splice") => match &index.kind {
+            SyntaxKind::Integer(index) => usize::try_from(&**index).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A quotation's template with the placeholder of each splice of a list of trees written
+/// `(%spliceList n)`, which the evaluator and the model replace by the list's trees among the
+/// items of the group around it.
+fn with_list_splices(template: &Syntax, lists: &[bool]) -> Syntax {
+    match (spliced_index(template), template.as_group()) {
+        (Some(index), Some([head, number])) if lists.get(index) == Some(&true) => Syntax {
+            kind: SyntaxKind::Group(Arc::from([
+                Syntax::name("%spliceList", head.span.clone(), head.scopes.clone()),
+                number.clone(),
+            ])),
+            ..template.clone()
+        },
+        (None, Some(items)) => Syntax {
+            kind: SyntaxKind::Group(
+                items
+                    .iter()
+                    .map(|item| with_list_splices(item, lists))
+                    .collect(),
+            ),
+            ..template.clone()
+        },
+        _ => template.clone(),
+    }
+}
 
 /// Every variable a term refers to, inside lambdas too.
 fn references(term: &Term) -> Vec<VariableId> {

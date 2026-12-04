@@ -896,24 +896,47 @@ fn splice(
     }
 }
 
-/// A template with its `(%splice n)` placeholders replaced by the trees the splices built.
-fn filled(template: &Syntax, values: &[Value]) -> Syntax {
-    match &template.kind {
-        SyntaxKind::Group(items) => match items.as_ref() {
-            [
-                head,
-                Syntax {
-                    kind: SyntaxKind::Integer(index),
-                    ..
-                },
-            ] if head.is_name("%splice") => usize::try_from(&**index)
-                .ok()
-                .and_then(|index| values.get(index))
-                .map_or_else(|| template.clone(), as_tree),
-            _ => Syntax {
-                kind: SyntaxKind::Group(items.iter().map(|item| filled(item, values)).collect()),
-                ..template.clone()
+/// The splice that a placeholder `(%splice n)` or `(%spliceList n)` refers to, and whether
+/// it is a list of trees.
+fn placeholder<'values>(
+    template: &Syntax,
+    values: &'values [Value],
+) -> Option<(&'values Value, bool)> {
+    match template.as_group()? {
+        [
+            head,
+            Syntax {
+                kind: SyntaxKind::Integer(index),
+                ..
             },
+        ] if head.is_name("%splice") || head.is_name("%spliceList") => usize::try_from(&**index)
+            .ok()
+            .and_then(|index| values.get(index))
+            .map(|value| (value, head.is_name("%spliceList"))),
+        _ => None,
+    }
+}
+
+/// A template with its `(%splice n)` placeholders replaced by the trees the splices built,
+/// and its `(%spliceList n)` placeholders by the trees of the lists they built, among the
+/// items of the group around each.
+fn filled(template: &Syntax, values: &[Value]) -> Syntax {
+    match (placeholder(template, values), &template.kind) {
+        (Some((value, false)), _) => as_tree(value),
+        (None, SyntaxKind::Group(items)) => Syntax {
+            kind: SyntaxKind::Group(
+                items
+                    .iter()
+                    .flat_map(|item| match placeholder(item, values) {
+                        Some((list, true)) => list
+                            .list_elements()
+                            .map(|elements| elements.iter().map(as_tree).collect())
+                            .unwrap_or_else(|| vec![item.clone()]),
+                        _ => vec![filled(item, values)],
+                    })
+                    .collect(),
+            ),
+            ..template.clone()
         },
         _ => template.clone(),
     }

@@ -11,7 +11,8 @@ import Model.Typed.Arity
 
 `(%quote template splice ...)` evaluates its splices in order and builds the syntax tree of its
 template, with each placeholder `(%splice n)` replaced by the tree that the splice at position
-`n` gave.  The model represents a syntax tree as a value of the data type `%tree`, whose
+`n` gave, and each placeholder `(%spliceList n)` among the items of a group replaced by the trees
+of the list that the splice at position `n` gave.  The model represents a syntax tree as a value of the data type `%tree`, whose
 constructors `%name`, `%integerLiteral`, `%floatLiteral`, `%textLiteral` and `%group` take a
 string, an integer, a float, a string and a list of trees.  The interpreter's trees also carry
 the hygiene scopes of their names, which the model leaves out, so a tree of the model is the
@@ -23,7 +24,13 @@ the splices are evaluated first, in order and once each, as the interpreter eval
 typed core needs no form of its own for quotations, the checker checks a quotation as the term
 it is, and type safety covers it as it covers any other term.  `HasType.quotation` proves the
 typing rule that this gives: in a context where the kernel's constructors of trees and of lists
-have their kernel types, a quotation has the type `%tree` when every splice does.
+have their kernel types, a quotation whose splices give trees has the type `%tree` when every
+splice does.
+
+Putting the trees of a list among other items needs the lists appended, which takes recursion
+that a template's term does not have, so the model does not compute it: the term of such a
+group aborts, as `%render` does.  The checker still checks the splice of a list against the
+type of lists of trees.
 -/
 
 namespace Model.Typed
@@ -46,18 +53,32 @@ def uncomputed (what : String) (type : Ty) : Term :=
 def floatLiteral (spelling : String) : Term :=
   uncomputed s!"the float `{spelling}`" floatType
 
-/-- A quotation's template: the tree it builds, with placeholders for the trees that its
-splices give. -/
-inductive Template where
-  | name (spelling : String)
-  | integer (value : Int)
-  /-- A float literal, kept as written, since the model does not compute with floats -/
-  | float (spelling : String)
-  | text (value : String)
-  | group (items : List Template)
-  /-- The place of the tree that the splice at this position gives -/
-  | splice (index : Nat)
-  deriving Repr, Inhabited
+mutual
+  /-- A quotation's template: the tree it builds, with placeholders for the trees that its
+  splices give. -/
+  inductive Template where
+    | name (spelling : String)
+    | integer (value : Int)
+    /-- A float literal, kept as written, since the model does not compute with floats -/
+    | float (spelling : String)
+    | text (value : String)
+    | group (items : List Item)
+    /-- The place of the tree that the splice at this position gives -/
+    | splice (index : Nat)
+
+  /-- An item of a group in a template: a template, or the place of the trees of the list that
+  the splice at this position gives -/
+  inductive Item where
+    | one (template : Template)
+    | spliced (index : Nat)
+end
+
+instance : Inhabited Template := ⟨.integer 0⟩
+
+/-- The term that puts the trees of a list before those of another, which the model does not
+compute. -/
+def appendTrees : Term :=
+  uncomputed "the splice of a list of trees" (.arrow treesType (.arrow treesType treesType))
 
 /-- The name that a quotation binds the tree of the splice at a position to.  It holds a space,
 which no name that a certificate writes does, so it never captures a name of a splice. -/
@@ -79,35 +100,57 @@ mutual
     | .group items => .apply (.constructor "%group" []) [Template.list items]
     | .splice index => .variable (spliceName index) []
 
-  /-- The term that builds the list of the trees of templates. -/
-  def Template.list : List Template → Term
+  /-- The term that builds the list of the trees of a group's items. -/
+  def Template.list : List Item → Term
     | [] => .constructor "%nil" [treeType]
-    | item :: items => .apply (.constructor "%cons" [treeType]) [item.term, Template.list items]
+    | .one item :: items =>
+      .apply (.constructor "%cons" [treeType]) [item.term, Template.list items]
+    | .spliced index :: items =>
+      .apply appendTrees [.variable (spliceName index) [], Template.list items]
 end
 
 mutual
-  /-- Whether every placeholder of a template refers to one of the first `count` splices. -/
+  /-- The positions of the splices whose lists a template puts among the items of a group. -/
+  def Template.listSplices : Template → List Nat
+    | .name _ | .integer _ | .float _ | .text _ | .splice _ => []
+    | .group items => Template.itemListSplices items
+
+  def Template.itemListSplices : List Item → List Nat
+    | [] => []
+    | .one item :: items => item.listSplices ++ Template.itemListSplices items
+    | .spliced index :: items => index :: Template.itemListSplices items
+end
+
+/-- The types of what the first `count` splices of a template give: a list of trees for a splice
+whose list the template puts among the items of a group, and a tree for any other. -/
+def Template.spliceTypes (template : Template) (count : Nat) : List Ty :=
+  (List.range count).map fun index =>
+    if template.listSplices.contains index then treesType else treeType
+
+mutual
+  /-- Whether every placeholder of a template refers to one of the first `count` splices, each
+  of which gives a tree. -/
   def Template.splicesBelow (count : Nat) : Template → Bool
     | .name _ | .integer _ | .float _ | .text _ => true
     | .group items => Template.allSplicesBelow count items
     | .splice index => decide (index < count)
 
-  def Template.allSplicesBelow (count : Nat) : List Template → Bool
+  def Template.allSplicesBelow (count : Nat) : List Item → Bool
     | [] => true
-    | item :: items => item.splicesBelow count && Template.allSplicesBelow count items
+    | .one item :: items => item.splicesBelow count && Template.allSplicesBelow count items
+    | .spliced _ :: _ => false
 end
 
-/-- A quotation: a function whose parameters receive the splices' trees, in order, and which
-builds the template's tree, applied to the splices.  A quotation without splices is the term
-that builds its tree. -/
-def quotation (template : Template) (splices : List Term) : Term :=
+/-- A quotation: a function whose parameters, of the types `types`, receive what the splices
+give, in order, and which builds the template's tree, applied to the splices.  A quotation
+without splices is the term that builds its tree. -/
+def quotation (template : Template) (types : List Ty) (splices : List Term) : Term :=
   match splices with
   | [] => template.term
   | _ :: _ =>
     let names := spliceNames splices.length
     .apply
-      (.lambda (names.map fun _ => treeType) treeType
-        [.plain (names.map Pattern.variable) template.term])
+      (.lambda types treeType [.plain (names.map Pattern.variable) template.term])
       splices
 
 /-- What `Context.hasTrees` checks: the kernel's constructors of trees, and those of lists of
@@ -176,18 +219,19 @@ mutual
       simp only [Template.splicesBelow, decide_eq_true_eq] at below
       exact .variable (bound index below) rfl rfl
 
-  /-- The list of templates' trees is a list of trees. -/
+  /-- The list of the trees of a group's items is a list of trees. -/
   theorem Template.list_hasType {context : Context} (trees : context.TreeConstructors)
       (count : Nat)
       (bound : ∀ index, index < count → context.lookup (spliceName index) = some (.mono treeType)) :
-      (items : List Template) → Template.allSplicesBelow count items = true →
+      (items : List Item) → Template.allSplicesBelow count items = true →
       HasType context (Template.list items) treesType
     | [], _ => .constructor trees.nil
-    | item :: items, below => by
+    | .one item :: items, below => by
       simp only [Template.allSplicesBelow, Bool.and_eq_true] at below
       exact .constructed trees.cons
         (.cons (Template.term_hasType trees count bound item below.1)
           (.cons (Template.list_hasType trees count bound items below.2) .nil))
+    | .spliced _ :: _, below => by simp [Template.allSplicesBelow] at below
 end
 
 /-- Variables bind the names they are, each at the type of its value. -/
@@ -219,12 +263,12 @@ theorem lookup_spliceName (context : Context) {count index : Nat} (below : index
     rfl
 
 /-- The typing rule of quotations: where the kernel's constructors of trees and of lists have
-their kernel types, a quotation whose placeholders refer to its splices has the type `%tree`
-when every splice does. -/
+their kernel types, a quotation whose placeholders refer to its splices, each a tree, has the
+type `%tree` when every splice does. -/
 theorem HasType.quotation {context : Context} {template : Template} {splices : List Term}
     (trees : context.hasTrees = true) (below : template.splicesBelow splices.length = true)
     (typed : AllHaveTypes context splices (splices.map fun _ => treeType)) :
-    HasType context (quotation template splices) treeType := by
+    HasType context (quotation template (splices.map fun _ => treeType) splices) treeType := by
   have constructors := Context.treeConstructors trees
   cases splices with
   | nil =>
@@ -241,8 +285,13 @@ theorem HasType.quotation {context : Context} {template : Template} {splices : L
         ((spliceNames (more.length + 1)).map fun name => (name, Scheme.mono treeType)))
       (Context.treeConstructors (by rw [Context.hasTrees_extend]; exact trees))
       (more.length + 1) (fun _ lower => lookup_spliceName context lower) template below
+    change HasType context
+      (.apply (.lambda ((splice :: more).map fun _ => treeType) treeType
+        [.plain ((spliceNames (splice :: more).length).map Pattern.variable) template.term])
+        (splice :: more)) treeType
+    rw [← types]
     refine .apply (.lambda ?_ (by simp) (.plain (patternsBindings_variables context _) inner .nil))
-      typed (by simp only [List.length_cons]; rw [types]; exact applied_self _ _)
+      typed (by rw [types]; exact applied_self _ _)
     intro empty
     have := congrArg List.length empty
     simp [names] at this

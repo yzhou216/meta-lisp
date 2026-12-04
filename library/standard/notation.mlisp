@@ -95,13 +95,18 @@ syntax binding "type" typeName:name parameters:name* "=" aliased:type =
 syntax binding "type" typeName:name parameters:name* "=" constructors:("|" constructor:type)+ =
   %data typeName (parameters) (%each constructors constructor)
 
--- Quotation.  `quote` and `unquote` each take one operand, as one argument of an application
--- does, and `quote` also takes an indented block.  A binding line can be quoted in parentheses;
--- the rule for it comes later and is tried first, so `quote (f x = 1)` is a definition, and
--- `quote (x : Syntax)` is a signature rather than an annotation.
+-- Quotation.  `quote`, `unquote` and `unquoteSplice` each take one operand, as one argument of
+-- an application does, and `quote` also takes an indented block.  A binding line can be quoted
+-- in parentheses; the rule for it comes later and is tried first, so `quote (f x = 1)` is a
+-- definition, and `quote (x : Syntax)` is a signature rather than an annotation.
 syntax expression level application "quote" body:block = %quote body
 syntax expression level application "quote" "(" line:binding ")" = %quote line
-syntax expression level application "unquote" body:expression = %unquote body
+
+-- The kernel's `%unquote` puts the trees of a list among the items of the group around it when
+-- its operand is a list, which the annotations settle
+syntax expression level application "unquote" body:expression = %unquote (body : %tree)
+syntax expression level application "unquoteSplice" body:expression =
+  %unquote (body : %list %tree)
 
 -- Procedural macros.  A macro is a function from syntax trees to a syntax tree that runs at
 -- compile time; it can be used in the modules that import the one defining it.

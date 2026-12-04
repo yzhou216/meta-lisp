@@ -106,7 +106,10 @@
 ; Quotation and procedural macros.  A macro's parameters are trees, except that
 ; (context name) receives the call site and (rest name) the remaining arguments.
 (%syntax expression ("(" "quote" body:expression ")") (%quote body))
-(%syntax expression ("(" "unquote" body:expression ")") (%unquote body))
+(%syntax expression ("(" "unquote" body:expression ")") (%unquote (%annotate body Syntax)))
+(%syntax expression
+  ("(" "unquoteSplice" body:expression ")")
+  (%unquote (%annotate body (List Syntax))))
 (%syntax pattern ("(" "context" name:name ")") (%annotate name Context))
 (%syntax pattern ("(" "rest" name:name ")") (%annotate name (List Syntax)))
 (%syntax binding

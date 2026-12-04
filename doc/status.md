@@ -26,7 +26,7 @@ target, and the entries below say what the code does today.
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
 | Modules | `import`, `open`, notation export, cycle detection, parallel compilation of independent files, and a cache of interfaces and code under `build/` that later commands load imported modules from |
-| Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, `quote` and `unquote`, syntax trees as values that keep their scopes, `Syntax.introduceAtUseSite` |
+| Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.introduceAtUseSite` |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
@@ -93,9 +93,9 @@ names with a reason.
 Besides the departures below, the known failures show these gaps: templates
 repeat with `%each`, not `...`; user code cannot reach kernel forms such as
 `%let`, so a template of a program's own that uses one does not resolve; and
-`unquoteSplice` and the Lisp layer's `'` and `,` do not exist.  `open M only
-name ...` is not implemented either; its examples are fragments that open a
-module the documents do not show.
+the Lisp layer's `'` and `,` do not exist.  `open M only name ...` is not
+implemented either; its examples are fragments that open a module the documents
+do not show.
 
 ## Departures from the design
 
@@ -118,7 +118,12 @@ module the documents do not show.
   syntax rule or every token rule.  Both surfaces' notation layers start with
   both, so opening one replaces the other's notation.
 - **Quote placeholders.** The expander replaces each `(%unquote e)` with
-  `(%splice n)` and evaluates the splices when the quote is evaluated.
+  `(%splice n)` and evaluates the splices when the quote is evaluated.  The type
+  checker writes the placeholder of a splice whose type is a list as
+  `(%spliceList n)`, which the evaluator replaces by the list's trees among the
+  items of the group around it, as [macros](macros.md#quote-and-unquote) has
+  `%unquote` splice by its operand's type; such a splice that is not inside a
+  group is the error `misplaced-splice`.
 - **Steps keep their notation.** Each step in the expanded module records the
   notation in effect after it, and the module records the notation it starts in,
   so that conversion knows the fixities and comment markers at every point.
@@ -774,7 +779,8 @@ constructed values.
     with its float computations replaced by aborts.
   - A quotation is printed as `(%quote "template" splice ...)`, its template
     written as a string with a placeholder `(%splice n)` for the tree of each
-    splice.  The reader reads it as the term that `Model/Typed/Quotation.lean`
+    splice, and `(%spliceList n)` for a list of trees spliced among the items of
+    a group.  The reader reads it as the term that `Model/Typed/Quotation.lean`
     builds: a function whose parameters receive the splices' trees, applied to
     the splices, so that they are evaluated first, in order and once each, as in
     the interpreter, with a body that builds the template's tree by applications
@@ -782,8 +788,13 @@ constructed values.
     other, so a splice that is not a tree fails, even one that no placeholder
     refers to, and type safety covers it with no new case.  `HasType.quotation`
     proves the typing rule this gives: where the tree and list constructors have
-    their kernel types, as the reader declares them, a quotation has the type
-    `%tree` when every splice does.
+    their kernel types, as the reader declares them, a quotation whose splices
+    are trees has the type `%tree` when every splice does.  A splice of a list
+    is a parameter of the type of lists of trees, and putting its trees among
+    other items needs the lists appended, which takes recursion that the
+    template's term does not have, so the model does not compute it: like
+    `%render`, the group aborts.  The checker still checks the splice against
+    the type of lists of trees.
   - The model's trees leave out the hygiene scopes that the interpreter keeps on
     names, so a tree of the model is the interpreter's tree without its scopes.
     `%introduce`, which only changes scopes, is read as the function that gives
