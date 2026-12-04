@@ -529,6 +529,10 @@ theorem type_safety : TypeSafety :=
 #guard_msgs in
 #print axioms infer_sound
 
+/-- info: 'Model.Typed.infer_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in
+#print axioms infer_iff
+
 /-- info: 'Model.Typed.HasType.substitute' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in
 #print axioms HasType.substitute

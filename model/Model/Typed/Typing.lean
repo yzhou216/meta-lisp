@@ -20,7 +20,9 @@ of the definition must then respect; without this condition a definition could c
 context has already fixed, and a program that the relation accepted could get stuck.
 
 The theorem `infer_sound` says that the checker is sound: a type it gives is one the relation
-gives too, so a term that the checker accepts is well typed.
+gives too, so a term that the checker accepts is well typed.  `infer_complete` says that it is
+complete: a type the relation gives is the one the checker gives, so the checker rejects only
+ill-typed terms.  Together they are `infer_iff`.
 -/
 
 namespace Model.Typed
@@ -340,5 +342,156 @@ mutual
           (checkGroups_sound _ groups inner checked)
       · contradiction
 end
+
+mutual
+  /-- The checker is complete: a type the relation gives is the one the checker gives, so the
+  checker accepts every well-typed term. -/
+  theorem infer_complete : (context : Context) → (term : Term) → (type : Ty) →
+      HasType context term type → infer context term = some type
+    | context, .variable name instantiation, type, typed => by
+      cases typed with
+      | «variable» found instantiated admits =>
+        simp only [infer, found, Option.bind_some, admits, ite_true]
+        exact instantiated
+    | _, .integer _, _, typed => by cases typed; rfl
+    | _, .float _, _, typed => by cases typed; rfl
+    | _, .text _, _, typed => by cases typed; rfl
+    | context, .constructor name instantiation, _, typed => by
+      cases typed with
+      | constructor found => simp [infer, found]
+    | context, .primitive name instantiation, _, typed => by
+      cases typed with
+      | primitive allowed found instantiated =>
+        simp only [infer, allowed, found, ite_true, Option.bind_some]
+        exact instantiated
+    | context, .lambda parameters result clauses, _, typed => by
+      cases typed with
+      | lambda nonempty clausesNonempty clausesTyped =>
+        have parametersFilled : parameters.isEmpty = false :=
+          List.isEmpty_eq_false_iff.mpr nonempty
+        have clausesFilled : clauses.isEmpty = false :=
+          List.isEmpty_eq_false_iff.mpr clausesNonempty
+        simp [infer, parametersFilled, clausesFilled,
+          checkClauses_complete context parameters result clauses clausesTyped]
+    | context, .apply function arguments, _, typed => by
+      cases typed with
+      | apply functionTyped argumentsTyped found =>
+        simp only [infer, infer_complete context function _ functionTyped,
+          inferAll_complete context arguments _ argumentsTyped]
+        exact found
+    | context, .block groups body, _, typed => by
+      cases typed with
+      | block groupsTyped bodyTyped =>
+        simp only [infer, checkGroups_complete context groups _ groupsTyped]
+        exact infer_complete _ body _ bodyTyped
+    | context, .record fields, _, typed => by
+      cases typed with
+      | record fieldsTyped distinct =>
+        simp [infer, inferFields_complete context fields _ fieldsTyped, distinct]
+    | context, .field record label, _, typed => by
+      cases typed with
+      | field recordTyped found =>
+        simp only [infer, infer_complete context record _ recordTyped]
+        exact found
+      | fieldOpen recordTyped found =>
+        simp only [infer, infer_complete context record _ recordTyped]
+        exact found
+    | context, .update record updates, _, typed => by
+      cases typed with
+      | update recordTyped updatesTyped agreeing =>
+        simp only [infer, infer_complete context record _ recordTyped,
+          inferFields_complete context updates _ updatesTyped]
+        split
+        · rfl
+        · rename_i rejected
+          exact absurd agreeing rejected
+      | updateOpen recordTyped updatesTyped agreeing =>
+        simp only [infer, infer_complete context record _ recordTyped,
+          inferFields_complete context updates _ updatesTyped]
+        split
+        · rfl
+        · rename_i rejected
+          exact absurd agreeing rejected
+    | context, .delay inner, _, typed => by
+      cases typed with
+      | delay innerTyped => simp [infer, infer_complete context inner _ innerTyped]
+    | context, .force inner, _, typed => by
+      cases typed with
+      | force innerTyped => simp [infer, infer_complete context inner _ innerTyped]
+
+  theorem inferAll_complete : (context : Context) → (terms : List Term) → (types : List Ty) →
+      AllHaveTypes context terms types → inferAll context terms = some types
+    | _, [], _, typed => by cases typed; rfl
+    | context, term :: terms, _, typed => by
+      cases typed with
+      | cons first rest =>
+        simp [inferAll, infer_complete context term _ first,
+          inferAll_complete context terms _ rest]
+
+  theorem inferFields_complete : (context : Context) → (fields : List Field) →
+      (types : List (String × Ty)) →
+      FieldsHaveTypes context fields types → inferFields context fields = some types
+    | _, [], _, typed => by cases typed; rfl
+    | context, .mk label value :: fields, _, typed => by
+      cases typed with
+      | cons first rest =>
+        simp [inferFields, infer_complete context value _ first,
+          inferFields_complete context fields _ rest]
+
+  theorem checkClauses_complete : (context : Context) → (parameters : List Ty) → (result : Ty) →
+      (clauses : List Clause) → ClausesHaveType context parameters result clauses →
+      checkClauses context parameters result clauses = true
+    | _, _, _, [], _ => rfl
+    | context, parameters, result, .plain patterns body :: clauses, typed => by
+      cases typed with
+      | plain bound bodyTyped rest =>
+        simp [checkClauses, bound, infer_complete _ body _ bodyTyped,
+          checkClauses_complete context parameters result clauses rest]
+    | context, parameters, result, .guarded patterns condition pattern body :: clauses,
+        typed => by
+      cases typed with
+      | guarded bound conditionTyped boundMore bodyTyped rest =>
+        simp [checkClauses, bound, infer_complete _ condition _ conditionTyped, boundMore,
+          infer_complete _ body _ bodyTyped,
+          checkClauses_complete context parameters result clauses rest]
+
+  theorem checkDefinitions_complete : (context : Context) → (definitions : List Definition) →
+      DefinitionsHaveTypes context definitions → checkDefinitions context definitions = true
+    | _, [], _ => rfl
+    | context, .mk name scheme value :: definitions, typed => by
+      cases typed with
+      | cons valueTyped rest =>
+        simp [checkDefinitions, infer_complete _ value _ valueTyped,
+          checkDefinitions_complete context definitions rest]
+
+  theorem checkGroups_complete : (context : Context) → (groups : List Group) → (inner : Context) →
+      GroupsHaveTypes context groups inner → checkGroups context groups = some inner
+    | _, [], _, typed => by cases typed; rfl
+    | context, .functions definitions :: groups, inner, typed => by
+      cases typed with
+      | functions lambdas distinct generalizes definitionsTyped rest =>
+        simp only [checkGroups]
+        split
+        · exact checkGroups_complete _ groups inner rest
+        · rename_i rejected
+          refine absurd ?_ rejected
+          simp only [Bool.and_eq_true]
+          exact ⟨⟨⟨lambdas, distinct⟩, checkDefinitions_complete _ definitions definitionsTyped⟩,
+            generalizes⟩
+    | context, .value (.mk name scheme value) :: groups, inner, typed => by
+      cases typed with
+      | value valueTyped generalizes rest =>
+        simp only [checkGroups]
+        split
+        · exact checkGroups_complete _ groups inner rest
+        · rename_i rejected
+          exact absurd ⟨infer_complete _ value _ valueTyped, generalizes⟩ rejected
+end
+
+/-- The checker and the relation agree: the checker gives a term a type exactly when the
+relation does. -/
+theorem infer_iff (context : Context) (term : Term) (type : Ty) :
+    infer context term = some type ↔ HasType context term type :=
+  ⟨infer_sound context term type, infer_complete context term type⟩
 
 end Model.Typed
