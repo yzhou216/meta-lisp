@@ -26,7 +26,7 @@ target, and the entries below say what the code does today.
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
 | Modules | `import`, `open`, notation export, cycle detection, parallel compilation of independent files, and a cache of interfaces and code under `build/` that later commands load imported modules from |
-| Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.introduceAtUseSite` |
+| Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, qualified calls such as `Debugging.debug`, an indented block as an argument and an expansion of several lines, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.location`, `Syntax.introduceAtUseSite`, `Context.isBound`, `isConstructor` and `sameBinding`, `...` in templates and the `Form` module for programs' rules |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
@@ -90,9 +90,10 @@ in `crates/driver/tests/documentation/known-failures.txt`.
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
-Besides the departures below, the known failures show these gaps: user code
-cannot reach kernel forms such as `%let`, so a template of a program's own that
-uses one does not resolve.
+Besides the departures below, the known failures show these gaps: the `where`
+example of [notation](notation.md#examples) uses the kernel's `%let` in a
+program's own template, where kernel forms are bound only in the prelude's
+starting scope and by `import "kernel"`.
 `open M only name ...` is not implemented either; its examples are fragments
 that open a module the documents do not show.
 

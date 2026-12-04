@@ -12,7 +12,7 @@
 types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
 
 # Syntax rules
-notation.md#examples:4  fails  user code cannot reach kernel forms, so a %let in a user's template is not bound
+notation.md#examples:4  fails  a program's template uses %let, which only the prelude's starting scope and import "kernel" bind
 
 # Modules
 modules.md#a-complete-example:2  fails  record types with type members, and so signatures and sealing, are not implemented
