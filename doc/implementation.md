@@ -115,8 +115,8 @@ doc/           language and implementation documents
 | `runtime` | Static library linked into native programs: allocation, reference counting, bignums, strings, thunks, generic application, printing, aborts | None; built as a `staticlib` |
 | `printer` | Document algebra, derived printers, formatter, surface converter | `diagnostics`, `tree`, `notation` |
 | `driver` | Manifest, `ProjectSnapshot`, module graph, interface cache, `CompilerOptions`, the trait implementations | Every crate above |
-| `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics` |
-| `language-server` (later) | Editor protocol | `driver` |
+| `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics`, `language-server` |
+| `language-server` | The Language Server Protocol over two streams: diagnostics, formatting, hover, definitions and semantic tokens for open documents | `driver`, `diagnostics`, `expander`, `kernel`, `resolver`, `tree`, `types` |
 
 Package names carry a `meta-lisp-` prefix so they stay unambiguous on crates.io.
 The binary crate is `command-line`, because `cli` would be an abbreviation.

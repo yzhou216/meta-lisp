@@ -32,7 +32,8 @@ today.
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
-| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format` and `build`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
+| Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
+| Language server | `mlisp language-server`, which speaks the Language Server Protocol on standard input and output: after each change it checks every open document and publishes its errors and warnings, with columns in UTF-16 code units, the notes as related information and the hint in the message; it formats a document as `mlisp format` does, shows on hover the type scheme of a top-level, imported or local name and the expansion of a macro call, finds where a name was bound, and marks the head of each macro call as a semantic token |
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
 | Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with a proof of type safety, whose checker type checks what `mlisp expand --typed` prints for every module the core covers (milestone L2) |
 
@@ -54,6 +55,12 @@ module, that a changed scheme, rule or macro, a change to code a macro runs, an
 import path that finds another file and damaged files recompile what depends on
 them, and that an importer loaded from the cache reports an abort where the
 edited module's new text has it.
+`crates/language-server/tests/protocol.rs` starts the language server on a pair
+of pipes and exchanges JSON-RPC messages with it as an editor does: it opens
+documents, edits them, and asks for formatting, hover, definitions and semantic
+tokens, with a document of 10,000 nested parentheses among them, and
+`crates/command-line/tests/language_server.rs` starts `mlisp language-server` as
+a child process.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
 formatting, and that groff draws the manual pages without a warning.
 
@@ -604,6 +611,51 @@ and a variadic `->`.
   suggestions and steps of expansion of
   [implementation](implementation.md#diagnostics) do not exist.
 
+### Language server
+
+`crates/language-server` wraps what the driver does, as
+[open questions](open-questions.md#language-server) leaves room for: it keeps no
+query framework and parses nothing incrementally.
+
+- **Whole documents.** The editor sends a document's whole text on every change,
+  and the server checks it from the start through a session of its own, which
+  reads open documents from memory and other files from disk.  After a change it
+  checks every open document again, the changed one first, since the others may
+  import it.  A compiling thread does the checks one at a time, each on a thread
+  with the driver's large stack, while the protocol thread keeps answering, and
+  of the checks that queue up behind a slow one only the latest of each document
+  runs.  The modules a check compiles are kept in memory for the next one, and
+  the cache under `build/` is read but never written.
+- **Checks do not run the program.** A check reads, expands, resolves and type
+  checks a document and checks its patterns, as `Session::check_file` does, but
+  does not evaluate it, so a program that would loop or take long at the top
+  level does not stall the server.  An abort while a module is evaluated, which
+  `mlisp check` reports, is reported only when it happens in a module the
+  document imports, since imports are compiled and run as usual.
+- **Problems elsewhere.** An error in a module that the document imports is
+  reported at the start of the document, with its place as related information
+  and named in the message.  Warnings about other modules are left out, and
+  each document's own are reported when it is checked.
+- **Hover.** The type scheme comes from the type environment for top-level and
+  imported names, and from the elaboration for local definitions and for
+  parameters that a clause binds whole.  A variable that a constructor pattern
+  binds has no type to show, and neither has an arbitrary expression, since the
+  typed terms carry no spans.  The expansion of a macro call is the tree after
+  every macro at its head has run, printed as `Syntax.render` prints it, in the
+  standard surface whatever the document's surface is.  The driver stops at a
+  module's first error, so a document that does not check has no types,
+  definitions or macro calls to show until it checks again.
+- **Semantic tokens and definitions.** The only semantic tokens are the heads of
+  macro calls, of the program's macros and of the bundled library's; every other
+  token keeps the editor's own highlighting, so a token rule or a syntax rule of
+  the program is not highlighted as the reader reads it.  Go to definition finds
+  the binding with a place in a file, so a name of the bundled library, which
+  has no file, has no definition to go to.  Renaming, which
+  [macros](macros.md#the-substitution-caveat) describes for refactoring tools,
+  does not exist.
+- **UTF-16 only.** Positions count UTF-16 code units, the protocol's default,
+  and the server offers no other position encoding.
+
 ### Native code
 
 `crates/lowering` turns each resolved module into first-order functions with
@@ -968,6 +1020,8 @@ constructed values.
 
 ## Not started
 
-The language server and effects.  Certificate checking covers 48 of the 61
+Effects, and a language server that reads and checks only what an edit changes,
+which [open questions](open-questions.md#language-server) asks about.
+Certificate checking covers 48 of the 61
 modules under `tests/` and `library/`; the 13 that `mlisp` rejects are error
 tests.
