@@ -7,8 +7,8 @@
 //! any diagnostic.  The golden output of a program under `tests/types/` also holds the type
 //! schemes that `mlisp types` prints.  On Unix the programs of the suites that the native
 //! milestone names are also built with `mlisp build`, and a native program must print the same
-//! output, exit with the same status and leave no object alive.  Every program that reads is
-//! formatted as `mlisp format` would print it.
+//! output, exit with the same status, abort with the same message and leave no object alive.
+//! Every program that reads is formatted as `mlisp format` would print it.
 //!
 //! A program is a file in a suite's directory, or a directory with a `main.mlisp` and the
 //! modules it imports.  A directory may hold an `mlisp.toml`, as `tests/kernel/` does to start

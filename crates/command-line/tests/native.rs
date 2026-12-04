@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Native code against the interpreter: each program built with `mlisp build` prints the same
-//! output and exits with the same status as under `mlisp run`, and a program that finishes
-//! leaves no object alive once its globals are released.  A second build reuses the object
+//! output, exits with the same status and aborts with the same message as under `mlisp run`,
+//! and a program that finishes leaves no object alive once its globals are released.  A second build reuses the object
 //! files of the modules whose code did not change, and an importer read from the interface
 //! cache links to the new code of a module whose interface stayed the same.
 //!

@@ -46,11 +46,13 @@ pub fn shown(output: &Output) -> String {
     )
 }
 
-/// What a program printed and how it exited, as interpreter and native code must agree on.
-pub fn observed(output: &Output) -> (Option<i32>, String) {
+/// What a program printed and how it exited, as interpreter and native code must agree on: the
+/// exit status, the output, and the message of an abort.
+pub fn observed(output: &Output) -> (Option<i32>, String, String) {
     (
         output.status.code(),
         String::from_utf8_lossy(&output.stdout).into_owned(),
+        abort_message(&String::from_utf8_lossy(&output.stderr)),
     )
 }
 
