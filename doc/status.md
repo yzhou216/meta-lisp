@@ -21,7 +21,7 @@ target, and the entries below say what the code does today.
 | Reader | Scoped token rules that change mid-file, string and number literals, layout with lazily read indented blocks |
 | Notation | `syntax` rules with every piece kind, mixfix operators with levels and associativity, the cover grammar for `=>` and definitions, scoped and exported fixity, token rules and aliases |
 | Hygiene | Sets of scopes, for templates and for procedural macros |
-| Standard prelude | `library/standard/prelude.mlisp`, built from raw kernel forms one rule at a time, with `if`, `∧` and `∨` as functions with `Lazy` parameters, and Unicode main spellings for its symbols with ASCII shorthands from `library/standard/symbols.mlisp` |
+| Standard prelude | `library/standard/notation.mlisp`, the standard surface's notation, built from raw kernel forms one rule at a time, and `library/standard/prelude.mlisp`, the values every surface shares, written in it, with `if`, `∧` and `∨` as functions with `Lazy` parameters, and Unicode main spellings for its symbols with ASCII shorthands from `library/standard/symbols.mlisp` |
 | Lisp surface | `library/lisp/notation.mlisp`, selected with `prelude = "lisp"` or by opening it in a standard-surface file |
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
@@ -353,6 +353,21 @@ sets how many.
 
 ### Standard prelude
 
+- **Three files, not ten.** [Prelude](prelude.md#two-layers) spreads the value
+  layer over `standard.mlisp` and eight files it re-exports, and starts the
+  syntax layer with `bootstrap.mlisp`.  Here `library/standard/notation.mlisp`
+  is the syntax layer, bootstrap included, and `library/standard/prelude.mlisp`
+  the value layer, which opens it on its first line and binds it to `Notation`.
+  `Boolean` is declared in `library/standard/boolean.mlisp`, which the notation
+  opens, since the guards of its clause rules compare with `True`, and which
+  the prelude passes on with aliases.  Since the prelude binds `Notation`, a
+  file sees `Notation` unqualified, as it sees `Float` and `Syntax`.
+- **The standard notation replaces what is in scope.** `Standard.Notation`
+  starts with `(%hide %token)`, `(%hide %syntax)` and `(%mixfix on)`, as the
+  Lisp layer starts by hiding, so that opening either one switches surfaces.
+  Opening one of them therefore also drops the shorthand spellings of
+  `library/standard/symbols.mlisp`, which the starting scopes add after the
+  notation, and any token or syntax rule of the program's own.
 - **`List` is a record.** The list functions are defined once, unqualified, and
   `List` is the record of them, so `List.map` and `map` are the same function.
   The record is a value rather than a module known at compile time, so it
@@ -679,8 +694,8 @@ constructed values.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 57
-  modules, 44 check, every library module among them; `mlisp` rejects 13, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 59
+  modules, 46 check, every library module among them; `mlisp` rejects 13, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.
@@ -766,6 +781,6 @@ constructed values.
 
 ## Not started
 
-The language server and effects.  Certificate checking covers 44 of the 57
+The language server and effects.  Certificate checking covers 46 of the 59
 modules under `tests/` and `library/`; the 13 that `mlisp` rejects are error
 tests.

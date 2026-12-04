@@ -128,7 +128,9 @@ fn a_second_session_loads_every_import_from_the_cache() {
             "middle.mlisp",
             "side.mlisp",
             "top.mlisp",
+            "standard/boolean",
             "standard/float",
+            "standard/notation",
             "standard/prelude",
             "standard/symbols",
             "standard/syntax"
@@ -151,7 +153,9 @@ fn an_edit_that_keeps_the_interface_recompiles_only_the_module() {
             "bottom.mlisp",
             "side.mlisp",
             "top.mlisp",
+            "standard/boolean",
             "standard/float",
+            "standard/notation",
             "standard/prelude",
             "standard/symbols",
             "standard/syntax"

@@ -1273,6 +1273,8 @@ fn the_library_formats() {
     let memory = Memory::default();
     let session = Session::new("/project", Manifest::default(), &memory);
     [
+        ("standard/boolean", Surface::Standard),
+        ("standard/notation", Surface::Standard),
         ("standard/prelude", Surface::Standard),
         ("standard/float", Surface::Standard),
         ("standard/syntax", Surface::Standard),

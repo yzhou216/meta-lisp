@@ -1,105 +1,23 @@
-(%token comment "--")
+(%open (%import "standard/notation"))
 -- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 --
 -- SPDX-License-Identifier: LGPL-3.0-or-later
 
--- The standard prelude.  It starts in the kernel's starting scope, where the only notation is
--- parentheses, so its first lines are raw kernel forms.  Each later line can use every rule
--- defined above it, because notation applies only to the text after it.
-
-(%token delimiter "," ".")
-(%token bracket "[" "]")
-(%token bracket "{" "}")
-
--- Truth values come first, because the guards of the clause rules below refer to True.
-(%data Boolean () False True)
-
--- The rule that reads every later syntax line.
-(%syntax binding
-  ("syntax" category:name ("level" level:group)? pieces:group+ "=" template:block)
-  (%syntax category level (pieces) template))
-
--- Fixity declarations
-syntax binding "infix" "left" level:integer operators:name+ = %fixity left level operators
-syntax binding "infix" "right" level:integer operators:name+ = %fixity right level operators
-syntax binding "infix" level:integer operators:name+ = %fixity none level operators
-syntax binding "prefix" level:integer operators:name+ = %fixity prefix level operators
-syntax binding "postfix" level:integer operators:name+ = %fixity postfix level operators
-
-infix right 0 _,_
-infix left 1 _▷_
-infix right 1 _→_
-infix right 2 _∨_
-infix right 3 _∧_
-infix 4 _==_ _≠_ _<_ _≤_ _>_ _≥_
-infix right 5 _∷_ _⧺_
-infix left 6 _+_ _-_
-infix left 7 _*_ _/_
-infix right 9 _⨾_ _∘_
-prefix 10 -_
-prefix 0 if_then_else_
-
--- Definitions: the left side of `=` is read as an expression and reinterpreted, so that
--- `size Leaf = 0`, `x |> f = f x` and `if True then t else _ = t` all define their head.
-syntax binding left:pattern+ guard:("when" condition:expression)? "=" body:block =
-  %define (left) (%each guard (%when condition True)) body
-
--- Signatures
-syntax binding subject:name ":" annotation:type = %signature subject annotation
-
--- Lambdas, and lambdas with several clauses
-syntax expression patterns:pattern+ "⇒" body:block = %lambda (%clause (patterns) body)
-syntax expression clauses:("|" patterns:pattern+ guard:("when" condition:expression)? "⇒" body:block)+ =
-  %lambda (%each clauses (%clause (patterns) (%each guard (%when condition True)) body))
-
--- Projection and qualified names bind tighter than application
-syntax expression level application record:expression "." field:name = %field record field
-
--- A local open: the module's names are in scope inside the parentheses, as in `Float.(a * b)`
-syntax expression level application module:expression "." "(" body:expression ")" =
-  %let (%open module) body
-
--- Token rules, spelled without the kernel's `%`
-syntax binding "token" kind:name spellings:group+ = %token kind spellings
-
--- Type annotations, in expressions and in patterns
-syntax expression "(" subject:expression ":" annotation:type ")" = %annotate subject annotation
-syntax pattern "(" subject:pattern ":" annotation:type ")" = %annotate subject annotation
-
--- Records, record updates and record types
-syntax field label:name "=" value:expression = (label value)
-syntax field label:name = (label label)
-syntax expression "{" fields:separated(field, ",") "}" = %record fields
-syntax expression "{" record:expression "with" fields:separated(field, ",") "}" = %update record fields
-syntax fieldType label:name ":" annotation:type = (label annotation)
-syntax type "{" fields:separated(fieldType, ",") "}" = %record fields
-
--- Lists
-syntax expression "[" elements:separated(expression, ",") "]" = %list elements
-syntax pattern "[" elements:separated(pattern, ",") "]" = %list elements
-
--- Bindings after the expression that uses them
-syntax expression body:expression "where" definitions:bindings = %let (definitions) body
-
--- Type declarations: an alias, or an algebraic data type when the right side starts with `|`
-syntax binding "type" typeName:name parameters:name* "=" aliased:type =
-  %alias (typeName parameters) aliased
-syntax binding "type" typeName:name parameters:name* "=" constructors:("|" constructor:type)+ =
-  %data typeName (parameters) (%each constructors constructor)
-
--- Quotation and procedural macros.  A macro is a function from syntax trees to a syntax tree
--- that runs at compile time; it can be used in the modules that import the one defining it.
-syntax expression "quote" body:block = %quote body
-syntax expression level 11 "unquote" body:expression = %unquote body
-syntax binding "macro" macroName:name parameters:pattern+ ":" result:type "=" body:block =
-  %macro macroName (%lambda (%clause (parameters) body))
-
--- Modules and bindings
-syntax binding "open" module:expression = %open module
-syntax binding "hide" targets:group+ = %hide targets
-syntax binding "alias" newName:name existingName:name = %alias newName existingName
+-- The standard prelude: the types, constructors and functions that every surface shares, which
+-- the prelude binds to `Standard`.  Its first line opens the standard surface's notation, so the
+-- rest is written in it.  An open does not pass on what it brings in, so the prelude binds the
+-- notation to `Notation`, which importers reach as `Standard.Notation`, and names the truth
+-- values that the notation uses again.
 
 alias import %import
+
+Notation = import "standard/notation"
+
+-- Truth values, which the guards of the notation's clause rules compare with True
+open (import "standard/boolean")
+alias Boolean Boolean
+alias False False
+alias True True
 
 -- Types
 

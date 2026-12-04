@@ -1,0 +1,9 @@
+(%token comment "--")
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: LGPL-3.0-or-later
+
+-- Truth values.  They come before the standard notation, since the guards of its clause rules
+-- compare a condition with True, and the prelude passes them on.
+
+(%data Boolean () False True)

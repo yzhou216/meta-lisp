@@ -63,6 +63,14 @@ pub trait Sources: Sync {
 /// Library modules that ship inside the tool.
 const BUNDLED: &[(&str, &str)] = &[
     (
+        "standard/boolean",
+        include_str!("../../../library/standard/boolean.mlisp"),
+    ),
+    (
+        "standard/notation",
+        include_str!("../../../library/standard/notation.mlisp"),
+    ),
+    (
         "standard/prelude",
         include_str!("../../../library/standard/prelude.mlisp"),
     ),
@@ -120,16 +128,21 @@ const LISP_PRELUDE: &str = "lisp/prelude";
 /// The starting scope of the Lisp layer itself: the kernel and the standard prelude's values.
 const LISP_STARTING: &str = "lisp/starting";
 
-/// The starting scope of a project with `prelude = "standard"`: the standard prelude with the
-/// shorthand spellings of its symbols.
+/// The starting scope of a project with `prelude = "standard"`: the standard prelude's values
+/// and notation, with the shorthand spellings of its symbols.
 const STANDARD_STARTING: &str = "standard/starting";
 
 /// The modules a combined starting scope is made of, or `None` for a module.
 fn combined_parts(id: &str) -> Option<&'static [&'static str]> {
     match id {
-        LISP_PRELUDE => Some(&["standard/prelude", "lisp/notation", "standard/symbols"]),
+        LISP_PRELUDE => Some(&[
+            "standard/prelude",
+            "standard/notation",
+            "lisp/notation",
+            "standard/symbols",
+        ]),
         LISP_STARTING => Some(&["standard/prelude"]),
-        STANDARD_STARTING => Some(&["standard/prelude", "standard/symbols"]),
+        STANDARD_STARTING => Some(&["standard/prelude", "standard/notation", "standard/symbols"]),
         _ => None,
     }
 }
@@ -599,14 +612,16 @@ impl<'sources> Session<'sources> {
         match id {
             STANDARD_STARTING => {
                 let standard = self.bundled_module("standard/prelude")?;
+                let notation = self.bundled_module("standard/notation")?;
                 let symbols = self.bundled_module("standard/symbols")?;
                 Ok(Arc::new(combined(
                     STANDARD_STARTING,
-                    &[standard.exports(), symbols.exports()],
-                    standard
+                    &[standard.exports(), notation.exports(), symbols.exports()],
+                    notation
                         .exports()
                         .notation
                         .iter()
+                        .chain(&standard.exports().notation)
                         .cloned()
                         .chain(symbol_aliases(symbols.exports()))
                         .collect(),
@@ -614,6 +629,7 @@ impl<'sources> Session<'sources> {
             }
             LISP_PRELUDE => {
                 let standard = self.bundled_module("standard/prelude")?;
+                let notation = self.bundled_module("standard/notation")?;
                 let lisp = self.bundled_module("lisp/notation")?;
                 let symbols = self.bundled_module("standard/symbols")?;
                 // The standard notation comes first, as when a standard-surface file opens
@@ -621,11 +637,17 @@ impl<'sources> Session<'sources> {
                 // with their spellings for surface conversion
                 Ok(Arc::new(combined(
                     LISP_PRELUDE,
-                    &[standard.exports(), lisp.exports(), symbols.exports()],
-                    standard
+                    &[
+                        standard.exports(),
+                        notation.exports(),
+                        lisp.exports(),
+                        symbols.exports(),
+                    ],
+                    notation
                         .exports()
                         .notation
                         .iter()
+                        .chain(&standard.exports().notation)
                         .chain(&lisp.exports().notation)
                         .cloned()
                         .chain(symbol_aliases(symbols.exports()))
