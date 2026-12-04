@@ -458,8 +458,12 @@ impl Module<'_> {
             }
             let calls_macro = self.head_macro(&line.syntax, &state).is_some();
             let call_span = line.syntax.span.clone().or_else(|| line.span.clone());
+            let expanded = self.expand_macros(line.syntax.clone(), &state, line_path, &[])?;
+            if calls_macro {
+                state = state.with_expansion(&line.syntax, &expanded);
+            }
             let line = NextLine {
-                syntax: self.expand_macros(line.syntax, &state, line_path, &[])?,
+                syntax: expanded,
                 span: line.span,
                 rest: Vec::new(),
             };
@@ -1951,7 +1955,8 @@ impl Module<'_> {
                         state.with_macro_call(syntax.span.as_ref())
                     } else {
                         state
-                    };
+                    }
+                    .with_expansion(syntax, &expanded);
                     self.expression(&expanded, state, path.child("expanded"))
                 }
                 [single] if self.head_form(syntax, &state).is_none() => {

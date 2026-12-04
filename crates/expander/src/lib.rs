@@ -18,7 +18,7 @@ use meta_lisp_kernel::{
     Binding, BindingTable, Expression, KERNEL_MODULE, KernelType, ModuleId, Target, TypeTarget,
     kernel_values,
 };
-use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol};
+use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol, Syntax};
 use serde::{Deserialize, Serialize};
 
 /// Compiles imported modules.  The driver implements it, so that the expander never touches
@@ -65,6 +65,18 @@ pub struct MacroCall {
     pub rest: Option<Vec<meta_lisp_tree::Syntax>>,
     /// The bindings at the call, which a `Context` answers from
     pub bindings: BindingTable,
+}
+
+/// A call of a procedural macro and the tree it expanded to, which tooling shows in place of
+/// the call, since substitution holds only for the expansion.
+#[derive(Clone, Debug)]
+pub struct Expansion {
+    /// The whole call
+    pub call: Span,
+    /// The name at the head of the call, which names the macro
+    pub head: Option<Span>,
+    /// The tree the call expanded to, once no macro is left at its head
+    pub result: Syntax,
 }
 
 /// What another module needs from a compiled module in order to expand code that uses it.
@@ -152,6 +164,9 @@ pub struct ExpandedModule {
     /// Where the module calls macros.  A printer cannot print an expansion in place of its
     /// call, since the expansion's names mean what they meant in the macro's module.
     pub macro_calls: Vec<Span>,
+    /// Every macro call the module makes, those of the bundled library's macros included, with
+    /// what it expanded to, in the order the calls were expanded
+    pub expansions: Vec<Expansion>,
     /// The lines that use a syntax rule of the program, which a printer keeps as written
     pub rule_uses: Vec<Span>,
     /// Problems worth reporting that did not stop the module from expanding
@@ -203,6 +218,8 @@ pub(crate) struct State {
     /// Where the calls expanded so far of macros outside the bundled library are, which the
     /// printers keep as written
     pub(crate) macro_calls: Vector<Span>,
+    /// The macro calls expanded so far, with what each expanded to
+    pub(crate) expansions: Vector<Expansion>,
     /// The lines read so far that use a syntax rule of the program, which the printers keep as
     /// written
     pub(crate) rule_uses: Vector<Span>,
@@ -242,6 +259,24 @@ impl State {
     pub(crate) fn with_macro_call(self, span: Option<&Span>) -> State {
         State {
             macro_calls: self.macro_calls.clone() + span.into_iter().cloned().collect(),
+            ..self
+        }
+    }
+
+    /// This state with one more expanded macro call recorded, when the call has a place in
+    /// the source.
+    pub(crate) fn with_expansion(self, call: &Syntax, result: &Syntax) -> State {
+        let head = call
+            .as_group()
+            .and_then(|items| items.first())
+            .and_then(|head| head.span.clone());
+        let expansion = call.span.clone().map(|call| Expansion {
+            call,
+            head,
+            result: result.clone(),
+        });
+        State {
+            expansions: self.expansions.clone() + expansion.into_iter().collect(),
             ..self
         }
     }
@@ -350,6 +385,7 @@ pub fn expand_module(
             Starting::Prelude(prelude) => Vector::unit(prelude.id.clone()),
         },
         macro_calls: Vector::new(),
+        expansions: Vector::new(),
         rule_uses: Vector::new(),
         warnings: Vector::new(),
         module_bindings: Vector::unit(ModuleBinding::Exports {
@@ -376,6 +412,7 @@ pub fn expand_module(
         notation,
         module_bindings: state.module_bindings.into_iter().collect(),
         macro_calls: state.macro_calls.into_iter().collect(),
+        expansions: state.expansions.into_iter().collect(),
         rule_uses: state.rule_uses.into_iter().collect(),
         warnings: state.warnings.into_iter().collect(),
     })
