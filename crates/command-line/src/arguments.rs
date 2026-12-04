@@ -96,9 +96,9 @@ pub enum Command {
     /// Print the kernel terms that a file expands to
     ///
     /// Expands FILE, or a module of the bundled library, to the kernel forms that its notation
-    /// and macros stand for, and prints them as s-expressions.  The file is neither type
-    /// checked nor evaluated, but the modules that it imports are compiled as usual, since
-    /// reading it needs their notation and macros.
+    /// and macros stand for, and prints them as s-expressions.  The file is not evaluated,
+    /// and is type checked only for --typed, but the modules that it imports are compiled as
+    /// usual, since reading it needs their notation and macros.
     Expand {
         /// File to expand
         #[arg(
