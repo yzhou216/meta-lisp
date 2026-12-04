@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use meta_lisp_tree::{float_literal, text_literal};
+use meta_lisp_tree::{Syntax, SyntaxKind, float_literal, text_literal};
 
 use crate::terms::{Clause, Expression, Fragment, Literal, Pattern, TypeSyntax};
 
@@ -16,6 +16,33 @@ fn joined<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
         .map(|item| item.to_string())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// A quoted template with each placeholder `(%splice n)` printed as the unquote it replaced, the
+/// splice at position `n` in `(%unquote ...)`, so that the text reads back to the same quote.
+fn unquoted(template: &Syntax, splices: &[Expression]) -> String {
+    match template.as_group() {
+        Some(
+            [
+                head,
+                Syntax {
+                    kind: SyntaxKind::Integer(index),
+                    ..
+                },
+            ],
+        ) if head.is_name("%splice") => usize::try_from(&**index)
+            .ok()
+            .and_then(|index| splices.get(index))
+            .map_or_else(
+                || template.to_string(),
+                |splice| format!("(%unquote {splice})"),
+            ),
+        Some(items) => format!(
+            "({})",
+            joined(items.iter().map(|item| unquoted(item, splices)))
+        ),
+        None => template.to_string(),
+    }
 }
 
 impl fmt::Display for Literal {
@@ -72,7 +99,9 @@ impl fmt::Display for Expression {
                 annotation,
                 ..
             } => write!(formatter, "(%annotate {expression} {annotation})"),
-            Expression::Quote { template, .. } => write!(formatter, "(%quote {template})"),
+            Expression::Quote {
+                template, splices, ..
+            } => write!(formatter, "(%quote {})", unquoted(template, splices)),
             Expression::Import { path, .. } => {
                 write!(formatter, "(%import {})", text_literal(path))
             }
@@ -88,12 +117,17 @@ impl fmt::Display for Clause {
             .as_ref()
             .map(|guard| format!(" (%when {} {})", guard.expression, guard.pattern))
             .unwrap_or_default();
-        write!(
-            formatter,
-            "(%clause ({}){guard} {})",
-            joined(self.patterns.iter()),
-            self.body
-        )
+        // The reader takes parentheses around one item to group it, so `((Some x))` reads as
+        // `(Some x)`.  A clause whose one pattern is a group therefore prints the group as its
+        // list of patterns, which the resolver splits by arity as it splits the group.
+        let patterns = match &*self.patterns {
+            [pattern @ Pattern::Group(..)] => pattern.to_string(),
+            [pattern @ Pattern::Constructor(_, arguments, _)] if !arguments.is_empty() => {
+                pattern.to_string()
+            }
+            patterns => format!("({})", joined(patterns.iter())),
+        };
+        write!(formatter, "(%clause {patterns}{guard} {})", self.body)
     }
 }
 
