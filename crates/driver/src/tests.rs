@@ -16,6 +16,7 @@ use super::*;
 
 mod cache;
 mod certificates;
+mod expansions;
 mod intermediate;
 mod properties;
 
