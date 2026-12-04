@@ -44,6 +44,29 @@ impl<'text> Lines<'text> {
         Position::new(clamped(line), code_units(&self.text[start..offset]))
     }
 
+    /// The byte offset of a position, the reverse of [`Lines::position`].  A position past the
+    /// end of its line is the end of the line, and a position past the last line is the end
+    /// of the text.
+    pub(crate) fn offset(&self, position: Position) -> usize {
+        let Some(start) = usize::try_from(position.line)
+            .ok()
+            .and_then(|line| self.starts.get(line).copied())
+        else {
+            return self.text.len();
+        };
+        let rest = &self.text[start..];
+        let line = &rest[..rest.find('\n').unwrap_or(rest.len())];
+        let wanted = usize::try_from(position.character).unwrap_or(usize::MAX);
+        line.char_indices()
+            .scan(0, |units, (index, character)| {
+                let before = *units;
+                *units += character.len_utf16();
+                Some((index, before))
+            })
+            .find(|(_, before)| *before >= wanted)
+            .map_or(start + line.len(), |(index, _)| start + index)
+    }
+
     /// The range between two byte offsets.
     pub(crate) fn range(&self, start: usize, end: usize) -> Range {
         Range::new(self.position(start), self.position(end))
@@ -91,6 +114,19 @@ mod tests {
         let equals = TEXT.find("= 1").expect("the text has a definition");
         assert_eq!(lines.position(equals), Position::new(2, 3));
         assert_eq!(lines.position(TEXT.len()), Position::new(3, 4));
+    }
+
+    #[test]
+    fn positions_give_back_their_offsets() {
+        let lines = Lines::new(TEXT);
+        let h = TEXT.find('h').expect("the text has an h");
+        assert_eq!(lines.offset(Position::new(1, 8)), h);
+        let equals = TEXT.find("= 1").expect("the text has a definition");
+        assert_eq!(lines.offset(Position::new(2, 3)), equals);
+        // Past the end of a line, and past the last line
+        let carriage_return = TEXT.find('\r').expect("the text has a carriage return");
+        assert_eq!(lines.offset(Position::new(2, 40)), carriage_return + 1);
+        assert_eq!(lines.offset(Position::new(9, 0)), TEXT.len());
     }
 
     #[test]

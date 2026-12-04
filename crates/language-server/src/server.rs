@@ -10,17 +10,17 @@ use std::{path::PathBuf, sync::Arc};
 
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    DocumentSymbolResponse, GotoDefinitionResponse, Hover, HoverContents, MarkupContent,
-    MarkupKind, PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensRangeParams,
-    SemanticTokensRangeResult, SemanticTokensResult, TextDocumentIdentifier,
-    TextDocumentPositionParams, Uri,
+    CompletionResponse, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, DocumentSymbolResponse, GotoDefinitionResponse, Hover,
+    HoverContents, MarkupContent, MarkupKind, PublishDiagnosticsParams, Range, SemanticTokens,
+    SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
+    TextDocumentIdentifier, TextDocumentPositionParams, Uri,
     notification::{
         Cancel, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
         Notification as _, PublishDiagnostics,
     },
     request::{
-        DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest, Request as _,
+        Completion, DocumentSymbolRequest, Formatting, GotoDefinition, HoverRequest, Request as _,
         SemanticTokensFullRequest, SemanticTokensRangeRequest,
     },
 };
@@ -102,6 +102,7 @@ fn needs_analysis(method: &str) -> bool {
         SemanticTokensFullRequest::METHOD,
         SemanticTokensRangeRequest::METHOD,
         DocumentSymbolRequest::METHOD,
+        Completion::METHOD,
     ]
     .contains(&method)
 }
@@ -351,7 +352,7 @@ impl State {
     /// A check finished.  What it found is kept and its diagnostics published when it is of
     /// the document's current version, and the requests waiting on that version are answered;
     /// otherwise it is stale and dropped.
-    fn checked(self, uri: Uri, version: i32, analysis: Analysis) -> (Self, Effects) {
+    fn checked(self, uri: Uri, version: i32, analysis: Box<Analysis>) -> (Self, Effects) {
         let current = self.documents.get(&uri).map(|open| open.version);
         if current != Some(version) {
             return (self, Effects::default());
@@ -360,7 +361,7 @@ impl State {
             PublishDiagnostics::METHOD.to_owned(),
             PublishDiagnosticsParams::new(uri.clone(), analysis.diagnostics.clone(), Some(version)),
         );
-        let analysis = Arc::new(analysis);
+        let analysis = Arc::<Analysis>::from(analysis);
         let (answered, kept): (imbl::Vector<Request>, imbl::Vector<Request>) =
             self.waiting.iter().cloned().partition(|request| {
                 parameters::<About>(&request.params)
@@ -416,6 +417,21 @@ fn answer(request: &Request, analysis: Option<&Analysis>) -> Response {
                 None => invalid(request),
             }
         }
+        Completion::METHOD => match at() {
+            Some(at) => Response::new_ok(
+                id,
+                CompletionResponse::Array(analysis.map_or_else(Vec::new, |analysis| {
+                    let offset = Lines::new(&analysis.text).offset(at.position);
+                    analysis.completion.items(
+                        &analysis.text,
+                        offset,
+                        &analysis.regions,
+                        &analysis.tokens,
+                    )
+                })),
+            ),
+            None => invalid(request),
+        },
         DocumentSymbolRequest::METHOD => Response::new_ok(
             id,
             DocumentSymbolResponse::Nested(analysis.map_or_else(Vec::new, |analysis| {

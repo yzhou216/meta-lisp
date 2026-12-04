@@ -21,6 +21,7 @@ use meta_lisp_tree::NotationScope;
 
 use crate::{
     changes::Change,
+    completion::Completion,
     names::{self, Classifier, Occurrence},
     positions::{Lines, uri_of},
     symbols::{Declaration, Outliner},
@@ -58,6 +59,8 @@ pub(crate) struct Analysis {
     pub(crate) regions: Vec<Region>,
     /// The outline of the document
     pub(crate) symbols: Vec<Declaration>,
+    /// The names that completion offers
+    pub(crate) completion: Completion,
 }
 
 impl Analysis {
@@ -75,8 +78,9 @@ impl Analysis {
     /// afresh, with the notation the analysis before had where the change keeps it, or with
     /// the notation the document starts in when there is no analysis before; its other tokens
     /// are those of the analysis before that the change leaves alone.  It has no hovers or
-    /// definitions, since no types or bindings are known for the new text, and its outline is
-    /// that of the analysis before, without the entries whose names the change touched.
+    /// definitions, since no types or bindings are known for the new text.  Its outline is that
+    /// of the analysis before, without the entries whose names the change touched, and it
+    /// completes the names that the analysis before knew, with their places moved.
     pub(crate) fn unchecked(
         diagnostics: Vec<lsp_types::Diagnostic>,
         name: &str,
@@ -116,6 +120,9 @@ impl Analysis {
                         .filter_map(|symbol| symbol.moved(change))
                         .collect()
                 })
+                .unwrap_or_default(),
+            completion: kept
+                .map(|(before, change)| before.completion.moved(change))
                 .unwrap_or_default(),
             ..Self::default()
         }
@@ -343,5 +350,6 @@ pub(crate) fn checked(
         tokens: tokens::classified(source, &regions, &names),
         regions,
         symbols: Outliner::new(checked, &schemes).outline(),
+        completion: Completion::of(checked, &schemes, &occurrences),
     }
 }

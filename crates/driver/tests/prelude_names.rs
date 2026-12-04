@@ -229,6 +229,13 @@ const ALLOWED: &[Allowed] = &[
         reason: "the code of the abort diagnostic, the separator of the compiler's version \
                  and fingerprint, and paths",
     },
+    Allowed {
+        literals: &["."],
+        place: Some("language-server"),
+        reason: "the character that asks an editor for completion, which the server announces \
+                 before it reads any notation, and which separates a qualified name only where \
+                 the notation in scope makes it a delimiter",
+    },
     // Names in generated code
     Allowed {
         literals: &[

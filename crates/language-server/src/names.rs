@@ -209,7 +209,7 @@ pub(crate) fn is_function(body: &Type) -> bool {
 }
 
 /// The fields of a record type.
-pub(crate) fn record_fields(body: &Type) -> Option<&Row> {
+pub(crate) fn record_fields(body: &Type) -> Option<&Arc<Row>> {
     match body {
         Type::Record(row) => Some(row),
         Type::Lazy(inner) => record_fields(inner),

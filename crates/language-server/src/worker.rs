@@ -57,7 +57,7 @@ pub(crate) enum Finished {
     Checked {
         uri: Uri,
         version: i32,
-        analysis: Analysis,
+        analysis: Box<Analysis>,
     },
     /// The edits that format a document, which are none when the formatter refuses it
     Formatted {
@@ -160,7 +160,7 @@ fn outcome(job: &Job, remembered: &Remembered) -> (Finished, Vec<CacheFile>) {
             let checked = Finished::Checked {
                 uri: uri.clone(),
                 version: *version,
-                analysis,
+                analysis: Box::new(analysis),
             };
             (checked, files)
         }
@@ -197,7 +197,9 @@ fn fault(job: &Job, panic: &(dyn std::any::Any + Send)) -> (Finished, Vec<CacheF
             Finished::Checked {
                 uri: uri.clone(),
                 version: *version,
-                analysis: Analysis::failed(vec![analysis::diagnostic(&document, &fault)]),
+                analysis: Box::new(Analysis::failed(vec![analysis::diagnostic(
+                    &document, &fault,
+                )])),
             }
         }
         Job::Format { request, .. } => Finished::Formatted {

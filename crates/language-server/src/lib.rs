@@ -9,7 +9,8 @@
 //! errors and warnings; it formats a document as `mlisp format` does; and from the latest check
 //! it shows the type scheme of a name and the expansion of a macro call on hover, finds where a
 //! name was bound, classifies every token for highlighting, as the notation in scope reads it
-//! and by what each name refers to, and lists the document's top-level declarations.
+//! and by what each name refers to, lists the document's top-level declarations, and completes
+//! the names in scope at the cursor and the fields of a module or record.
 //!
 //! Four threads share the work.  One reads messages and one writes them, so that neither waits
 //! on the other.  The protocol thread keeps the open documents and answers requests, and the
@@ -20,6 +21,7 @@
 
 mod analysis;
 mod changes;
+mod completion;
 mod names;
 mod positions;
 mod server;
@@ -36,7 +38,7 @@ use std::{
 use crossbeam_channel::{Receiver, Sender, select};
 use lsp_server::{Connection, Message, ProtocolError};
 use lsp_types::{
-    InitializeResult, OneOf, SemanticTokensFullOptions, SemanticTokensOptions,
+    CompletionOptions, InitializeResult, OneOf, SemanticTokensFullOptions, SemanticTokensOptions,
     SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
     TextDocumentSyncKind,
     notification::{Exit, Notification as _},
@@ -57,6 +59,10 @@ fn capabilities() -> ServerCapabilities {
         definition_provider: Some(OneOf::Left(true)),
         document_formatting_provider: Some(OneOf::Left(true)),
         document_symbol_provider: Some(OneOf::Left(true)),
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![completion::SEPARATOR.to_owned()]),
+            ..CompletionOptions::default()
+        }),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
                 legend: tokens::legend(),

@@ -194,10 +194,7 @@ impl<'module> Outliner<'module> {
                     Some(macro_name) if is_macro_function(&name.name) => (
                         macro_name.to_owned(),
                         SymbolKind::FUNCTION,
-                        Some(scheme.map_or_else(
-                            || "macro".to_owned(),
-                            |scheme| format!("macro {scheme}"),
-                        )),
+                        scheme.map(|scheme| format!("macro {scheme}")),
                     ),
                     _ => {
                         let kind = if scheme.is_some_and(|scheme| is_function(&scheme.body))

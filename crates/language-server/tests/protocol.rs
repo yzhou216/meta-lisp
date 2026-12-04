@@ -1063,3 +1063,165 @@ fn document_symbols_of_the_lisp_surface() {
     editor.shut_down().expect("the server exits cleanly");
     std::fs::remove_dir_all(&directory).expect("the test's directory is removed");
 }
+
+/// Completion items written briefly: each label with its kind and detail.
+fn offered(items: &Value) -> Vec<(String, Value, Value)> {
+    items
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            (
+                item["label"].as_str().unwrap_or_default().to_owned(),
+                item["kind"].clone(),
+                item["detail"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The item with a label among completion items, as `offered` writes it.
+fn item<'items>(
+    items: &'items [(String, Value, Value)],
+    label: &str,
+) -> Option<&'items (String, Value, Value)> {
+    items.iter().find(|(found, _, _)| found == label)
+}
+
+const SCALED: &str = "Other = import \"./other\"\n\
+    point = { größe = 1, y = 2 }\n\
+    scale factor =\n  \
+      doubled = factor * 2\n  \
+      doubled + point.größe -- 𝔸 note\n\
+    main = scale 2\n";
+
+#[test]
+fn completion_offers_the_names_in_scope() {
+    let mut editor = Editor::start();
+    let capabilities = editor.initialize()["capabilities"].clone();
+    assert_eq!(
+        capabilities["completionProvider"]["triggerCharacters"],
+        json!(["."])
+    );
+    let other = document("completion", "other.mlisp");
+    let main = document("completion", "main.mlisp");
+    editor.open(&other, 1, "twice f x = f (f x)\nlimit = 3\n");
+    editor.open(&main, 1, SCALED);
+    assert_eq!(editor.diagnostics(&main, 1), Vec::<Value>::new());
+    // The kinds are the protocol's numbers: 3 a function, 5 a field, 6 a variable, 9 a module,
+    // 20 an enum member and 22 a structure.  The cursor is after `doubled + `
+    let items = offered(&editor.at("textDocument/completion", &main, 4, 12));
+    assert_eq!(
+        item(&items, "factor"),
+        Some(&("factor".to_owned(), json!(6), json!("Integer")))
+    );
+    assert_eq!(
+        item(&items, "doubled"),
+        Some(&("doubled".to_owned(), json!(6), json!("Integer")))
+    );
+    assert_eq!(
+        item(&items, "scale"),
+        Some(&("scale".to_owned(), json!(3), json!("Integer → Integer")))
+    );
+    assert_eq!(
+        item(&items, "Other").map(|(_, kind, _)| kind),
+        Some(&json!(9))
+    );
+    assert_eq!(
+        item(&items, "map").map(|(_, kind, _)| kind),
+        Some(&json!(3))
+    );
+    assert_eq!(
+        item(&items, "True").map(|(_, kind, _)| kind),
+        Some(&json!(20))
+    );
+    assert_eq!(
+        item(&items, "Integer").map(|(_, kind, _)| kind),
+        Some(&json!(22))
+    );
+    // Neither a name bound after the cursor, nor an operator, nor a kernel name
+    assert_eq!(item(&items, "main"), None);
+    assert_eq!(item(&items, "_+_"), None);
+    assert!(items.iter().all(|(label, _, _)| !label.starts_with('%')));
+    // Outside the block, its names are not in scope
+    let outside = offered(&editor.at("textDocument/completion", &main, 5, 13));
+    assert_eq!(item(&outside, "doubled"), None);
+    assert!(item(&outside, "scale").is_some());
+    // Nothing is offered inside a comment, whose column counts the code units of `𝔸`
+    let in_comment = editor.at("textDocument/completion", &main, 4, 33);
+    assert_eq!(in_comment, json!([]));
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+#[test]
+fn completion_offers_the_fields_of_modules_and_records() {
+    let mut editor = Editor::start();
+    editor.initialize();
+    let other = document("fields", "other.mlisp");
+    let main = document("fields", "main.mlisp");
+    editor.open(&other, 1, "twice f x = f (f x)\nlimit = 3\n");
+    editor.open(&main, 1, SCALED);
+    assert_eq!(editor.diagnostics(&main, 1), Vec::<Value>::new());
+    // A name and a separator do not read, so the names come from the version that checked
+    let module = SCALED.replace("main = scale 2", "main = \"→ 𝔸\" ⧺ Other.");
+    editor.change(&main, 2, &module);
+    assert_eq!(editor.diagnostics(&main, 2).len(), 1);
+    // `"→ 𝔸"` takes six code units, so the separator ends at character 22
+    let items = offered(&editor.at("textDocument/completion", &main, 5, 22));
+    assert_eq!(
+        items,
+        [
+            ("limit".to_owned(), json!(5), json!("Integer")),
+            ("twice".to_owned(), json!(3), json!("(a → a) → a → a")),
+        ]
+    );
+    let record = SCALED.replace("main = scale 2", "main = point.gr");
+    editor.change(&main, 3, &record);
+    assert_eq!(editor.diagnostics(&main, 3).len(), 1);
+    let items = offered(&editor.at("textDocument/completion", &main, 5, 15));
+    assert_eq!(
+        items,
+        [
+            ("größe".to_owned(), json!(5), json!("Integer")),
+            ("y".to_owned(), json!(5), json!("Integer")),
+        ]
+    );
+    // A qualifier that names nothing with fields gets nothing
+    let unknown = SCALED.replace("main = scale 2", "main = scale.");
+    editor.change(&main, 4, &unknown);
+    assert_eq!(editor.diagnostics(&main, 4).len(), 1);
+    assert_eq!(
+        editor.at("textDocument/completion", &main, 5, 13),
+        json!([])
+    );
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+#[test]
+fn completion_in_the_lisp_surface() {
+    let directory = project("lisp-completion", &[("mlisp.toml", "prelude = \"lisp\"\n")]);
+    let text = "; Größe 𝔸\n\
+        (define (double größe) (* größe 2))\n\
+        (define main (double 21))\n";
+    let mut editor = Editor::start();
+    editor.initialize();
+    let uri = uri_in(&directory, "main.mlisp");
+    editor.open(&uri, 1, text);
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    // Inside the body of `double`, after `(* `
+    let items = offered(&editor.at("textDocument/completion", &uri, 1, 26));
+    assert_eq!(
+        item(&items, "größe"),
+        Some(&("größe".to_owned(), json!(6), json!("Integer")))
+    );
+    assert_eq!(
+        item(&items, "double"),
+        Some(&("double".to_owned(), json!(3), json!("Integer → Integer")))
+    );
+    assert_eq!(item(&items, "main"), None);
+    let after = offered(&editor.at("textDocument/completion", &uri, 2, 14));
+    assert_eq!(item(&after, "größe"), None);
+    assert!(item(&after, "double").is_some());
+    editor.shut_down().expect("the server exits cleanly");
+    std::fs::remove_dir_all(&directory).expect("the test's directory is removed");
+}
