@@ -74,13 +74,66 @@ each level of parentheses or brackets doubled the parser's time; both are fixed
 and tested.  About 2,000 levels of nested parentheses, a sum or a `∷` chain of
 2,000 terms, or 2,000 nested kernel forms overflowed the stack of the main
 thread, so the tool now runs its command on a thread with a 1 GiB stack, which
-has held 50,000 levels; `crates/command-line/tests/nesting.rs` runs 10,000.
-Some of these programs take time that grows faster than their length.  An
-`else if` chain of 250 branches takes 2 seconds to expand and one of 1,000 takes
-27, a sum of 50,000 terms takes 13 seconds to compile, and 5,000 nested Lisp
-`(+ 1 ...)` forms take 16 seconds and 3.4 GB.  The benchmarks in
-`crates/driver/benches/front-end.rs` compile but have not been run, so this page
-records no numbers yet.
+has held 50,000 levels; `crates/command-line/tests/nesting.rs` runs 10,000, in
+both surfaces.
+
+Some of these programs took time or memory that grew faster than their length.
+Each macro call changed the scopes of its arguments and of its result by copying
+them, so a call nested in another call's argument was copied once for each call
+around it.  The resolver and the type checker built the list of variables a term
+uses anew at each level of the term.  For each token the parser went through
+every rule and operator in scope; it made every alternative of a choice even
+after one had succeeded, read nested parentheses through a dozen stack frames
+per level, and kept every reading of a line that later lines joined.  A change
+to the scopes of a tree is now recorded on its groups and made on their items
+when they are read, the lists are built once, and the parser looks rules and
+operators up by spelling.  On 2026-12-04, with a release build and an empty
+cache, `mlisp run` took this user time and peak memory before and after these
+changes:
+
+| Program | Before | After |
+|---|---|---|
+| `else if` chain of 250 branches | 0.46 s, 68 MB | 0.20 s, 34 MB |
+| `else if` chain of 1,000 branches | 8.4 s, 616 MB | 2.0 s, 46 MB |
+| Sum of 50,000 terms | 8.5 s, 513 MB | 0.32 s, 511 MB |
+| `∷` list of 50,000 terms | 1.33 s, 555 MB | 0.60 s, 556 MB |
+| 50,000 nested parentheses | 0.20 s, 416 MB | 0.14 s, 58 MB |
+| 5,000 nested Lisp `(+ 1 ...)` forms | 11.8 s, 3.4 GB | 0.46 s, 93 MB |
+
+The `else if` chain is still read once for each of its lines, so its time still
+grows with the square of its length, as the entry on continuation lines under
+[notation](#notation) explains.  The other programs take time and memory in
+proportion to their length.  A deeply nested tree takes about 10 KB of stack for
+each level in a release build, most of it in the expander and the type checker,
+so the sum and the list of 50,000 terms peak above 500 MB, and a sum of 100,000
+terms at 980 MB, close to the 1 GiB of the tool's thread.  `nesting.rs` checks
+that 5,000 nested Lisp macro calls, a sum of 60,000 terms and an `else if` chain
+of 1,200 branches each run within 8 seconds, where the code before took about 12
+seconds for each; debug builds, which run ten times slower, leave these three
+tests out.
+
+The benchmarks in `crates/driver/benches/front-end.rs` ran with
+`cargo bench --package meta-lisp-driver` on 2026-12-04, on a laptop with an
+Intel Core i7-13700H of 20 threads shared with other work, at a load average of
+about 2, so their numbers vary by about a tenth between runs.  Their medians
+before and after the changes above:
+
+| Benchmark | Before | After |
+|---|---|---|
+| Read and expand 10,000 lines of the standard surface | 0.88 s | 0.77 s |
+| Read and expand 10,000 lines of the Lisp surface | 1.35 s | 1.29 s |
+| Check 100 modules with an empty cache | 2.80 s | 2.79 s |
+| Check 100 modules with a warm interface cache | 2.56 s | 3.03 s |
+| Compile a sum of 10,000 terms | 494 ms | 95 ms |
+| Compile a `∷` list of 10,000 elements | 238 ms | 161 ms |
+| Compile 10,000 nested parentheses | 38 ms | 19 ms |
+| Compile an `else if` chain of 250 branches | 622 ms | 193 ms |
+| Compile 1,000 nested Lisp macro calls | 528 ms | 139 ms |
+
+The check with a warm cache varied most: eight runs of `mlisp check` on the same
+project, alternating the two builds, took at best 2.43 seconds before and 2.42
+after.  A check against a warm cache takes nearly as long as one against an
+empty cache.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
