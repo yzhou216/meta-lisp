@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+#
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Files under tests/ that mlisp convert refuses.  Each line names a file by its path under
+# tests/, gives the code of the refusal and gives the reason.  The test fails when a listed
+# file converts, or when a file that is not listed is refused, so this list only shrinks.
+
+# Macro definitions: the printers write neither a macro definition nor a quotation in another
+# surface
+macros/debug/debugging.mlisp  unconvertible  defines debug, a macro whose body quotes a tree
+macros/features/forms.mlisp  unconvertible  defines macros, one of whose helpers quotes a block of kernel forms
+macros/hygiene/logic.mlisp  unconvertible  defines macros whose bodies quote blocks and clauses
+macros/lisp-quotes/quoting.mlisp  unconvertible  defines macros whose quotations name the Lisp layer's variadic ⧺
+macros/runaway-steps/spinning.mlisp  unconvertible  defines spin, a macro
+macros/runaway/loops.mlisp  unconvertible  defines forever, a macro whose body quotes a tree
+
+# Macro calls: kernel terms hold only a call's expansion, whose names mean what they meant in the
+# macro's module, and the expander keeps no tree of the call to print in its place
+macros/debug/main.mlisp  convert-macro  calls debug, a macro of the program
+macros/features/main.mlisp  convert-macro  calls counted, backwards and place, macros of the program
+macros/hygiene/main.mlisp  convert-macro  calls or, shown and withValue, macros of the program
+macros/lisp-quotes/main.mlisp  convert-macro  calls debug and swapped, macros of the program
+
+# Syntax rules: the printers write neither a program's syntax rule nor a use of one
+modules/hidden-helper/main.mlisp  convert-rule  uses twice, a syntax rule of twice.mlisp
+modules/hidden-helper/twice.mlisp  unconvertible  defines the syntax rule twice
+modules/stack/main.mlisp  convert-rule  uses single, a syntax rule of stack.mlisp
+modules/stack/stack.mlisp  unconvertible  defines the syntax rule single
