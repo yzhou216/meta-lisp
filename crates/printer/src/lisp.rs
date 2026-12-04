@@ -845,6 +845,11 @@ fn step(form: &str, syntax: &Syntax, span: Option<&Span>, mode: Mode) -> Outcome
 fn module_expression(module: &Syntax) -> Sexp {
     match module.as_group() {
         Some([head, path]) if head.is_name("%import") => list([atom("import"), raw(path)]),
+        Some([head, record, label]) if head.is_name("%field") => atom(format!(
+            "{}.{}",
+            module_expression(record).flat(),
+            raw(label).flat()
+        )),
         _ => raw(module),
     }
 }

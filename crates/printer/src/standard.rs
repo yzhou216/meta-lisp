@@ -1821,6 +1821,9 @@ fn raw(syntax: &Syntax) -> String {
 fn module_expression(module: &Syntax) -> String {
     match module.as_group() {
         Some([head, path]) if head.is_name("%import") => format!("(import {})", raw(path)),
+        Some([head, record, label]) if head.is_name("%field") => {
+            format!("{}.{}", module_expression(record), raw(label))
+        }
         _ => raw(module),
     }
 }

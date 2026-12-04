@@ -621,7 +621,7 @@ impl Module<'_> {
             KernelForm::Open => match items.as_slice() {
                 [_, module] => {
                     let (exports, state) = self.static_module(module, state)?;
-                    let scopes = first_name_scopes(module).with(step);
+                    let scopes = self.module_scopes(module, &state).with(step);
                     let bindings = bind_exports(&state.bindings, &exports, &scopes, span.cloned());
                     let changed = fixity_changes(&state.notation, &exports.notation, span);
                     let notation = Arc::new(state.notation.apply_all(&exports.notation));
@@ -1157,10 +1157,42 @@ impl Module<'_> {
         })
     }
 
-    /// The exports of a module named by an expression known at compile time: an import, or a
-    /// name bound to one.
+    /// The exports of a module named by an expression known at compile time: an import, a
+    /// name bound to one, or a field of such a module that is a module itself, as
+    /// `Lisp.Notation` is.
     fn static_module(&self, syntax: &Syntax, state: State) -> Outcome<(Arc<ModuleExports>, State)> {
         match self.head_form(syntax, &state) {
+            Some(KernelForm::Field) => match group_items(syntax).as_slice() {
+                [_, record, label] => {
+                    let (exports, state) = self.static_module(record, state)?;
+                    let label = require_name(label, "a field name")?;
+                    let field = exports.values.iter().find(|(name, _)| *name == label.name);
+                    match field {
+                        Some((_, Target::Module(id))) => {
+                            let exports = self.loader.load(id, &self.id, syntax.span.clone())?;
+                            Ok((exports, state))
+                        }
+                        Some(_) => Err(error(
+                            "not-a-module",
+                            format!(
+                                "the field `{}` of `{}` is not a module known at compile time",
+                                label.name, exports.id
+                            ),
+                            syntax.span.as_ref(),
+                        )),
+                        None => Err(error(
+                            "missing-field",
+                            format!("the module `{}` has no field `{}`", exports.id, label.name),
+                            syntax.span.as_ref(),
+                        )),
+                    }
+                }
+                _ => Err(error(
+                    "malformed-field",
+                    "`%field` takes a record and a field name",
+                    syntax.span.as_ref(),
+                )),
+            },
             Some(KernelForm::Import) => match group_items(syntax).as_slice() {
                 [_, path] => {
                     let path = text_of(path).ok_or_else(|| {
@@ -1213,6 +1245,16 @@ impl Module<'_> {
                     )),
                 }
             }
+        }
+    }
+
+    /// The scopes that the names an `open` of a module expression brings in get: those of the
+    /// expression's first name, or for a field such as `Lisp.Notation`, of the module it is a
+    /// field of, since a projection rule's template writes the `%field` around it.
+    fn module_scopes(&self, syntax: &Syntax, state: &State) -> ScopeSet {
+        match (self.head_form(syntax, state), syntax.as_group()) {
+            (Some(KernelForm::Field), Some([_, record, _])) => self.module_scopes(record, state),
+            _ => first_name_scopes(syntax),
         }
     }
 

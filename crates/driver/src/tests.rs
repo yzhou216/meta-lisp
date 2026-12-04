@@ -201,6 +201,45 @@ fn imports_between_files() {
 }
 
 #[test]
+fn a_module_reached_through_a_field_opens() {
+    let memory = Memory(HashMap::from([
+        (
+            PathBuf::from("/project/main.mlisp"),
+            "Outer = import \"./outer\"\nopen Outer.Inner\nmain = (1 plus 2 plus 3, Outer.Inner.(triple 3))"
+                .to_owned(),
+        ),
+        (
+            PathBuf::from("/project/outer.mlisp"),
+            "Inner = import \"./inner\"\nvalue = 1".to_owned(),
+        ),
+        (
+            PathBuf::from("/project/inner.mlisp"),
+            "infix left 6 _plus_\nx plus y = x + y\ntriple x = 3 * x".to_owned(),
+        ),
+    ]));
+    let session = Session::new("/project", Manifest::default(), &memory);
+    let compiled = session
+        .compile_file(Path::new("main.mlisp"))
+        .unwrap_or_else(|error| panic!("{}", error.render()));
+    assert_eq!(main_value(&compiled.value).to_string(), "(6, 9)");
+    let not_module = Memory(HashMap::from([
+        (
+            PathBuf::from("/project/main.mlisp"),
+            "Outer = import \"./outer\"\nopen Outer.value\nmain = 1".to_owned(),
+        ),
+        (
+            PathBuf::from("/project/outer.mlisp"),
+            "value = 1".to_owned(),
+        ),
+    ]));
+    let session = Session::new("/project", Manifest::default(), &not_module);
+    let error = session
+        .compile_file(Path::new("main.mlisp"))
+        .expect_err("a value is not a module");
+    assert_eq!(error.code, "not-a-module");
+}
+
+#[test]
 fn import_cycles_are_errors() {
     let memory = Memory(HashMap::from([
         (
