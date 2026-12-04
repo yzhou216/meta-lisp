@@ -706,7 +706,7 @@ deriveShow
 deriveShow
   type Tree a = | Leaf | Node (Tree a) a (Tree a)
 
-main = showColor Green ⧺ " " ⧺ showTree (Node Leaf 1 Leaf)   -- "Green (Node Leaf 1 Leaf)"
+main = showColor Green ⧺ " " ⧺ showTree (Node Leaf 1 Leaf) -- "Green (Node Leaf 1 Leaf)"
 ```
 
 A macro call can stand on a binding line when its expansion is bindings.  The
