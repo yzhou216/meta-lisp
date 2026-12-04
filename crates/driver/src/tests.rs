@@ -1389,11 +1389,12 @@ main = statistics [1, 2, 3] -- the answer
     });
 }
 
+/// Every module of the bundled library is formatted, and formatting it again changes nothing.
 #[test]
 fn the_library_formats() {
     let memory = Memory::default();
     let session = Session::new("/project", Manifest::default(), &memory);
-    [
+    let modules = [
         ("standard/boolean", Surface::Standard),
         ("standard/notation", Surface::Standard),
         ("standard/prelude", Surface::Standard),
@@ -1401,12 +1402,18 @@ fn the_library_formats() {
         ("standard/float", Surface::Standard),
         ("standard/syntax", Surface::Standard),
         ("standard/form", Surface::Standard),
+        ("standard/symbols", Surface::Standard),
         ("lisp/variadic", Surface::Standard),
         ("lisp/notation", Surface::Lisp),
         ("lisp/lisp", Surface::Lisp),
-    ]
-    .iter()
-    .for_each(|(name, surface)| {
+    ];
+    let missing = BUNDLED
+        .iter()
+        .filter(|(bundled, _)| !modules.iter().any(|(name, _)| name == bundled))
+        .map(|(bundled, _)| *bundled)
+        .collect::<Vec<_>>();
+    assert!(missing.is_empty(), "the test does not format {missing:?}");
+    modules.iter().for_each(|(name, surface)| {
         let id = Symbol::from(*name);
         let origin = Origin::Bundled(name);
         let once = session
