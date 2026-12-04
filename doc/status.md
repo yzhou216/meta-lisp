@@ -84,7 +84,7 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 18 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 17 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -92,11 +92,10 @@ names with a reason.
 
 Besides the departures below, the known failures show these gaps: templates
 repeat with `%each`, not `...`; user code cannot reach kernel forms such as
-`%let`, so a template of a program's own that uses one does not resolve;
-`unquoteSplice` and the Lisp layer's `'` and `,` do not exist; and
-`mlisp format` moves a comment at the end of a line inside a Lisp form to the
-end of the form.  `open M only name ...` is not implemented either; its examples
-are fragments that open a module the documents do not show.
+`%let`, so a template of a program's own that uses one does not resolve; and
+`unquoteSplice` and the Lisp layer's `'` and `,` do not exist.  `open M only
+name ...` is not implemented either; its examples are fragments that open a
+module the documents do not show.
 
 ## Departures from the design
 
@@ -323,9 +322,11 @@ sets how many.
   line of its own goes with the item after it, unless it is indented under the
   item before it; a comment after code goes with that code's item.  The standard
   printer places comments among the clauses of a definition, the lines of a
-  block and the `|` clauses of a lambda; the Lisp printer places them before the
-  top-level item they are in.  A single comment at the end of a line stays at
-  the end of its item.
+  block and the `|` clauses of a lambda.  The Lisp printer places a comment at
+  the end of a line inside a top-level item after the part of the item it
+  follows, and ends the printed line there; it places the other comments inside
+  an item before the item.  A single comment at the end of an item's last line
+  stays at the end of its item.
 - **Blank lines are kept between lines, not inside them.** A blank line between
   top-level items or between the lines of a block stays; layout inside one
   expression is the printer's own.

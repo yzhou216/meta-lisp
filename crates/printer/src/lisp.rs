@@ -15,16 +15,21 @@ use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
     Mode, Surface, Unit, WIDTH, canonical,
-    comments::{rendered, start_in, with_unplaced},
+    comments::{Comment, rendered, start_in, with_unplaced},
     cond, grouped, is_arrow, is_cond_fallthrough, local_open, operator, print_module, surface_step,
     target, unconvertible, without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
+#[derive(Clone)]
 enum Sexp {
     Atom(String),
     List(Vec<Sexp>),
     Bracket(Vec<Sexp>),
+    /// An item that starts at this offset of the module's source
+    Located(usize, Box<Sexp>),
+    /// An item followed by a comment at the end of its line
+    Commented(Box<Sexp>, String),
 }
 
 fn atom(text: impl Into<String>) -> Sexp {
@@ -36,33 +41,81 @@ fn list(items: impl IntoIterator<Item = Sexp>) -> Sexp {
 }
 
 impl Sexp {
+    /// The item without its place in the source and its comment.
+    fn inner(&self) -> &Sexp {
+        match self {
+            Sexp::Located(_, inner) | Sexp::Commented(inner, _) => inner.inner(),
+            other => other,
+        }
+    }
+
+    fn atom_text(&self) -> Option<&str> {
+        match self.inner() {
+            Sexp::Atom(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// Where the item starts in the source, when that is known.
+    fn start(&self) -> Option<usize> {
+        match self {
+            Sexp::Located(start, _) => Some(*start),
+            Sexp::Commented(inner, _) => inner.start(),
+            _ => None,
+        }
+    }
+
+    fn has_comment(&self) -> bool {
+        match self {
+            Sexp::Atom(_) => false,
+            Sexp::List(items) | Sexp::Bracket(items) => items.iter().any(Sexp::has_comment),
+            Sexp::Located(_, inner) => inner.has_comment(),
+            Sexp::Commented(..) => true,
+        }
+    }
+
     fn flat(&self) -> String {
         let joined = |items: &[Sexp]| items.iter().map(Sexp::flat).collect::<Vec<_>>().join(" ");
         match self {
             Sexp::Atom(text) => text.clone(),
             Sexp::List(items) => format!("({})", joined(items)),
             Sexp::Bracket(items) => format!("[{}]", joined(items)),
+            Sexp::Located(_, inner) => inner.flat(),
+            Sexp::Commented(inner, comment) => format!("{} {MARKER}{comment}", inner.flat()),
         }
     }
 
-    /// The expression on one line when it fits.  Otherwise its head stays on the first line,
-    /// with the item after it when the head is a name and that item fits, and each further
-    /// item goes on a line of its own, indented under the head.  The clauses of a form that
-    /// holds nothing else each go on a line of their own.
+    /// The expression on one line when it fits and holds no comment.  Otherwise its head
+    /// stays on the first line, with the item after it when the head is a name and that item
+    /// fits, and each further item goes on a line of its own, indented under the head.  The
+    /// clauses of a form that holds nothing else each go on a line of their own.  A comment at
+    /// the end of an item's line follows the item, and the next item starts a new line.
     fn layout(&self, indent: usize) -> String {
-        let flat = self.flat();
         match self {
-            Sexp::List(items) if indent + flat.len() > WIDTH && items.len() > 1 => {
+            Sexp::Located(_, inner) => inner.layout(indent),
+            Sexp::Commented(inner, comment) => {
+                format!("{} {MARKER}{comment}", inner.layout(indent))
+            }
+            Sexp::List(items)
+                if items.len() > 1
+                    && (self.has_comment() || indent + self.flat().len() > WIDTH) =>
+            {
                 let inner = indent + 2;
-                let leading = match &items[..] {
-                    [Sexp::Atom(head), ..] if CLAUSE_FORMS.contains(&head.as_str()) => 1,
-                    [Sexp::Atom(head), second, _, ..]
-                        if indent + head.len() + 2 + second.flat().len() <= WIDTH =>
+                let fitting = match (items[0].atom_text(), &items[1..]) {
+                    (Some(head), _) if CLAUSE_FORMS.contains(&head) => 1,
+                    (Some(head), [second, _, ..])
+                        if indent + head.len() + 2 + second.flat().len() <= WIDTH
+                            && !second.inner().has_comment() =>
                     {
                         2
                     }
                     _ => 1,
                 };
+                // A comment ends the first line at the item it follows
+                let leading = items
+                    .iter()
+                    .position(|item| matches!(item, Sexp::Commented(..)))
+                    .map_or(fitting, |commented| fitting.min(commented + 1));
                 let head = items[..leading]
                     .iter()
                     .map(|item| item.layout(indent + 1))
@@ -74,9 +127,71 @@ impl Sexp {
                     .collect::<String>();
                 format!("({head}{rest})")
             }
-            _ => flat,
+            _ => self.flat(),
         }
     }
+
+    /// The item with a comment at the end of a line placed after the item inside it that the
+    /// comment follows, when another item comes after that one, or `None` when the comment
+    /// comes after everything inside it.  A comment inside brackets, which hold patterns on one
+    /// line, is not placed there.
+    fn with_comment(&self, offset: usize, comment: &str) -> Option<Sexp> {
+        match self {
+            Sexp::Atom(_) | Sexp::Bracket(_) => None,
+            Sexp::Located(start, inner) => inner
+                .with_comment(offset, comment)
+                .map(|placed| Sexp::Located(*start, Box::new(placed))),
+            Sexp::Commented(inner, existing) => inner
+                .with_comment(offset, comment)
+                .map(|placed| Sexp::Commented(Box::new(placed), existing.clone())),
+            Sexp::List(items) => {
+                let before = items
+                    .iter()
+                    .rposition(|item| item.start().is_some_and(|start| start < offset))?;
+                let replaced = |item: Sexp| {
+                    Sexp::List(
+                        items[..before]
+                            .iter()
+                            .cloned()
+                            .chain([item])
+                            .chain(items[before + 1..].iter().cloned())
+                            .collect(),
+                    )
+                };
+                match items[before].with_comment(offset, comment) {
+                    Some(placed) => Some(replaced(placed)),
+                    None if before + 1 < items.len()
+                        && !matches!(items[before], Sexp::Commented(..)) =>
+                    {
+                        Some(replaced(Sexp::Commented(
+                            Box::new(items[before].clone()),
+                            comment.to_owned(),
+                        )))
+                    }
+                    None => None,
+                }
+            }
+        }
+    }
+}
+
+/// An item with the comments at the ends of lines inside it placed after the items they
+/// follow, and the comments that it could not place.
+fn with_comments(sexp: Sexp, comments: &[Comment]) -> (Sexp, Vec<Comment>) {
+    comments
+        .iter()
+        .fold((sexp, Vec::new()), |(sexp, unplaced), comment| {
+            let placed = (!comment.own_line && !comment.body.contains('\n'))
+                .then(|| sexp.with_comment(comment.start, comment.body.trim_end()))
+                .flatten();
+            match placed {
+                Some(placed) => (placed, unplaced),
+                None => (
+                    sexp,
+                    unplaced.into_iter().chain([comment.clone()]).collect(),
+                ),
+            }
+        })
 }
 
 /// Forms of the Lisp layer that hold only clauses after their head
@@ -178,8 +293,9 @@ struct Printer<'module> {
     mode: Mode,
 }
 
-/// Prints a module.  The comments inside a top-level item go just before it, except a single
-/// comment at the end of a line, which stays at the end of the item.
+/// Prints a module.  A comment at the end of a line inside a top-level item stays after the item
+/// it follows.  The other comments inside the item go just before it, except a single comment
+/// at the end of its last line, which stays at the end of the item.
 pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
     let printer = Printer {
         bindings: &module.exports.bindings,
@@ -198,7 +314,10 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
                 Unit::Body(body) => Some(printer.expression(body)?),
             };
             Ok(match sexp {
-                Some(sexp) => Some(with_unplaced(sexp.layout(0), comments, 0, MARKER)),
+                Some(sexp) => {
+                    let (sexp, unplaced) = with_comments(sexp, comments);
+                    Some(with_unplaced(sexp.layout(0), &unplaced, 0, MARKER))
+                }
                 None if comments.is_empty() => None,
                 None => Some(
                     comments
@@ -312,8 +431,8 @@ impl Printer<'_> {
     /// A group led by an atom, which must not be one of the Lisp layer's forms, since the layer
     /// would read the group as that form.
     fn led_by(&self, head: Sexp, rest: Vec<Sexp>, span: Option<&Span>) -> Outcome<Sexp> {
-        match &head {
-            Sexp::Atom(text) if FORMS.contains(&text.as_str()) => Err(unconvertible(
+        match head.atom_text() {
+            Some(text) if FORMS.contains(&text) => Err(unconvertible(
                 &format!(
                     "an application of a value named `{text}`, which the Lisp surface reads as its own form"
                 ),
@@ -382,7 +501,7 @@ impl Printer<'_> {
         value: &Expression,
         start: Option<usize>,
     ) -> Outcome<Sexp> {
-        let spelled = atom(&*name.name);
+        let spelled = self.located(name.span.as_ref(), atom(&*name.name));
         let value = without_empty_blocks(value);
         let as_value = matches!(value, Expression::Lambda { .. })
             && written_as_value(self.source, start, value);
@@ -396,7 +515,10 @@ impl Printer<'_> {
                 if clauses.len() == 1 && clauses[0].guard.is_none() =>
             {
                 let clause = &clauses[0];
-                let header = list(std::iter::once(spelled).chain(self.patterns(clause)?));
+                let header = self.located(
+                    name.span.as_ref(),
+                    list(std::iter::once(spelled).chain(self.patterns(clause)?)),
+                );
                 Ok(list([
                     atom("define"),
                     header,
@@ -407,10 +529,13 @@ impl Printer<'_> {
                 let clauses = clauses
                     .iter()
                     .map(|clause| {
-                        Ok(list(
-                            std::iter::once(Sexp::Bracket(self.patterns(clause)?))
-                                .chain(self.guard(clause)?)
-                                .chain([self.expression(&clause.body)?]),
+                        Ok(self.located(
+                            clause.span.as_ref(),
+                            list(
+                                std::iter::once(Sexp::Bracket(self.patterns(clause)?))
+                                    .chain(self.guard(clause)?)
+                                    .chain([self.expression(&clause.body)?]),
+                            ),
                         ))
                     })
                     .collect::<Outcome<Vec<_>>>()?;
@@ -422,7 +547,7 @@ impl Printer<'_> {
 
     fn data(&self, data: &DataDeclaration) -> Outcome<Sexp> {
         let header = if data.parameters.is_empty() {
-            atom(&*data.name.name)
+            self.located(data.name.span.as_ref(), atom(&*data.name.name))
         } else {
             list(
                 std::iter::once(atom(&*data.name.name)).chain(
@@ -436,10 +561,11 @@ impl Printer<'_> {
             .constructors
             .iter()
             .map(|constructor| {
+                let located = |sexp| self.located(constructor.name.span.as_ref(), sexp);
                 if constructor.fields.is_empty() {
-                    Ok(atom(&*constructor.name.name))
+                    Ok(located(atom(&*constructor.name.name)))
                 } else {
-                    Ok(list(
+                    Ok(located(list(
                         std::iter::once(Ok(atom(&*constructor.name.name)))
                             .chain(
                                 constructor
@@ -448,14 +574,27 @@ impl Printer<'_> {
                                     .map(|field| self.type_syntax(field)),
                             )
                             .collect::<Outcome<Vec<_>>>()?,
-                    ))
+                    )))
                 }
             })
             .collect::<Outcome<Vec<_>>>()?;
         Ok(list([atom("type"), header].into_iter().chain(constructors)))
     }
 
+    /// An item with the place in the source where it starts, when that place is in this file.
+    fn located(&self, span: Option<&Span>, sexp: Sexp) -> Sexp {
+        match start_in(self.source, span) {
+            Some(start) => Sexp::Located(start, Box::new(sexp)),
+            None => sexp,
+        }
+    }
+
     fn expression(&self, expression: &Expression) -> Outcome<Sexp> {
+        self.unlocated_expression(expression)
+            .map(|sexp| self.located(expression.span(), sexp))
+    }
+
+    fn unlocated_expression(&self, expression: &Expression) -> Outcome<Sexp> {
         if let Some(elements) = list_elements(expression) {
             return Ok(list(
                 std::iter::once(Ok(atom("list")))
@@ -496,7 +635,7 @@ impl Printer<'_> {
                     .map(|module| module_expression(module).flat())
                     .unwrap_or_default(),
                 match self.expression(body)? {
-                    sexp @ Sexp::List(_) => sexp.flat(),
+                    sexp if matches!(sexp.inner(), Sexp::List(_)) => sexp.flat(),
                     other => format!("({})", other.flat()),
                 }
             ))),
@@ -730,6 +869,11 @@ impl Printer<'_> {
     }
 
     fn pattern(&self, pattern: &Pattern) -> Outcome<Sexp> {
+        self.unlocated_pattern(pattern)
+            .map(|sexp| self.located(pattern.span(), sexp))
+    }
+
+    fn unlocated_pattern(&self, pattern: &Pattern) -> Outcome<Sexp> {
         match pattern {
             Pattern::Name(name) => Ok(self.name(name)),
             Pattern::Wildcard(_) => Ok(atom("_")),

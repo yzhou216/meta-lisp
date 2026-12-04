@@ -8,9 +8,6 @@
 # `unformatted` (works, but mlisp format writes it differently or refuses it), and gives the
 # reason.  The test fails when a listed example starts to pass, so this list only shrinks.
 
-# Comments that the Lisp printer moves
-tour.md#the-lisp-surface-and-mixing-surfaces:1  unformatted  the Lisp printer moves a comment at the end of a line inside a form to the end of the form
-
 # Kernel and prelude
 types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
 
