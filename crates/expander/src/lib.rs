@@ -399,6 +399,15 @@ fn exported_bindings(
         })
 }
 
+/// The notation a module reads its first line with: that of the prelude it starts in, or the
+/// kernel's starting notation.
+pub fn starting_notation(starting: &Starting) -> NotationScope {
+    match starting {
+        Starting::Kernel => NotationScope::starting(),
+        Starting::Prelude(prelude) => NotationScope::starting().apply_all(&prelude.notation),
+    }
+}
+
 /// Expands a module.
 pub fn expand_module(
     id: ModuleId,
@@ -414,7 +423,7 @@ pub fn expand_module(
     };
     let state = State {
         bindings: bind_exports(&BindingTable::new(), &starting_exports, &root_scopes, None),
-        notation: Arc::new(NotationScope::starting().apply_all(&starting_exports.notation)),
+        notation: Arc::new(starting_notation(starting)),
         imports: match starting {
             Starting::Kernel => Vector::new(),
             Starting::Prelude(prelude) => Vector::unit(prelude.id.clone()),
