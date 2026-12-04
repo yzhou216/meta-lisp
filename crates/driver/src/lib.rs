@@ -334,7 +334,9 @@ impl<'sources> Session<'sources> {
         sources: &'sources dyn Sources,
     ) -> Self {
         Self {
-            root: root.into(),
+            // Module paths are normalized, so the root must be too for paths to be shown
+            // relative to it
+            root: normalized(&root.into()),
             manifest,
             sources,
             modules: Mutex::new(Modules::default()),
