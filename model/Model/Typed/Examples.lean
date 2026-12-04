@@ -4,6 +4,7 @@ SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
+import Model.Floats
 import Model.Typed.Erase
 
 /-!
@@ -161,5 +162,46 @@ def same : Term :=
           (.apply (.primitive "%equal" [.variable "a"]) [.variable "x" [], .variable "y" []])]))]
     (.variable "same" [arrows [.integer] .integer])) == none
 #guard !dataWellFormed [{ name := "Box", parameters := [], constructors := [("Box", [.variable "d"])] }]
+
+def floatOperation (name : String) (left right : Term) : Term :=
+  .apply (.primitive name []) [left, right]
+
+/-- A float from its literal, which the examples' literals all are. -/
+def float (spelling : String) : Term :=
+  .float ((Model.Floats.ofLiteral spelling).getD 0)
+
+/-- `hypotenuse a b = squareRoot (a * a + b * b)`, applied to 3 and 4, and the integer part of
+its result, shown. -/
+def hypotenuse : Term :=
+  .block
+    [.value (.mk "hypotenuse" (.mono (arrows [.float, .float] .float))
+      (.lambda [.float, .float] .float
+        [.plain [.variable "a", .variable "b"]
+          (.apply (.primitive "%float.squareRoot" [])
+            [floatOperation "%float.add"
+              (floatOperation "%float.multiply" (.variable "a" []) (.variable "a" []))
+              (floatOperation "%float.multiply" (.variable "b" []) (.variable "b" []))])]))]
+    (.record
+      [.mk "length" (.apply (.variable "hypotenuse" []) [float "3.0", float "4.0"]),
+       .mk "whole" (.apply (.primitive "%float.truncate" [])
+         [.apply (.variable "hypotenuse" []) [float "1.0", float "1.0"]])])
+
+#guard infer (empty []) hypotenuse ==
+  some (.record (.cons "length" .float (.cons "whole" .integer .nil)))
+#guard match run [] hypotenuse with
+  | .ok value => Model.display value == "{ length = 5.0, whole = 1 }"
+  | _ => false
+
+-- Floats admit equality, and a float pattern matches a float
+#guard infer (empty []) (.apply (.primitive "%compare" [.float]) [float "0.1", float "0.2"]) ==
+  some .integer
+#guard infer (empty [])
+  (.lambda [.float] .string [.plain [.float ((Model.Floats.ofLiteral "0.5").getD 0)] (.text "half"),
+    .plain [.wildcard] (.text "other")]) == some (.arrow .float .string)
+
+-- A float is not an integer
+#guard infer (empty []) (floatOperation "%float.add" (float "1.0") (.integer 1)) == none
+#guard infer (empty []) (.lambda [.integer] .integer
+  [.plain [.float ((Model.Floats.ofLiteral "0.5").getD 0)] (.integer 0)]) == none
 
 end Model.Typed.Examples

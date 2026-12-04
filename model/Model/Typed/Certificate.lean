@@ -34,24 +34,23 @@ The output has this shape:
 - A lambda is `(%lambda (parameter-type ...) result-type clause ...)`, a clause is
   `(%clause (pattern ...) [(%when condition pattern)] body)`, and `(%at name type ...)` is a
   use of a variable, constructor or primitive with its instantiation.
-- Types are `%integer`, `%string`, `(%arrow a b)`, `(%lazy a)`, `(%record (label type) ...)`,
-  a declared data type by name, or a type variable.  A record type may end in a type variable,
-  its row variable, as `(%record (label type) ... rest)`.  An instantiation gives a row variable
-  the row it stands for as a record type, closed or ending in a row variable of its own, or as
-  a type variable, and substitution merges the row's fields into the record's.
+- Types are `%integer`, `%float`, `%string`, `(%arrow a b)`, `(%lazy a)`,
+  `(%record (label type) ...)`, a declared data type by name, or a type variable.  A record type
+  may end in a type variable, its row variable, as `(%record (label type) ... rest)`.  An
+  instantiation gives a row variable the row it stands for as a record type, closed or ending in
+  a row variable of its own, or as a type variable, and substitution merges the row's fields
+  into the record's.
 
 The kernel's syntax trees are the data type `%tree`, whose constructors `%name`,
 `%integerLiteral`, `%floatLiteral`, `%textLiteral` and `%group` take a string, an integer, a
-float, a string and a list of trees, and floats are the data type `%float`, which has no
-constructors.  The reader declares both, and lists, when the certificate does not.  A
-certificate declares only the constructors that its module uses, so the reader adds the
-kernel's constructors that a declaration of one of these types leaves out.
+float, a string and a list of trees.  The reader declares it, and lists, when the certificate
+does not.  A certificate declares only the constructors that its module uses, so the reader adds
+the kernel's constructors that a declaration of one of these types leaves out.
 
-The model does not compute with floats, so it treats them as opaque: a float literal is read as
-`%abort` at `%float`, and a float primitive as a function of the primitive's type that aborts.
-The checker then checks every use of a float against the primitives' types, and type safety
-holds of the module with its float computations replaced by aborts.  Float patterns stay
-outside the core.
+Floats are a type of the core, as integers and strings are.  A float literal, which the
+certificate writes as the shortest decimal that reads back to it, with a `-` in front when it is
+negative, is read as the float it denotes, in a term, a pattern or a quotation's template, and
+the float primitives are primitives of the core.
 
 A quotation `(%quote "template" splice ...)`, whose template the certificate writes as a string,
 is read as the term of `Model.Typed.Quotation` that builds the template's tree from its splices'
@@ -59,8 +58,8 @@ trees, and the checker checks it as it checks any term.  The model's trees leave
 scopes that the interpreter's trees carry, so `%introduce`, which gives a tree the scopes of a
 macro call, is read as the function that gives its tree as it is.  `%render`, which writes a
 tree as standard-surface text, and `%location`, which gives the place in the source where a
-tree starts, are opaque like the float primitives, functions of their types that abort, and so
-are `%isBound`, `%isConstructor` and `%sameBinding`, which answer from the scope at a macro call.
+tree starts, are opaque, functions of their types that abort, and so are `%isBound`,
+`%isConstructor` and `%sameBinding`, which answer from the scope at a macro call.
 A template that holds a block of bindings, which the certificate shows only by its position in the
 source, stays outside the core.
 
@@ -74,10 +73,9 @@ when the types of the set and the parameters do, and the checker checks the resu
 
 Every name in the output is bound once, so names need no scope rules beyond shadowing.
 
-The typed core lacks some of the language.  A certificate that uses float patterns, quotations
-of blocks of bindings, modules as such, or-patterns whose alternatives bind names, or recursive
-groups with values that are not functions is reported as outside the core with the reason, and
-never as checked.
+The typed core lacks some of the language.  A certificate that uses quotations of blocks of
+bindings, or-patterns whose alternatives bind names, or recursive groups with values that are
+not functions is reported as outside the core with the reason, and never as checked.
 -/
 
 namespace Model.Typed.Certificate
@@ -110,15 +108,14 @@ def Tables.isData (tables : Tables) (name : String) : Bool :=
 def Tables.isConstructor (tables : Tables) (name : String) : Bool :=
   tables.constructors.contains name
 
-/-- The kernel's data types that a certificate may use without declaring them: lists, syntax
-trees, and floats, which have no constructors in the core. -/
+/-- The kernel's data types that a certificate may use without declaring them: lists and syntax
+trees. -/
 def builtinData : List DataType :=
   [{ name := "%list", parameters := ["a"],
      constructors := [("%nil", []), ("%cons", [.variable "a", .data "%list" (.ofList [.variable "a"])])] },
-   { name := "%float", parameters := [], constructors := [] },
    { name := "%tree", parameters := [],
      constructors := [("%name", [.string]), ("%integerLiteral", [.integer]),
-       ("%floatLiteral", [floatType]), ("%textLiteral", [.string]), ("%group", [treesType])] }]
+       ("%floatLiteral", [.float]), ("%textLiteral", [.string]), ("%group", [treesType])] }]
 
 /-- A declared data type with the constructors of the kernel's data type of its name that it
 leaves out, their fields written with the declaration's parameters.  A certificate declares
@@ -147,6 +144,12 @@ def negative? (name : String) : Option Int :=
 def negativeFloat (name : String) : Bool :=
   name.startsWith "-" && (negative? name).isNone && ((name.drop 1).front).isDigit
 
+/-- The float that a literal denotes. -/
+def floatValue (spelling : String) : Reading Float :=
+  match Model.Floats.ofLiteral spelling with
+  | some value => .ok value
+  | none => malformed s!"`{spelling}` is not a float literal"
+
 /-- The types of a record's fields, from `(label type)` pairs, and the name of its row variable
 when it ends in one. -/
 def recordParts : List Sexp → Reading (List (String × Sexp) × Option String)
@@ -160,6 +163,7 @@ def recordParts : List Sexp → Reading (List (String × Sexp) × Option String)
 
 partial def type (tables : Tables) : Sexp → Reading Ty
   | .atom "%integer" => .ok .integer
+  | .atom "%float" => .ok .float
   | .atom "%string" => .ok .string
   | .atom name =>
     match tables.data.find? (·.1 == name) with
@@ -206,7 +210,7 @@ def scheme (tables : Tables) : Sexp → Reading Scheme
 
 /-- Whether a pattern binds no names. -/
 partial def Pattern.bindsNothing : Pattern → Bool
-  | .wildcard | .integer _ | .text _ => true
+  | .wildcard | .integer _ | .float _ | .text _ => true
   | .variable _ | .as .. => false
   | .constructor _ arguments => arguments.all Pattern.bindsNothing
   | .or alternatives => alternatives.all Pattern.bindsNothing
@@ -217,13 +221,13 @@ partial def pattern (tables : Tables) : Sexp → Reading Pattern
     match negative? name with
     | some value => .ok (.integer value)
     | none =>
-      if negativeFloat name then unsupported "float patterns"
+      if negativeFloat name then do .ok (.float (← floatValue name))
       else if tables.isConstructor name then .ok (.constructor name [])
       else if name.startsWith "%" then malformed s!"`{name}` is not a pattern"
       else .ok (.variable name)
   | .integer value => .ok (.integer value)
   | .text value => .ok (.text value)
-  | .float _ => unsupported "float patterns"
+  | .float spelling => do .ok (.float (← floatValue spelling))
   | .group [.atom "%as", .atom name, inner] => do .ok (.as name (← pattern tables inner))
   | .group (.atom "%or" :: alternatives) => do
     let alternatives ← alternatives.mapM (pattern tables)
@@ -234,16 +238,6 @@ partial def pattern (tables : Tables) : Sexp → Reading Pattern
       .ok (.constructor name (← arguments.mapM (pattern tables)))
     else malformed s!"`{name}` is not a constructor"
   | _ => malformed "this is not a pattern"
-
-/-- The parameter and result types of the float primitives. -/
-def floatPrimitive : String → Option (List Ty × Ty)
-  | "%float.add" | "%float.subtract" | "%float.multiply" | "%float.divide" =>
-    some ([floatType, floatType], floatType)
-  | "%float.squareRoot" => some ([floatType], floatType)
-  | "%float.fromInteger" => some ([.integer], floatType)
-  | "%float.truncate" => some ([floatType], .integer)
-  | "%float.toString" => some ([floatType], .string)
-  | _ => none
 
 /-- A primitive that the model does not compute as an opaque function of its type. -/
 def opaquePrimitive (name : String) (parameters : List Ty) (result : Ty) : Term :=
@@ -277,7 +271,7 @@ mutual
   partial def template (count : Nat) : Sexp → Reading Template
     | .atom spelling => .ok (.name spelling)
     | .integer value => .ok (.integer value)
-    | .float spelling => .ok (.float spelling)
+    | .float spelling => do .ok (.float (← floatValue spelling))
     | .text value => .ok (.text value)
     | .group [.atom "%splice", .integer index] =>
       if index < count then .ok (.splice index.toNat)
@@ -301,11 +295,6 @@ def named (tables : Tables) (name : String) (instantiation : List Ty) : Reading 
     match primitiveScheme name with
     | some _ => .ok (.primitive name instantiation)
     | none =>
-      match floatPrimitive name with
-      | some (parameters, result) =>
-        if instantiation.isEmpty then .ok (opaquePrimitive name parameters result)
-        else malformed s!"`{name}` is not polymorphic"
-      | none =>
       match treePrimitive name with
       | some primitive =>
         if instantiation.isEmpty then .ok primitive
@@ -317,17 +306,17 @@ mutual
   partial def term (tables : Tables) : Sexp → Reading Term
     | .integer value => .ok (.integer value)
     | .text value => .ok (.text value)
-    | .float spelling => .ok (floatLiteral spelling)
+    | .float spelling => do .ok (.float (← floatValue spelling))
     | .atom name =>
       match negative? name with
       | some value => .ok (.integer value)
-      | none => if negativeFloat name then .ok (floatLiteral name) else named tables name []
+      | none =>
+        if negativeFloat name then do .ok (.float (← floatValue name)) else named tables name []
     | .group [] => malformed "an empty group has no value"
     | .group (.atom "%at" :: head :: types) => do
       let instantiation ← types.mapM (type tables)
       match head with
       | .atom name => named tables name instantiation
-      | .group (.atom "%field" :: .group (.atom "%module" :: _) :: _) => unsupported "modules"
       | _ => malformed "`%at` names what it instantiates"
     | .group (.atom "%lambda" :: .group parameters :: result :: clauses) => do
       .ok (.lambda (← parameters.mapM (type tables)) (← type tables result)
@@ -340,7 +329,6 @@ mutual
       .ok (.update (← term tables record) (← fields.mapM (field tables)))
     | .group [.atom "%delay", inner] => do .ok (.delay (← term tables inner))
     | .group [.atom "%force", inner] => do .ok (.force (← term tables inner))
-    | .group (.atom "%module" :: _) => unsupported "modules"
     | .group (.atom "%quote" :: .text text :: splices) => do
       let tree ← match Sexp.read text with
         | .ok tree => .ok tree
@@ -438,7 +426,7 @@ mutual
   /-- Every type written in a term: instantiations, the types of lambdas, and schemes. -/
   partial def termTypes : Term → List Ty
     | .variable _ types | .constructor _ types | .primitive _ types => types
-    | .integer _ | .text _ => []
+    | .integer _ | .float _ | .text _ => []
     | .lambda parameters result clauses => parameters ++ result :: clauses.flatMap clauseTypes
     | .apply function arguments => termTypes function ++ arguments.flatMap termTypes
     | .block groups body => groups.flatMap groupTypes ++ termTypes body
@@ -744,12 +732,32 @@ def evaluate (text : String) : String :=
 #guard evaluate "(%let () (%render (%name \"x\")))" ==
   "aborted: the model does not compute `%render`"
 
--- Floats are opaque: literals and primitives check at their types
+-- Floats are values: literals, negative ones among them, and primitives check at their types,
+-- and the erasure computes with them
 #guard checks "(%let ((%define half (%arrow %float %float)
     (%lambda (%float) %float (%clause (x) (%float.divide x 2.0)))))
   (%float.truncate (half -3.5)))"
+#guard evaluate "(%let ((%define half (%arrow %float %float)
+    (%lambda (%float) %float (%clause (x) (%float.divide x 2.0)))))
+  (%float.truncate (half -3.5)))" == "-1"
 #guard fails "(%let () (%float.add 1.0 1))"
-#guard skips "(%let () (%lambda (%float) %integer (%clause (1.5) 0) (%clause (_) 1)))"
+#guard fails "(%let () (%float.toString 1))"
+#guard evaluate "(%let () (%float.truncate (%float.divide 1.0 0.0)))" ==
+  "aborted: inf has no integer part"
+
+-- A float pattern matches a float, the same one in the total order, so not negative zero
+#guard checks "(%let () (%lambda (%float) %integer (%clause (1.5) 0) (%clause (-2.5) 1)
+  (%clause (_) 2)))"
+#guard fails "(%let () (%lambda (%integer) %integer (%clause (1.5) 0) (%clause (_) 1)))"
+#guard evaluate "(%let () ((%lambda (%float) %integer (%clause (0.0) 0) (%clause (_) 1))
+  (%float.multiply 0.0 -1.0)))" == "1"
+
+-- Floats admit equality, alone and in records
+#guard checks "(%let () ((%at %compare (%record (x %float) (y %string)))
+  (%record (x 1.5) (y \"a\")) (%record (x 2.5) (y \"b\"))))"
+
+-- A quotation's float literal is the float of a `%floatLiteral` tree
+#guard evaluate "(%let () (%quote \"(f 2.5)\"))" == "%group [%name \"f\", %floatLiteral 2.5]"
 
 -- A function on records with a row variable takes any record with the fields it names: the
 -- instantiation gives the row the variable stands for, closed, open or a type variable

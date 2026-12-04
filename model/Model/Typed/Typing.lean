@@ -32,6 +32,7 @@ mutual
         scheme.admits context.admitsEquality instantiation = true →
         HasType context (.variable name instantiation) type
     | integer {context value} : HasType context (.integer value) .integer
+    | float {context value} : HasType context (.float value) .float
     | text {context value} : HasType context (.text value) .string
     | constructor {context name instantiation fields value} :
         context.constructorFields name instantiation = some (fields, value) →
@@ -139,6 +140,10 @@ mutual
       simp only [infer, Option.some.injEq] at found
       subst found
       exact .integer
+    | _, .float _, type, found => by
+      simp only [infer, Option.some.injEq] at found
+      subst found
+      exact .float
     | _, .text _, type, found => by
       simp only [infer, Option.some.injEq] at found
       subst found

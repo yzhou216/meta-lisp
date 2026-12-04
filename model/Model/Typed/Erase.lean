@@ -32,6 +32,7 @@ mutual
     | .wildcard => .wildcard
     | .variable name => .variable name
     | .integer value => .integer value
+    | .float value => .float value
     | .text value => .text value
     | .constructor name arguments =>
       .constructor ((constructorInfo data name).getD { name, arity := arguments.length, index := 0 })
@@ -48,6 +49,7 @@ mutual
   def Term.erase (data : List DataType) : Term → Model.Term
     | .variable name _ => .variable name
     | .integer value => .integer value
+    | .float value => .float value
     | .text value => .text value
     | .constructor name _ =>
       match constructorInfo data name with

@@ -136,6 +136,7 @@ theorem call_succ {fuel : Nat} (smaller : SafeAt fuel) :
   generalize shape : arrows parameters result = type at typed
   cases typed with
   | integer => simp [Model.Value.arity] at arity
+  | float => simp [Model.Value.arity] at arity
   | text => simp [Model.Value.arity] at arity
   | constructed => simp [Model.Value.arity] at arity
   | record => simp [Model.Value.arity] at arity
@@ -339,6 +340,9 @@ theorem eval_succ {fuel : Nat} (smaller : ∀ less, less ≤ fuel → SafeAt les
   | integer =>
     simp only [Term.erase, Model.eval]
     exact Holds.pure .integer
+  | float =>
+    simp only [Term.erase, Model.eval]
+    exact Holds.pure .float
   | text =>
     simp only [Term.erase, Model.eval]
     exact Holds.pure .text

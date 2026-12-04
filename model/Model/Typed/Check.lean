@@ -74,12 +74,12 @@ def dataEquality (data : List DataType) (name : String) : Bool :=
 
 mutual
   /-- Whether values of a type may be compared, as `%equal` and `%compare` do, when the type
-  variables `equatable` admit equality: integers, strings, the variables, records whose fields
-  admit equality, and data types that admit equality at arguments that do.  A record with a row
-  variable admits it when the variable does too, which passes the condition on to the row it
-  stands for.  Functions and lazy values never admit it. -/
+  variables `equatable` admit equality: integers, floats, strings, the variables, records whose
+  fields admit equality, and data types that admit equality at arguments that do.  A record with
+  a row variable admits it when the variable does too, which passes the condition on to the row
+  it stands for.  Functions and lazy values never admit it. -/
   def Ty.admitsEquality (data : List DataType) (equatable : List String) : Ty → Bool
-    | .integer | .string => true
+    | .integer | .float | .string => true
     | .variable name => decide (name ∈ equatable)
     | .arrow .. | .lazy _ => false
     | .data name arguments => dataEquality data name && arguments.admitsEquality data equatable
@@ -136,6 +136,7 @@ def Context.constructorFields (context : Context) (name : String) (arguments : L
 /-- The schemes of the primitives that the typed core covers. -/
 def primitiveScheme (name : String) : Option Scheme :=
   let integers := Scheme.mono (arrows [.integer, .integer] .integer)
+  let floats := Scheme.mono (arrows [.float, .float] .float)
   match name with
   | "%integer.add" | "%integer.subtract" | "%integer.multiply" | "%integer.divide"
   | "%integer.remainder" => some integers
@@ -147,6 +148,11 @@ def primitiveScheme (name : String) : Option Scheme :=
     some { variables := ["a"], body := arrows [.variable "a", .variable "a"] .integer }
   | "%show" => some { variables := ["a"], body := .arrow (.variable "a") .string }
   | "%abort" => some { variables := ["a"], body := .arrow .string (.variable "a") }
+  | "%float.add" | "%float.subtract" | "%float.multiply" | "%float.divide" => some floats
+  | "%float.squareRoot" => some (.mono (.arrow .float .float))
+  | "%float.fromInteger" => some (.mono (.arrow .integer .float))
+  | "%float.truncate" => some (.mono (.arrow .float .integer))
+  | "%float.toString" => some (.mono (.arrow .float .string))
   | _ => none
 
 /-- Whether a primitive may be used at an instantiation: a comparison only at a type that
@@ -192,6 +198,7 @@ mutual
     | .wildcard, _ => some []
     | .variable name, type => some [(name, .mono type)]
     | .integer _, .integer => some []
+    | .float _, .float => some []
     | .text _, .string => some []
     | .constructor name arguments, .data typeName typeArguments =>
       match context.constructorFields name typeArguments.toList with
@@ -233,6 +240,7 @@ mutual
         else
           none
     | .integer _ => some .integer
+    | .float _ => some .float
     | .text _ => some .string
     | .constructor name instantiation =>
       (context.constructorFields name instantiation).map fun (fields, value) => arrows fields value

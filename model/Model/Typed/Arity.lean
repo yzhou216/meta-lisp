@@ -104,6 +104,21 @@ theorem primitive_shape {data : List DataType} {name : String} {type : Ty}
     case h_13 =>
       obtain ⟨argument, rfl, rfl⟩ := single_instantiate instantiated
       exact ⟨[.string], argument, by simp [Ty.substitute, arrows, assigned], by simp, rfl⟩
+    case h_14 | h_15 | h_16 | h_17 =>
+      rw [mono_instantiate instantiated]
+      exact ⟨[.float, .float], .float, rfl, by simp, rfl⟩
+    case h_18 =>
+      rw [mono_instantiate instantiated]
+      exact ⟨[.float], .float, rfl, by simp, rfl⟩
+    case h_19 =>
+      rw [mono_instantiate instantiated]
+      exact ⟨[.integer], .float, rfl, by simp, rfl⟩
+    case h_20 =>
+      rw [mono_instantiate instantiated]
+      exact ⟨[.float], .integer, rfl, by simp, rfl⟩
+    case h_21 =>
+      rw [mono_instantiate instantiated]
+      exact ⟨[.float], .string, rfl, by simp, rfl⟩
 
 /-- A constructor's runtime arity is the number of its fields. -/
 theorem constructorInfo_arity {data : List DataType} {name : String} {info : Model.Constructor}
@@ -133,6 +148,7 @@ theorem function_shape {data : List DataType} {function : Model.Value} {type : T
       function.arity = some parameters.length := by
   cases typed with
   | integer => simp [Ty.isArrow] at arrow
+  | float => simp [Ty.isArrow] at arrow
   | text => simp [Ty.isArrow] at arrow
   | constructed _ fields _ =>
     obtain ⟨_, shape⟩ := constructorFields_value fields

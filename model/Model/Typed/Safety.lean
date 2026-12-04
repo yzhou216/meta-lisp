@@ -34,6 +34,7 @@ mutual
   /-- A runtime value has a type in a data context. -/
   inductive ValueHasType (data : List DataType) : Model.Value → Ty → Prop
     | integer {value} : ValueHasType data (.integer value) .integer
+    | float {value} : ValueHasType data (.float value) .float
     | text {value} : ValueHasType data (.text value) .string
     | constructed {name constructor arguments fields type values} :
         constructorInfo data name = some constructor →

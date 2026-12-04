@@ -140,6 +140,7 @@ theorem assigned_zip_pair {β γ : Type} {name : String} {first : β} {second : 
 mutual
   theorem Ty.substitute_nil : (type : Ty) → type.substitute [] = type
     | .integer => rfl
+    | .float => rfl
     | .string => rfl
     | .variable _ => rfl
     | .arrow parameter result => by
@@ -212,7 +213,8 @@ theorem Ty.withRest_substitute (substitution : List (String × Ty)) (fields : Ro
         (some (Ty.withRest (more.substitute substitution) name (assigned substitution name)))
     rw [Ty.withRest_withRest, Row.ofList_substitute, Row.toList_substitute, Row.toList_substitute,
       mergeFields_map]
-  | some .integer | some .string | some (.arrow ..) | some (.data ..) | some (.lazy _) => rfl
+  | some .integer | some .float | some .string | some (.arrow ..) | some (.data ..)
+  | some (.lazy _) => rfl
 
 mutual
   /-- Substituting twice is substituting once, by the first substitution with the second
@@ -221,6 +223,7 @@ mutual
       (type : Ty) → (type.substitute first).substitute second =
         type.substitute (first.map (Prod.map id (Ty.substitute second)) ++ second)
     | .integer => rfl
+    | .float => rfl
     | .string => rfl
     | .variable name => by
       rw [Ty.substitute_variable, Ty.substitute_variable, assigned_append, assigned_map]
@@ -263,6 +266,7 @@ mutual
       (type : Ty) → (∀ name ∈ type.freeVariables, assigned first name = assigned second name) →
       type.substitute first = type.substitute second
     | .integer, _ => rfl
+    | .float, _ => rfl
     | .string, _ => rfl
     | .variable name, agree => by
       rw [Ty.substitute_variable, Ty.substitute_variable,
@@ -320,6 +324,7 @@ mutual
       (type : Ty) → name ∈ (type.substitute substitution).freeVariables →
       ∃ source ∈ type.freeVariables, Origin substitution name source
     | .integer, member => by simp [Ty.substitute, Ty.freeVariables] at member
+    | .float, member => by simp [Ty.substitute, Ty.freeVariables] at member
     | .string, member => by simp [Ty.substitute, Ty.freeVariables] at member
     | .variable source, member => by
       refine ⟨source, by simp [Ty.freeVariables], ?_⟩
@@ -744,6 +749,7 @@ mutual
       (type : Ty) → type.admitsEquality data first = true →
       (type.substitute substitution).admitsEquality data second = true
     | .integer, _ => by simp [Ty.substitute, Ty.admitsEquality]
+    | .float, _ => by simp [Ty.substitute, Ty.admitsEquality]
     | .string, _ => by simp [Ty.substitute, Ty.admitsEquality]
     | .variable name, admits => variables name (by simpa [Ty.admitsEquality] using admits)
     | .arrow .., admits => by simp [Ty.admitsEquality] at admits
@@ -1033,6 +1039,10 @@ mutual
       cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
       subst bound
       exact ⟨[], by simp [patternBindings, Ty.substitute], .nil⟩
+    | .float _, type, _, bound => by
+      cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
+      subst bound
+      exact ⟨[], by simp [patternBindings, Ty.substitute], .nil⟩
     | .text _, type, _, bound => by
       cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
       subst bound
@@ -1303,6 +1313,9 @@ mutual
     | _, .integer value, _, typed, substitution, _, _, _ => by
       cases typed
       exact ⟨.integer value, rfl, by simp only [Ty.substitute]; exact .integer⟩
+    | _, .float value, _, typed, substitution, _, _, _ => by
+      cases typed
+      exact ⟨.float value, rfl, by simp only [Ty.substitute]; exact .float⟩
     | _, .text value, _, typed, substitution, _, _, _ => by
       cases typed
       exact ⟨.text value, rfl, by simp only [Ty.substitute]; exact .text⟩

@@ -26,9 +26,11 @@ theorem function_types {data : List DataType} {value : Model.Value} {type : Ty}
     type.isArrow = true ∨
       (∃ integer, value = .integer integer) ∨ (∃ text, value = .text text) ∨
       (∃ constructor values, value = .constructed constructor values) ∨
-      (∃ fields, value = .record fields) ∨ (∃ environment term, value = .thunk environment term) := by
+      (∃ fields, value = .record fields) ∨ (∃ environment term, value = .thunk environment term) ∨
+      (∃ float, value = .float float) := by
   cases typed with
   | integer => exact .inr (.inl ⟨_, rfl⟩)
+  | float => exact .inr (.inr (.inr (.inr (.inr (.inr ⟨_, rfl⟩)))))
   | text => exact .inr (.inr (.inl ⟨_, rfl⟩))
   | constructed => exact .inr (.inr (.inr (.inl ⟨_, _, rfl⟩)))
   | record => exact .inr (.inr (.inr (.inr (.inl ⟨_, rfl⟩))))
@@ -52,7 +54,7 @@ theorem function_types {data : List DataType} {value : Model.Value} {type : Ty}
     obtain ⟨_, _, arrow⟩ := arrows_arrow nonempty
     rw [shape, arrow]
     exact .inl rfl
-  | thunk => exact .inr (.inr (.inr (.inr (.inr ⟨_, _, rfl⟩))))
+  | thunk => exact .inr (.inr (.inr (.inr (.inr (.inl ⟨_, _, rfl⟩)))))
 
 /-- A constructed value has a data type. -/
 theorem constructed_data {data : List DataType} {constructor : Model.Constructor}
@@ -67,7 +69,7 @@ theorem constructed_data {data : List DataType} {constructor : Model.Constructor
 theorem integer_canonical {data : List DataType} {value : Model.Value}
     (typed : ValueHasType data value .integer) : ∃ integer, value = .integer integer := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
-      ⟨_, _, shape⟩
+      ⟨_, _, shape⟩ | ⟨_, shape⟩
   · simp [Ty.isArrow] at arrow
   · exact ⟨_, shape⟩
   · subst shape; cases typed
@@ -76,17 +78,33 @@ theorem integer_canonical {data : List DataType} {value : Model.Value}
     cases wrong
   · subst shape; cases typed
   · subst shape; cases typed
+  · subst shape; cases typed
+
+theorem float_canonical {data : List DataType} {value : Model.Value}
+    (typed : ValueHasType data value .float) : ∃ float, value = .float float := by
+  rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
+      ⟨_, _, shape⟩ | ⟨_, shape⟩
+  · simp [Ty.isArrow] at arrow
+  · subst shape; cases typed
+  · subst shape; cases typed
+  · subst shape
+    obtain ⟨_, _, wrong⟩ := constructed_data typed
+    cases wrong
+  · subst shape; cases typed
+  · subst shape; cases typed
+  · exact ⟨_, shape⟩
 
 theorem text_canonical {data : List DataType} {value : Model.Value}
     (typed : ValueHasType data value .string) : ∃ text, value = .text text := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
-      ⟨_, _, shape⟩
+      ⟨_, _, shape⟩ | ⟨_, shape⟩
   · simp [Ty.isArrow] at arrow
   · subst shape; cases typed
   · exact ⟨_, shape⟩
   · subst shape
     obtain ⟨_, _, wrong⟩ := constructed_data typed
     cases wrong
+  · subst shape; cases typed
   · subst shape; cases typed
   · subst shape; cases typed
 
@@ -97,7 +115,7 @@ theorem record_canonical {data : List DataType} {value : Model.Value} {row : Row
       ∀ label type value, fieldType types label = some type →
         (fields.find? (·.1 == label)).map (·.2) = some value → ValueHasType data value type := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
-      ⟨_, _, shape⟩
+      ⟨_, _, shape⟩ | ⟨_, shape⟩
   · simp [Ty.isArrow] at arrow
   · subst shape; cases typed
   · subst shape; cases typed
@@ -108,19 +126,21 @@ theorem record_canonical {data : List DataType} {value : Model.Value} {row : Row
     cases typed with
     | record labels fieldsTyped => exact ⟨_, _, rfl, rfl, labels, fieldsTyped⟩
   · subst shape; cases typed
+  · subst shape; cases typed
 
 /-- No value has a record type with a row variable, as no value has a type variable as its
 type: a record value has the record type of its own fields. -/
 theorem openRecord_uninhabited {data : List DataType} {value : Model.Value} {fields : Row}
     {rest : String} (typed : ValueHasType data value (.openRecord fields rest)) : False := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
-      ⟨_, _, shape⟩
+      ⟨_, _, shape⟩ | ⟨_, shape⟩
   · simp [Ty.isArrow] at arrow
   · subst shape; cases typed
   · subst shape; cases typed
   · subst shape
     obtain ⟨_, _, wrong⟩ := constructed_data typed
     cases wrong
+  · subst shape; cases typed
   · subst shape; cases typed
   · subst shape; cases typed
 
@@ -130,7 +150,7 @@ theorem lazy_canonical {data : List DataType} {value : Model.Value} {type : Ty}
       context.data = data ∧ EnvironmentHasType data environment context.values ∧
       HasType context term type := by
   rcases function_types typed with arrow | ⟨_, shape⟩ | ⟨_, shape⟩ | ⟨_, _, shape⟩ | ⟨_, shape⟩ |
-      ⟨_, _, shape⟩
+      ⟨_, _, shape⟩ | ⟨_, shape⟩
   · simp [Ty.isArrow] at arrow
   · subst shape; cases typed
   · subst shape; cases typed
@@ -142,5 +162,6 @@ theorem lazy_canonical {data : List DataType} {value : Model.Value} {type : Ty}
     cases typed with
     | thunk same environmentTyped termTyped erased =>
       exact ⟨_, _, _, by rw [erased], same, environmentTyped, termTyped⟩
+  · subst shape; cases typed
 
 end Model.Typed

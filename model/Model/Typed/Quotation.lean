@@ -38,9 +38,6 @@ namespace Model.Typed
 /-- The kernel's type of syntax trees. -/
 def treeType : Ty := .data "%tree" .nil
 
-/-- The kernel's type of floats, which the model treats as opaque. -/
-def floatType : Ty := .data "%float" .nil
-
 /-- The type of lists of syntax trees, which a group holds. -/
 def treesType : Ty := .data "%list" (.cons treeType .nil)
 
@@ -49,18 +46,13 @@ abort that names it. -/
 def uncomputed (what : String) (type : Ty) : Term :=
   .apply (.primitive "%abort" [type]) [.text s!"the model does not compute {what}"]
 
-/-- A float literal as an opaque value. -/
-def floatLiteral (spelling : String) : Term :=
-  uncomputed s!"the float `{spelling}`" floatType
-
 mutual
   /-- A quotation's template: the tree it builds, with placeholders for the trees that its
   splices give. -/
   inductive Template where
     | name (spelling : String)
     | integer (value : Int)
-    /-- A float literal, kept as written, since the model does not compute with floats -/
-    | float (spelling : String)
+    | float (value : Float)
     | text (value : String)
     | group (items : List Item)
     /-- The place of the tree that the splice at this position gives -/
@@ -91,11 +83,11 @@ def spliceNames (count : Nat) : List String :=
 
 mutual
   /-- The term that builds a template's tree, in which a placeholder refers to the tree of its
-  splice by `spliceName`.  A float literal is opaque, so a tree that holds one aborts. -/
+  splice by `spliceName`. -/
   def Template.term : Template → Term
     | .name spelling => .apply (.constructor "%name" []) [.text spelling]
     | .integer value => .apply (.constructor "%integerLiteral" []) [.integer value]
-    | .float spelling => .apply (.constructor "%floatLiteral" []) [floatLiteral spelling]
+    | .float value => .apply (.constructor "%floatLiteral" []) [.float value]
     | .text value => .apply (.constructor "%textLiteral" []) [.text value]
     | .group items => .apply (.constructor "%group" []) [Template.list items]
     | .splice index => .variable (spliceName index) []
@@ -158,7 +150,7 @@ trees, have their kernel types. -/
 structure Context.TreeConstructors (context : Context) : Prop where
   name : context.constructorFields "%name" [] = some ([.string], treeType)
   integer : context.constructorFields "%integerLiteral" [] = some ([.integer], treeType)
-  float : context.constructorFields "%floatLiteral" [] = some ([floatType], treeType)
+  float : context.constructorFields "%floatLiteral" [] = some ([.float], treeType)
   text : context.constructorFields "%textLiteral" [] = some ([.string], treeType)
   group : context.constructorFields "%group" [] = some ([treesType], treeType)
   nil : context.constructorFields "%nil" [treeType] = some ([], treesType)
@@ -169,7 +161,7 @@ types in a context, as they do where a certificate's reader declares the kernel'
 def Context.hasTrees (context : Context) : Bool :=
   decide (context.constructorFields "%name" [] = some ([.string], treeType)) &&
     decide (context.constructorFields "%integerLiteral" [] = some ([.integer], treeType)) &&
-    decide (context.constructorFields "%floatLiteral" [] = some ([floatType], treeType)) &&
+    decide (context.constructorFields "%floatLiteral" [] = some ([.float], treeType)) &&
     decide (context.constructorFields "%textLiteral" [] = some ([.string], treeType)) &&
     decide (context.constructorFields "%group" [] = some ([treesType], treeType)) &&
     decide (context.constructorFields "%nil" [treeType] = some ([], treesType)) &&
@@ -195,12 +187,6 @@ theorem HasType.constructed {context : Context} {name : String} {instantiation :
     HasType context (.apply (.constructor name instantiation) arguments) value :=
   .apply (.constructor found) typed (applied_self fields value)
 
-/-- An opaque float has its type. -/
-theorem HasType.floatLiteral {context : Context} (spelling : String) :
-    HasType context (floatLiteral spelling) floatType :=
-  .apply (.primitive (by simp [admitted]) rfl rfl) (.cons .text .nil)
-    (by simp [Ty.substitute, assigned, applied])
-
 mutual
   /-- A template's tree is a tree, where each placeholder's name has the type of trees. -/
   theorem Template.term_hasType {context : Context} (trees : context.TreeConstructors)
@@ -210,7 +196,7 @@ mutual
       HasType context template.term treeType
     | .name _, _ => .constructed trees.name (.cons .text .nil)
     | .integer _, _ => .constructed trees.integer (.cons .integer .nil)
-    | .float spelling, _ => .constructed trees.float (.cons (.floatLiteral spelling) .nil)
+    | .float _, _ => .constructed trees.float (.cons .float .nil)
     | .text _, _ => .constructed trees.text (.cons .text .nil)
     | .group items, below =>
       .constructed trees.group

@@ -10,9 +10,10 @@ import Model.Typed.Equality
 # Primitives
 
 A primitive applied to as many well-typed arguments as it takes gives a value of its result
-type or aborts, as division by zero and `%abort` do.  It never gets stuck: the comparisons are
-used only at types that admit equality, whose values `Model.Typed.Equality` shows they
-compare.
+type or aborts, as division by zero, the integer part of an infinity and `%abort` do.  It never
+gets stuck: the comparisons are used only at types that admit equality, whose values
+`Model.Typed.Equality` shows they compare.  The float operations are Lean's, which the proof
+needs only to give floats.
 -/
 
 namespace Model.Typed
@@ -203,5 +204,55 @@ theorem primitive_safe {data : List DataType} {name : String} {type result : Ty}
       obtain ⟨value, rfl, valueTyped⟩ := one_argument argumentsTyped
       obtain ⟨_, rfl⟩ := text_canonical valueTyped
       exact True.intro
+    -- The float operations
+    case h_14 | h_15 | h_16 | h_17 =>
+      rw [mono_instantiate instantiated] at found
+      subst arityFound
+      obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
+      rw [← same] at argumentsTyped
+      obtain ⟨left, right, rfl, leftTyped, rightTyped⟩ := two_arguments argumentsTyped
+      obtain ⟨_, rfl⟩ := float_canonical leftTyped
+      obtain ⟨_, rfl⟩ := float_canonical rightTyped
+      exact .float
+    case h_18 =>
+      rw [mono_instantiate instantiated] at found
+      subst arityFound
+      have found : applied (arrows [.float] .float) types = some result := found
+      obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
+      rw [← same] at argumentsTyped
+      obtain ⟨value, rfl, valueTyped⟩ := one_argument argumentsTyped
+      obtain ⟨_, rfl⟩ := float_canonical valueTyped
+      exact .float
+    case h_19 =>
+      rw [mono_instantiate instantiated] at found
+      subst arityFound
+      have found : applied (arrows [.integer] .float) types = some result := found
+      obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
+      rw [← same] at argumentsTyped
+      obtain ⟨value, rfl, valueTyped⟩ := one_argument argumentsTyped
+      obtain ⟨_, rfl⟩ := integer_canonical valueTyped
+      exact .float
+    case h_20 =>
+      rw [mono_instantiate instantiated] at found
+      subst arityFound
+      have found : applied (arrows [.float] .integer) types = some result := found
+      obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
+      rw [← same] at argumentsTyped
+      obtain ⟨value, rfl, valueTyped⟩ := one_argument argumentsTyped
+      obtain ⟨_, rfl⟩ := float_canonical valueTyped
+      simp only [Model.primitive, Model.floatOf, pure_bind]
+      split
+      all_goals first
+        | exact (ValueHasType.integer : ValueHasType data _ .integer)
+        | exact True.intro
+    case h_21 =>
+      rw [mono_instantiate instantiated] at found
+      subst arityFound
+      have found : applied (arrows [.float] .string) types = some result := found
+      obtain ⟨same, rfl⟩ := applied_arrows (by simp [lengths]) found
+      rw [← same] at argumentsTyped
+      obtain ⟨value, rfl, valueTyped⟩ := one_argument argumentsTyped
+      obtain ⟨_, rfl⟩ := float_canonical valueTyped
+      exact .text
 
 end Model.Typed

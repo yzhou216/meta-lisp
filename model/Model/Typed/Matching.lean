@@ -199,6 +199,15 @@ mutual
         subst found
         exact .nil
       · contradiction
+    | .float _, type, value, _, _, bound, _, found => by
+      cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
+      subst bound
+      cases value <;> simp only [Pattern.erase, Model.matchPattern, reduceCtorEq] at found
+      split at found
+      · simp only [Option.some.injEq] at found
+        subst found
+        exact .nil
+      · contradiction
     | .text _, type, value, _, _, bound, _, found => by
       cases type <;> simp only [patternBindings, Option.some.injEq, reduceCtorEq] at bound
       subst bound

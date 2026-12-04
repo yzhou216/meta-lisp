@@ -13,7 +13,7 @@ variables stand for.  Checking such a term needs no inference, which is what mak
 of `Model.Typed.Check` small enough to prove correct.
 
 This is the core of the typed kernel.  Records, closed or with a row variable, data types,
-functions, blocks, laziness and the primitives on integers and strings are covered.
+functions, blocks, laziness and the primitives on integers, floats and strings are covered.
 Comparisons follow Standard ML's equality types: a scheme marks the variables whose instances
 must admit equality, and a data type admits equality when the fields of its constructors do.
 
@@ -28,6 +28,7 @@ mutual
   /-- A type.  A type variable is named; a scheme binds the names it generalizes. -/
   inductive Ty where
     | integer
+    | float
     | string
     | variable (name : String)
     | arrow (parameter result : Ty)
@@ -97,6 +98,8 @@ inductive Pattern where
   | wildcard
   | variable (name : String)
   | integer (value : Int)
+  /-- A float literal, which matches the same float in the total order -/
+  | float (value : Float)
   | text (value : String)
   | constructor (name : String) (arguments : List Pattern)
   | as (name : String) (pattern : Pattern)
@@ -110,6 +113,7 @@ mutual
     /-- A name, with the types its scheme's variables stand for here -/
     | variable (name : String) (instantiation : List Ty)
     | integer (value : Int)
+    | float (value : Float)
     | text (value : String)
     /-- A constructor, with the arguments of its data type -/
     | constructor (name : String) (instantiation : List Ty)
@@ -199,13 +203,14 @@ def Ty.withRest (fields : Row) (rest : String) : Option Ty → Ty
   | some (.record more) => .record (.ofList (mergeFields fields.toList more.toList))
   | some (.openRecord more name) =>
     .openRecord (.ofList (mergeFields fields.toList more.toList)) name
-  | some .integer | some .string | some (.arrow ..) | some (.data ..) | some (.lazy _) =>
-    .record fields
+  | some .integer | some .float | some .string | some (.arrow ..) | some (.data ..)
+  | some (.lazy _) => .record fields
 
 mutual
   /-- A type with its variables replaced as `substitution` says. -/
   def Ty.substitute (substitution : List (String × Ty)) : Ty → Ty
     | .integer => .integer
+    | .float => .float
     | .string => .string
     | .variable name => (assigned substitution name).getD (.variable name)
     | .arrow parameter result =>
@@ -230,6 +235,7 @@ mutual
   /-- The type variables that occur in a type, in order and with repetitions. -/
   def Ty.freeVariables : Ty → List String
     | .integer => []
+    | .float => []
     | .string => []
     | .variable name => [name]
     | .arrow parameter result => parameter.freeVariables ++ result.freeVariables

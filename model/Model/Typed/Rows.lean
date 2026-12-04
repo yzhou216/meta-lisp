@@ -360,7 +360,8 @@ theorem Ty.withRest_withRest (fields more : Row) (rest other : String) :
     simp only [Ty.withRest, Row.toList_ofList, mergeFields_assoc]
   | some (.openRecord last _) => by
     simp only [Ty.withRest, Row.toList_ofList, mergeFields_assoc]
-  | some .integer | some .string | some (.arrow ..) | some (.data ..) | some (.lazy _) => rfl
+  | some .integer | some .float | some .string | some (.arrow ..) | some (.data ..)
+  | some (.lazy _) => rfl
 
 /-- The fields of a record extend to every record that a row variable's replacement gives:
 each label that the fields have keeps its type. -/
@@ -387,8 +388,8 @@ theorem Ty.withRest_extends (fields : Row) (rest : String) (replacement : Option
   | some (.variable name) => exact .inr ⟨fields, name, rfl, fun _ _ found => found⟩
   | some (.record more) => exact .inl ⟨_, rfl, merged more⟩
   | some (.openRecord more name) => exact .inr ⟨_, name, rfl, merged more⟩
-  | some .integer | some .string | some (.arrow ..) | some (.data ..) | some (.lazy _) =>
-    exact .inl ⟨fields, rfl, fun _ _ found => found⟩
+  | some .integer | some .float | some .string | some (.arrow ..) | some (.data ..)
+  | some (.lazy _) => exact .inl ⟨fields, rfl, fun _ _ found => found⟩
 
 /-- A type variable of a record with a row variable whose replacement is given is one of the
 fields', the rest itself when there is no replacement, or one of the replacement's. -/
@@ -418,8 +419,8 @@ theorem Ty.freeVariables_withRest {name : String} {fields : Row} {rest : String}
       · exact .inl inFields
       · exact .inr (.inr ⟨_, rfl, by simp [Ty.freeVariables, inMore]⟩)
     · exact .inr (.inr ⟨_, rfl, by simp [Ty.freeVariables]⟩)
-  | some .integer, member | some .string, member | some (.arrow ..), member
-  | some (.data ..), member | some (.lazy _), member => by
+  | some .integer, member | some .float, member | some .string, member
+  | some (.arrow ..), member | some (.data ..), member | some (.lazy _), member => by
     simp only [Ty.withRest, Ty.freeVariables] at member
     exact .inl member
 
@@ -461,7 +462,7 @@ theorem Ty.admitsEquality_withRest {data : List DataType} {equatable : List Stri
     obtain ⟨admitted, distinctLabels⟩ := merged more admits.1.2
     simp only [Ty.withRest, Ty.admitsEquality, Bool.and_eq_true]
     exact ⟨⟨distinctLabels, admitted⟩, admits.2⟩
-  | some .integer, _ | some .string, _ | some (.data ..), _ =>
+  | some .integer, _ | some .float, _ | some .string, _ | some (.data ..), _ =>
     simp [Ty.withRest, Ty.admitsEquality, distinct, fieldsAdmit]
   | some (.arrow ..), admits | some (.lazy _), admits =>
     simp [Ty.admitsEquality] at admits

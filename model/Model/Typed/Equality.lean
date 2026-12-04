@@ -247,7 +247,7 @@ theorem fieldValues_of_lookups {data : List DataType} :
 
 /-- Whether a value is a datum, which the order can compare. -/
 def comparable : Model.Value → Bool
-  | .integer _ | .text _ | .constructed .. | .record _ => true
+  | .integer _ | .float _ | .text _ | .constructed .. | .record _ => true
   | _ => false
 
 /-- A value of a type that admits equality is a datum. -/
@@ -255,7 +255,7 @@ theorem comparable_of_admits {data : List DataType} {equatable : List String}
     {value : Model.Value} {type : Ty} (typed : ValueHasType data value type)
     (admits : type.admitsEquality data equatable = true) : comparable value = true := by
   rcases function_types typed with arrow | ⟨_, rfl⟩ | ⟨_, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, rfl⟩ |
-      ⟨_, _, rfl⟩
+      ⟨_, _, rfl⟩ | ⟨_, rfl⟩
   · cases type <;> simp [Ty.isArrow, Ty.admitsEquality] at arrow admits
   · rfl
   · rfl
@@ -263,6 +263,7 @@ theorem comparable_of_admits {data : List DataType} {equatable : List String}
   · rfl
   · cases typed
     simp [Ty.admitsEquality] at admits
+  · rfl
 
 mutual
   /-- Two values of a type that admits equality compare without getting stuck. -/
@@ -274,6 +275,10 @@ mutual
     | .integer _, right, type, _, leftTyped, rightTyped => by
       cases leftTyped
       obtain ⟨_, rfl⟩ := integer_canonical rightTyped
+      exact ⟨_, rfl⟩
+    | .float _, right, type, _, leftTyped, rightTyped => by
+      cases leftTyped
+      obtain ⟨_, rfl⟩ := float_canonical rightTyped
       exact ⟨_, rfl⟩
     | .text _, right, type, _, leftTyped, rightTyped => by
       cases leftTyped
