@@ -91,6 +91,7 @@ cargo run --bin mlisp -- run program.mlisp
 | `mlisp convert --to lisp` | Prints a file in the other surface |
 | `mlisp format` | Formats files, or with `--check` reports the files that are not formatted |
 | `mlisp build` | Compiles a program to a native executable |
+| `mlisp language-server` | Serves an editor through the Language Server Protocol |
 
 [mlisp(1)](crates/command-line/src/share/manual.rs) describes every command, its
 options, the environment variables and the exit statuses, and
@@ -103,6 +104,37 @@ package installs it all, so `man mlisp` and the completions work wherever its
 `share` directory is on the search paths.  Elvish loads the completions with
 `use mlisp`, and PowerShell with `Import-Module mlisp`.  scdoc renders
 mlisp.toml(5), and a build without scdoc leaves that page out with a warning.
+
+## Editors
+
+`mlisp language-server` speaks the Language Server Protocol on standard input
+and output.  It publishes the errors and warnings of each open document as you
+type, formats a document as `mlisp format` does, shows the type of a name and
+the expansion of a macro call on hover, goes to where a name was bound, and
+marks the heads of macro calls as semantic tokens.  Each document's package is
+found from its `mlisp.toml`, as for any other command.
+
+Emacs has no mode for Meta Lisp yet, so eglot needs one to attach the server to.
+The repository's `.dir-locals.el` configures only rust-analyzer, for the Rust
+sources, and the server takes no settings of its own, so these lines in your
+init file are all it needs:
+
+```elisp
+(define-derived-mode meta-lisp-mode prog-mode "Meta Lisp"
+  "Major mode for Meta Lisp source files.")
+(add-to-list 'auto-mode-alist '("\\.mlisp\\'" . meta-lisp-mode))
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs '(meta-lisp-mode "mlisp" "language-server")))
+```
+
+Then `M-x eglot` in a `.mlisp` buffer starts the server, or
+`(add-hook 'meta-lisp-mode-hook #'eglot-ensure)` starts it for every buffer.
+
+Other editors need the same few settings: run the command
+`mlisp language-server` with no arguments for files that end in `.mlisp`, over
+standard input and output.  The server needs no initialization options or
+workspace configuration, takes the whole document on each change, and counts
+positions in UTF-16 code units, the protocol's default.
 
 ## Documentation
 
