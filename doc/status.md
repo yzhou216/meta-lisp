@@ -412,6 +412,13 @@ that open a module the documents do not show.
   Boolean", with a note and a hint, where
   [types](types.md#functions-with-lazy-parameters-as-values) names the function,
   the type expected and the type variable.
+- **Recursive values are reported in other words.** A value that needs its own
+  value, such as `ones = 1 ∷ ones`, is "`ones` needs its own value to be
+  computed, so it has none", with a note that names the cycle when it passes
+  through other definitions, such as "`total` refers to `sum`, which refers to
+  `total`", where [types](types.md#recursive-values) says that `ones` is defined
+  in terms of itself but is not a function, and suggests a function of the
+  length.
 - **Recursive groups are split for typing.** The definitions of a group are
   typed one strongly connected component at a time, so that independent
   definitions generalize separately.
@@ -878,9 +885,12 @@ build would take minutes over ten million.
 - **Groups.** A recursive group's functions share one environment, which also
   has a place for each of the group's other values that the functions use; the
   place is filled once the value is computed, as the interpreter's group cells
-  are.  Top-level definitions are LLVM globals, which the later groups of the
-  module and the modules after it read, as the interpreter's table of globals
-  lets them.
+  are.  The resolver computes each value after every value it can reach through
+  the group's functions, so no function reads a place before it is filled, and a
+  closure or thunk that a function builds while a value is computed captures
+  only values already computed.  Top-level definitions are LLVM globals, which
+  the later groups of the module and the modules after it read, as the
+  interpreter's table of globals lets them.
 - **No syntax trees at run time.** Quotations and the primitives on trees abort
   with a message if a native program runs them; macros still run in the
   interpreter while compiling.
@@ -950,6 +960,23 @@ applications as long as the loop that built it, such as a lazy accumulator
 passed on through a hundred thousand tail calls, which native code runs.  The
 evaluator now releases those values with a work list, as it already did for
 constructed values.
+
+Programs that read a value of a recursive group before it was computed found
+more.  The resolver ordered a group's values by their references outside
+lambdas alone, so a value that called a function of its group could read a later
+value, or itself, before it was computed.  The interpreter aborted when the
+function read it, and native code with another message when it read it or when
+a closure or thunk captured it, so a closure that was never called aborted only
+natively.  The model stopped at an unbound name, and a value that referred to
+itself inside a lambda did not build natively.  A lambda under an annotation was
+a value rather than a function, so it could not call itself.  The resolver now
+orders and rejects values as [types](types.md#recursive-values) describes, and
+the model orders them the same way; `tests/kernel/group-order.mlisp`,
+`group-order-abort.mlisp` and `annotated-function.mlisp` and the
+`recursive-value` programs under `tests/types/` cover them.  The other aborts,
+division by zero, an index or slice out of a string's range, `%abort` and a
+call that no clause matches, have the same messages in all three, and the
+corpus test compares the abort messages of the native programs too.
 
 - **No `cargo xtask model`.** The flake check and the script take its place, and
   there is no `xtask` crate.
@@ -1047,8 +1074,8 @@ constructed values.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 66
-  modules, 53 check, every library module among them; `mlisp` rejects 13, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 72
+  modules, 56 check, every library module among them; `mlisp` rejects 16, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.
@@ -1136,9 +1163,21 @@ constructed values.
     group, which may be a different grouping from the one inference used; the
     model's recursive groups allow polymorphic recursion, so a group that
     inference checked still checks.
-- **Blocks.** A block's functions see each other and the block's values computed
-  before the call, through a value that rebuilds the group's functions on each
-  call instead of a cyclic environment.
+- **Blocks.** The model splits a block into recursive groups as the resolver
+  does, at the forms that only matter to reading, and reads each group as a
+  block of its own inside the block of the group before it.  A group's values
+  come after its functions, in the order that the resolver computes them, which
+  the conversion from s-expressions finds the same way, from the names each
+  definition refers to: each round takes the first value whose needs are all
+  taken, where a value needs the values of its group that it refers to, inside
+  lambdas too, and those that the group's functions it refers to reach in turn.
+  A group whose values need themselves, which `mlisp` rejects, is an error of
+  the conversion.  A group's functions see each other and the values computed
+  before the function value was made, through a value that rebuilds the group's
+  functions on each call instead of a cyclic environment.  The interpreter's
+  functions see the values computed before the call instead, but every value
+  that a function reads is computed before any value that can reach the
+  function, so the two see the same values.
 
 ## Not started
 
