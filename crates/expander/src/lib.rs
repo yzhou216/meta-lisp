@@ -236,14 +236,18 @@ impl State {
     /// This state with one more binding recorded for the interface, when it is made at the top
     /// level of the module.
     pub(crate) fn with_module_binding(self, binding: ModuleBinding) -> State {
-        let module_bindings = if self.nesting == 0 {
-            self.module_bindings.clone() + Vector::unit(binding)
-        } else {
-            self.module_bindings.clone()
-        };
-        State {
-            module_bindings,
-            ..self
+        match self.nesting {
+            0 => {
+                // Pushed onto the list this state owns, where joining two lists would copy
+                // the end of a long one at every binding
+                let mut module_bindings = self.module_bindings;
+                module_bindings.push_back(binding);
+                State {
+                    module_bindings,
+                    ..self
+                }
+            }
+            _ => self,
         }
     }
 
