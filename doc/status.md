@@ -36,8 +36,8 @@ code does today.
 | Hygiene | Sets of scopes, for templates and for procedural macros |
 | Standard prelude | `library/standard/notation.mlisp`, the standard surface's notation, built from raw kernel forms one rule at a time, and `library/standard/prelude.mlisp`, the values every surface shares, written in it, with `if`, `∧` and `∨` as functions with `Lazy` parameters, and Unicode main spellings for its symbols with ASCII shorthands from `library/standard/symbols.mlisp` |
 | Lisp surface | `library/lisp/notation.mlisp`, selected with `prelude = "lisp"`, or with `open Lisp.Notation` or `Lisp.Notation.( ... )` in a standard-surface file, which `Standard.Notation` undoes |
-| Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
-| Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor |
+| Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, the definitions of a recursive group typed one strongly connected component at a time, so that independent definitions generalize separately, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
+| Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor; there are no record patterns, as the kernel has none |
 | Modules | `import`, `open`, notation export, cycle detection, parallel compilation of independent files, and a cache of interfaces and code under `build/` that later commands load imported modules from |
 | Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, qualified calls such as `Debugging.debug`, an indented block as an argument and an expansion of several lines, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.location`, `Syntax.introduceAtUseSite`, `Context.isBound`, `isConstructor` and `sameBinding`, `...` in templates and the `Form` module for programs' rules |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
@@ -271,17 +271,14 @@ flat closures, `crates/code-generation` prints each module as an LLVM IR module
 of its own, which `mlisp build` compiles to an object file cached under
 `build/`, and `crates/runtime` is the static library the objects link against,
 the one crate that uses `unsafe`.  Every function uses the calling convention
-`tailcc i64 (i64 self, i64 x0, ..., i64 x5)`.  A call of a known function calls
-it directly, and any other call goes through a generated `ml_apply.N` function
-that tail calls the callee, so tail calls take no stack whether the callee is
-known or not.  The tests in `crates/command-line/tests/native.rs` build programs
-and compare them with the interpreter, check that no object is alive at exit,
-run ten million mutually recursive tail calls in constant memory and a
-million-element list natively, and check that a second build compiles no module
-whose code did not change.  `crates/driver/src/tests/intermediate.rs` compares
-with golden files the IR of a saturated call, a partial application, a decision
-tree, a thunk and its force, a call within a recursive group, and the symbols of
-two modules.
+`tailcc i64 (i64 self, i64 x0, ..., i64 x5)`.  The tests in
+`crates/command-line/tests/native.rs` build programs and compare them with the
+interpreter, check that no object is alive at exit, run ten million mutually
+recursive tail calls in constant memory and a million-element list natively, and
+check that a second build compiles no module whose code did not change.
+`crates/driver/src/tests/intermediate.rs` compares with golden files the IR of a
+saturated call, a partial application, a decision tree, a thunk and its force, a
+call within a recursive group, and the symbols of two modules.
 
 - **Objects cached by their IR.** Each module, the bundled library's included,
   compiles to `build/<path>.ll` and `build/<path>.o` next to the manifest,
@@ -433,10 +430,8 @@ corpus test compares the abort messages of the native programs too.
   are later work in [implementation](implementation.md#milestones).  This is L2
   as [implementation](implementation.md#milestones) defines it: the typing
   relation, the checker, the type safety proof, and certificate checking of
-  every test module, of which every module that `mlisp` accepts checks.  The
-  core still leaves out or-patterns whose alternatives bind names, quotations of
-  blocks of bindings and recursive groups with values that are not functions,
-  which no module of the corpus uses.
+  every test module, of which every module that `mlisp` accepts checks.  What
+  the core leaves out is a [departure](#kernel-model).
 - **Records with a row variable.** A record type that ends in a row variable,
   `(%record (label type) ... rest)`, is a type of its own beside the closed
   record type, and field access and update through it see the fields it names.
@@ -496,9 +491,6 @@ corpus test compares the abort messages of the native programs too.
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.
-  - A module that uses a quotation of a block of bindings, or-patterns whose
-    alternatives bind names, or a recursive group with a value that is not a
-    function, is skipped with the reason.  No module of the corpus does.
   - A use of a function on records with a row variable is printed with the row
     that the variable stands for there:
     `(%at birthday (%record (name %string)))` in `tests/kernel/records`, where
@@ -523,9 +515,12 @@ corpus test compares the abort messages of the native programs too.
     negative, and the reader reads it as that float, in a term, a pattern or a
     template; the float primitives are primitives of the core.  The checker so
     checks a module's float computations as they run, and type safety covers
-    them, where the reader used to read a float as an abort.
-    `model/certificates.expected` did not change, since no module used float
-    patterns, the one use of floats that was skipped.
+    them, where the reader used to read a float as an abort.  Float literal
+    patterns, the one use of floats that certificate checking skipped, are now
+    rejected by the type checker, as
+    [types](types.md#constructors-variables-and-pattern-types) specifies, so
+    `tests/types/float-pattern.mlisp` is one of the modules that `mlisp`
+    rejects, and none reaches the model.
   - A quotation is printed as `(%quote "template" splice ...)`, its template
     written as a string with a placeholder `(%splice n)` for the tree of each
     splice, and `(%spliceList n)` for a list of trees spliced among the items of
@@ -747,8 +742,9 @@ corpus test compares the abort messages of the native programs too.
   `where`.  The compiler knows the kernel form, not the rule, so the message
   names the step's first word and says that it comes after the expression it
   would apply to, without naming `where`.
-- **Missing forms.** Destructuring bindings such as `(low, high) = bounds` are
-  not implemented.  There are no record patterns, which matches the kernel.
+- **Missing forms.** Destructuring bindings such as `(low, high) = bounds`,
+  which [prelude](prelude.md#destructuring-bindings) builds with
+  `Form.destructure`, are not implemented.
 
 ### Types and evaluation
 
@@ -775,9 +771,6 @@ corpus test compares the abort messages of the native programs too.
   `total`", where [types](types.md#recursive-values) says that `ones` is defined
   in terms of itself but is not a function, and suggests a function of the
   length.
-- **Recursive groups are split for typing.** The definitions of a group are
-  typed one strongly connected component at a time, so that independent
-  definitions generalize separately.
 - **The interpreter tries clauses in order.** Native code matches through
   decision trees, but the interpreter tries one clause after another.
   Exhaustiveness and redundancy are checked at compile time either way.
@@ -844,7 +837,8 @@ corpus test compares the abort messages of the native programs too.
   of the prelude with `isBound`, `isConstructor` and `sameBinding`, on the
   kernel primitives `%isBound`, `%isConstructor` and `%sameBinding`, which ask
   the binding table at the call while the macro runs and abort at any other
-  time.  A name that a macro builds from text resolves where the macro is
+  time.  A name that a macro builds from text, as `Name "x"` does, gets the
+  scopes of the macro module's top level, so it resolves where the macro is
   defined.  Two names are the same binding when they resolve to bindings with
   the same target, so an alias is the same binding as what it names, and two
   unbound names are when they are spelled alike.  Native code aborts on these
@@ -876,9 +870,6 @@ corpus test compares the abort messages of the native programs too.
   renders as `((1 + 2) * 3) :: [4]`; the text reads back as the same tree under
   any fixities. `show` of a tree still prints its kernel form, for example
   `(_+_ x 1)`, and `Syntax.renderLisp` does not exist.
-- **Names built from text.** A name that a macro builds with `Name "x"` gets the
-  scopes of the macro module's top level, so it resolves where the macro is
-  defined.
 - **Quoted blocks.** `quote` takes a block.  Its lines are read when the quote
   is expanded, so that the unquotes in them can be found, and every line is read
   with the notation at the start of the block.
@@ -1162,8 +1153,9 @@ query framework and parses nothing incrementally.
   returns or makes a tail call, so a value lives until the end of the function
   that holds it.  Pattern variables borrow from the value matched.  With
   `MLISP_LEAK_CHECK` set, a program releases its globals at exit and reports the
-  objects still alive, which is 0 for the test programs; a recursive group whose
-  value holds the group's own functions is the one cycle, and is leaked.
+  objects still alive, which is 0 for the test programs; the one cycle is the
+  group that [types and evaluation](#types-and-evaluation) describes, which is
+  leaked.
 - **Lazy constants.** A lazy literal, constructor or lambda is passed as its
   value, without a thunk, since forcing a value that is not a thunk gives the
   value itself.  The interpreter does the same, so a lazy field that holds a
@@ -1185,9 +1177,13 @@ query framework and parses nothing incrementally.
   takes, calls the function's code directly.  A member of a group calls the
   group's other members with its own closure, since they share one environment,
   so such a call allocates nothing.  Any other call goes through a generated
-  `ml_apply` function, which checks what it was given and handles partial and
-  excess application.  A call of another module's function is such a call, since
-  a module's functions have internal linkage and only its globals have symbols.
+  `ml_apply.N` function, which checks what it was given, handles partial and
+  excess application, and tail calls the callee, so tail calls take no stack
+  whether the callee is known or not.  A call of another module's function is
+  such a call, since a module's functions have internal linkage and only its
+  globals have symbols.  [Implementation](implementation.md#calls) calls every
+  known function at its arity directly, and has the runtime's `apply1` to
+  `apply4` for the other calls.
 - **Decision trees.** A match compiles to a decision tree in the manner of
   Maranget, so each constructor and literal is tested once.  A constructor test
   is one `switch` on the constructor's position in its type, a test of small
@@ -1247,9 +1243,6 @@ query framework and parses nothing incrementally.
   shows a NaN only where its sign does not show, and
   `truncate-infinity.mlisp` aborts on the integer part of an infinity, with the
   same message in all three.  The generator of kernel programs makes no floats.
-  The type checker rejects float literal patterns, as
-  [types](types.md#constructors-variables-and-pattern-types) specifies, so none
-  reaches the model.
 - **Eager `%lazy` parameters.** The untyped terms that `mlisp expand` prints
   come before the type checker's `Lazy` elaboration, so a `%lazy` parameter is
   evaluated eagerly there; the evaluator has `delay` and `force` for the typed
@@ -1258,6 +1251,11 @@ query framework and parses nothing incrementally.
   comparison are total by structural recursion.  The reader, the conversion to
   terms and printing are `partial` definitions, which proofs cannot unfold; they
   terminate on the finite input they are given.
+- **What the typed core leaves out.** The core has no or-patterns whose
+  alternatives bind names, no quotations of blocks of bindings and no recursive
+  groups with values that are not functions.  Certificate checking skips a
+  module that uses one of them, with the reason, and no module of the corpus
+  does.
 
 ### Testing
 
