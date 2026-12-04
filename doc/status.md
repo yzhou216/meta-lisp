@@ -22,7 +22,7 @@ target, and the entries below say what the code does today.
 | M1 | None |
 | M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows.  `mlisp types` prints the row variable of `greet` as `a`, not `rest` (see [types and evaluation](#types-and-evaluation)) |
 | M3 | None |
-| M4 | `mlisp convert` refuses 28 of the 55 files under `tests/` that expand: the kernel programs, whose raw kernel forms neither surface writes, and the programs that define or call macros or syntax rules of their own (see [surface conversion](#surface-conversion-and-formatting)).  No test converts the files under `tests/`, and the property test of conversion is not the one per syntax rule with 10,000 cases that the milestone asks for (see [testing](#testing)) |
+| M4 | `mlisp convert` refuses 11 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 3 that define macros whose quotations the other surface cannot write as the same trees, the 4 that call the program's macros, and the 2 that define syntax rules and the 2 that use them.  It converts a 12th, `tests/macros/debug/debugging.mlisp`, but the program cannot be checked without the file that calls its macro (see [surface conversion](#surface-conversion-and-formatting)).  The property tests generate programs of 16 rules of each syntax layer, 10,000 for each, but none of the layers' other rules (see [testing](#testing)) |
 | M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
 | M6 | None |
 | L1, L2, L3 | None |
@@ -41,7 +41,7 @@ target, and the entries below say what the code does today.
 | Modules | `import`, `open`, notation export, cycle detection, compilation in parallel of the files that `mlisp check` is given, and a cache of interfaces and code under `build/` that later commands load imported modules from |
 | Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, qualified calls such as `Debugging.debug`, an indented block as an argument and an expansion of several lines, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.location`, `Syntax.introduceAtUseSite`, `Context.isBound`, `isConstructor` and `sameBinding`, `...` in templates and the `Form` module for programs' rules |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
-| Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
+| Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them, of every file under `tests/` that expands, programs in raw kernel forms and macro definitions among them, but the 12 that `crates/driver/tests/conversion/refusals.txt` lists |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
@@ -68,7 +68,9 @@ body or a removed signature that keeps every scheme recompiles only the edited
 module, that a changed scheme, rule or macro, a change to code a macro runs, an
 import path that finds another file and damaged files recompile what depends on
 them, and that an importer loaded from the cache reports an abort where the
-edited module's new text has it.
+edited module's new text has it.  `crates/driver/tests/conversion.rs` converts
+every file under `tests/` to the other surface and back, and formats it, as
+[surface conversion](#surface-conversion-and-formatting) describes.
 `crates/language-server/tests/protocol.rs` starts the language server on a pair
 of pipes and exchanges JSON-RPC messages with it as an editor does: it opens
 documents, edits them, and asks for formatting, hover, definitions, semantic
@@ -957,12 +959,21 @@ corpus test compares the abort messages of the native programs too.
 The printers in `crates/printer` print the kernel terms of an expanded module,
 where [surfaces](surfaces.md#converting-between-surfaces) has them print the
 shared form tree.  `mlisp convert` prints in the other surface, and
-`mlisp format` prints in the surface of the project's prelude.  The test suite
-converts programs to the other surface and back, checks that every version
-computes the same `main`, and checks that a second conversion or formatting
-gives the same text.  A property test does the same for random well-typed Lisp
-programs, whose standard form needs the printer's parentheses: 64 of them, or as
-many as `PROPTEST_CASES` says.
+`mlisp format` prints in the surface of the project's prelude.
+`crates/driver/tests/conversion.rs` converts every file under `tests/` that
+expands to the other surface, back, and to the other surface again.  Every
+version must compute the value of the original or fail with the same error, the
+third conversion must give the text of the first, and every version must keep
+the comments of the original, written with its own surface's marker.  A debug
+build converts `tests/kernel/even-odd.mlisp` without running it.  The printer
+refuses 11 files for the reasons below, and converts
+`tests/macros/debug/debugging.mlisp`, whose program cannot be read in the other
+surface without the file that calls its macro; the test lists these 12 in
+`crates/driver/tests/conversion/refusals.txt`, which may only shrink.  The same
+test formats every file under `tests/` that the formatter accepts and checks
+that formatting the result changes nothing.  The test suite converts smaller
+programs the same way, and the property tests of [testing](#testing) do so for
+random well-typed programs.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that
   the standard rules produce: clause definitions, `if` chains, `match`, blocks,
@@ -971,13 +982,51 @@ many as `PROPTEST_CASES` says.
   standard surface as the `if` chain it means, which ends in the `abort` that
   the `cond` falls through to when it has no `otherwise`, and an `if` chain of
   several conditions converts to the Lisp surface as a `cond`.
+- **Kernel programs are written with the kernel module.** A program of a
+  project with `prelude = "none"` names the kernel's forms and primitives
+  without importing them, and neither surface's prelude binds them, so its
+  conversion opens `import "kernel"` on its first line and names each primitive
+  as the kernel does, as in `%integer.add 1 n`.  It writes each function clause
+  by clause, since the kernel binds a name to a lambda to write any function,
+  spells `%cons` and `%nil` as `∷` and `Nil`, and leaves out the
+  `%token comment` rules and their `%hide`, since every comment is written with
+  the target surface's marker.  The kernel's starting scope has no fixities, so
+  the first conversion writes every operator as a function, as in `_∷_ x rest`,
+  and the conversion after it writes `x ∷ rest`.
+  [Surfaces](surfaces.md#converting-between-surfaces) does not say what
+  converting a program without a surface means.
+- **Guards and or-patterns are rewritten.** Neither surface's guard matches a
+  pattern, as the kernel's `%when` does, so a guard that matches a pattern which
+  binds no name is written as the condition it means, as in
+  `when (| 1 ⇒ True | _ ⇒ False) (%compare x y)`, and one whose pattern binds a
+  name is refused.  The standard surface has no or-patterns, so a clause with
+  one is written as a clause for each choice of alternatives, in the order that
+  matching tries them, and converts back to the Lisp surface as those clauses.
+- **Macro definitions and quotations are printed from kernel terms.** A
+  conversion writes a macro definition from the function that the expander
+  binds to its hidden name, with each parameter as its annotation says, and a
+  quotation with its tree written so that the target surface reads the same
+  tree, each placeholder as `unquote` or `unquoteSplice` of its expression.  It
+  refuses a quoted tree that the target reads otherwise, and so cannot write as
+  the same value: a group of one item, such as `(result)`, a negative number, or
+  a part of an operator, such as the Lisp layer's `⧺`, in the standard surface,
+  and a group led by one of the Lisp layer's forms in the Lisp surface.  It
+  refuses a kernel form in a quoted tree, such as the `%let` and `%define` that
+  the standard rules build of a quoted block, since the form's name means the
+  kernel's only in the scope of the rule that wrote it.  Formatting keeps
+  macro definitions and quotations as written.
 - **The program's own macros and rules stay as written.** A line that calls a
   macro from outside the bundled library, or uses a syntax rule the program
   defines, is printed as written when formatting, once for all the items that a
   call expands to, and conversion refuses it,
   since its expansion's names resolve where the macro or rule is defined and
-  printing them would change what they mean.  The printer finds such a rule's
-  names by their introduction scope, which it recomputes from each name's span.
+  printing them would change what they mean.  The expander records where each
+  call is but not its tree, and the terms of every call of one macro have the
+  places of the macro's quotation, so the printers cannot find a call's
+  expansion among an item's terms to print the call there, as
+  [surfaces](surfaces.md#printers-come-from-rules) does with a macro call or a
+  use of a program's rule.  The printer finds such a rule's names by their
+  introduction scope, which it recomputes from each name's span.
   Where the source made a choice that kernel terms keep a trace of, the printers
   follow it: a function written as a name bound to a lambda stays one, a block
   written as a `where` or as a local open `M.( ... )` stays one, and a `cond`
@@ -1008,15 +1057,21 @@ many as `PROPTEST_CASES` says.
   [surfaces](surfaces.md#the-round-trip-check) describes.
 - **No fallback.** A construct the target surface cannot write is reported with
   the `unconvertible` error instead of being kept in a local open of the source
-  notation.  This covers syntax and token rules, macro definitions, quotations,
-  as and or patterns in the standard surface, steps such as `open` inside a
-  block and record types in the Lisp surface, and anonymous functions of several
-  clauses and several parameters in the Lisp surface.
-- **Clashing names are parenthesized, not renamed.** A name spelled like a
-  literal of the standard rules or a part of an operator is written `(then)`.
-  In the Lisp surface, an operator is written by its first part, such as `+`,
-  unless that spelling means something else where it is used; a program that
-  defines its own `pair` gets `_,_` for the pair operator.
+  notation.  This covers syntax rules, token rules other than those of comments,
+  the quotations above, as-patterns in the standard surface, steps such as
+  `open` inside a block and record types in the Lisp surface, and anonymous
+  functions of several clauses and several parameters in the Lisp surface.
+- **Clashing names are parenthesized, and renamed only in Lisp patterns.** A
+  name spelled like a literal of the standard rules or a part of an operator is
+  written `(then)`.  A pattern variable spelled like one of the Lisp layer's
+  aliases of constructors, `otherwise`, `pair` or `Cons`, would read as the
+  constructor in the Lisp surface, so a conversion to it renames the variable
+  and its uses with the smallest number that no name of the module has, as in
+  `otherwise1`, whether or not the round-trip check would fail, where
+  [surfaces](surfaces.md#renaming-clashing-locals) renames any local that fails
+  it.  In the Lisp surface, an operator is written by its first part, such as
+  `+`, unless that spelling means something else where it is used; a program
+  that defines its own `pair` gets `_,_` for the pair operator.
 - **Names follow their meaning.** In a conversion, an alias that only the
   source surface has, such as the Lisp layer's `pair`, `negate`, `-` and
   `otherwise`, is printed as the operator or constructor it stands for.
@@ -1382,13 +1437,22 @@ query framework and parses nothing incrementally.
   and schemes of the programs under `tests/`, the decision trees of a few
   matches in `crates/lowering`, and the IR and the typed terms of a few small
   programs in `crates/driver`.
-- **One round-trip property test.** The design generates shared forms from the
+- **Property tests of 16 rules.** The design generates shared forms from the
   pieces of every syntax rule of both layers and reads them back, and M4 asks
-  for 10,000 cases per rule.  The one property test is the conversion of random
-  Lisp programs that [surface conversion](#surface-conversion-and-formatting)
-  describes.  That reading any text gives it back from its tokens is checked by
-  the fuzz targets instead, and on every file under `tests/` that expands by
-  `expansions.rs` (see [tests](#tests)).
+  for 10,000 cases per rule.  `crates/driver/src/tests/properties.rs` generates
+  random well-typed programs whose outermost form is one of 16 rules, the
+  arithmetic and logical operators, negation, comparisons, `if`, local bindings,
+  lambdas, pairs, lists, records and guarded clauses, written in either layer,
+  and converts each to the other surface, back and to the other surface again,
+  as [surface conversion](#surface-conversion-and-formatting) describes.  It
+  generates none of the layers' other rules, such as those of definitions, data
+  types, signatures, `match`, `cond`, record updates, strings and floats.
+  `PROPTEST_CASES` sets the number of programs for each rule and layer, 32 by
+  default.  On 2026-12-04 an optimized build on the development machine ran
+  10,000 for each rule and layer, 320,000 programs, in 8 minutes on 20 threads,
+  without a failure.  That reading any text gives it back from its tokens is
+  checked by the fuzz targets instead, and on every file under `tests/` that
+  expands by `expansions.rs` (see [tests](#tests)).
 - **No continuous integration.** The milestones, and
   [implementation](implementation.md#calls) for native tail calls on every
   target, assume continuous integration, which the repository does not have.
