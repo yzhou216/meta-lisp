@@ -10,7 +10,7 @@ The compiler and interpreter in `crates/` implement milestones M0 to M3 of
 [implementation](implementation.md#milestones), the Lisp surface, mixing,
 surface conversion and the formatter from M4, the procedural macros of M5 with
 the limits listed below, the native code of M6, and the Lean model's milestones
-L1 and L3, with L2 in progress.  This page lists what works and every place
+L1, L2 and L3.  This page lists what works and every place
 where the code departs from the design documents.  Where it departs, the
 documents describe the target, and the entries below say what the code does
 today.
@@ -35,7 +35,7 @@ today.
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
 | Language server | `mlisp language-server`, which speaks the Language Server Protocol on standard input and output: after each change it checks every open document and publishes its errors and warnings, with columns in UTF-16 code units, the notes as related information and the hint in the message; it formats a document as `mlisp format` does, shows on hover the type scheme of a top-level, imported or local name and the expansion of a macro call, finds where a name was bound, classifies every token as a semantic token, by the notation each stretch of text was read with and by what each name refers to, lists a document's top-level declarations, and completes the names in scope and the fields of a module or record |
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
-| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with a proof of type safety, whose checker type checks what `mlisp expand --typed` prints for every module the core covers (milestone L2) |
+| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with floats, a checker proved to agree with its typing relation and a proof of type safety, which type checks what `mlisp expand --typed` prints for every module that `mlisp` accepts (milestone L2) |
 
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every
 surface.  The programs that the milestones name are files under `tests/`, in the
@@ -425,6 +425,19 @@ that open a module the documents do not show.
 - **The interpreter tries clauses in order.** Native code matches through
   decision trees, but the interpreter tries one clause after another.
   Exhaustiveness and redundancy are checked at compile time either way.
+- **Float literal patterns.**
+  [Types](types.md#constructors-variables-and-pattern-types) rejects float
+  literal patterns, since IEEE 754 equality is not reflexive and has two zeros,
+  but the type checker accepts them.  The interpreter matches one by the total
+  order that `%compare` uses, so `0.0` does not match negative zero, and native
+  code by IEEE 754 equality, so it does.  No program of the corpus has one.
+- **A NaN's sign is the processor's.** The interpreter and native code compute
+  floats with the processor's instructions, and an operation without a result,
+  such as `0.0 / 0.0`, gives the processor's default NaN.  Its sign bit is set
+  on x86-64 and not on AArch64, so `%show` writes a NaN that is a constructor's
+  field in parentheses, as it writes a negative float, and `%compare` orders it
+  before every other float on x86-64 and after them on AArch64.
+  [Kernel](kernel.md#primitives) does not say which NaN an operation gives.
 - **Two libraries for large integers.** The interpreter, the reader and syntax
   trees use `malachite`, which is pure Rust and licensed LGPL 3.0, where
   [implementation](implementation.md#evaluator) chooses `num-bigint`.  The
@@ -988,38 +1001,74 @@ corpus test compares the abort messages of the native programs too.
   before resolution and typing, as
   [implementation](implementation.md#kernel-model-in-lean) plans for L1; only
   the certificate check reads the typed terms.
-- **No floats.** A float literal is an error in the untyped terms, and the typed
-  checker treats floats as opaque (see certificate checking below), where the
-  design has the model use Lean's `Float`.  The untyped terms that
-  `mlisp expand` prints come before the type checker's `Lazy` elaboration, so a
-  `%lazy` parameter is evaluated eagerly there; the evaluator has `delay` and
-  `force` for the typed terms that erase to it.
+- **Floats.** `Model/Floats.lean` reads a float literal as the nearest
+  binary64 value, ties to even, and the evaluator computes the float primitives
+  with Lean's `Float`, as the design has it.  Lean's library rounds and prints
+  otherwise than Rust's, so the module computes from a float's bits with
+  integers of arbitrary precision what the interpreter gets from Rust and
+  malachite: the conversions from and to integers, the IEEE 754 total order of
+  `%compare`, and the literal notation of `%show` and `%float.toString`, Rust's
+  shortest decimal that reads back to the float, by the algorithm of Steele and
+  White as Rust's `flt2dec` runs it, in positional notation from `0.0001` to
+  `10 ^ 16` and in scientific notation outside, always with a point.  The
+  notation was compared with Rust's on 335,000 floats, every subnormal and
+  normal exponent and the neighbors of powers of ten among them, and the reading
+  of literals on 100,000, the exact midpoints between floats among them; they
+  agree on every one.  Lean identifies all NaNs, so the model has one NaN, whose
+  sign bit is clear, as the default NaN of AArch64 is: on x86-64 the model shows
+  a NaN that is a constructor's field without parentheses and orders it after
+  every other float, where the interpreter does neither (see
+  [types and evaluation](#types-and-evaluation)).  `tests/kernel/floats.mlisp`
+  shows a NaN only where its sign does not show, and
+  `truncate-infinity.mlisp` aborts on the integer part of an infinity, with the
+  same message in all three.  The generator of kernel programs makes no floats.
+  A float literal pattern matches the same float in the total order, as in the
+  interpreter.
+- **Eager `%lazy` parameters.** The untyped terms that `mlisp expand` prints
+  come before the type checker's `Lazy` elaboration, so a `%lazy` parameter is
+  evaluated eagerly there; the evaluator has `delay` and `force` for the typed
+  terms that erase to it.
 - **Partial helpers.** The evaluator is total by its fuel, and matching and
   comparison are total by structural recursion.  The reader, the conversion to
   terms and printing are `partial` definitions, which proofs cannot unfold; they
   terminate on the finite input they are given.
-- **The typed kernel (L2, in progress).** `Model/Typed/` has the explicitly
-  typed core: integers, strings, functions by clauses, data types, records,
-  closed or with a row variable, laziness, blocks as groups of recursive
-  functions or single values, type schemes with an instantiation at every use,
-  or-patterns whose alternatives bind nothing, the primitives on integers and
-  strings, and comparisons at equality types.  It has the typing relation, an
-  executable checker with a proof that the checker is sound with respect to the
-  relation, and an erasure to the untyped terms that the evaluator runs, with
-  examples that run when the model is built.  `type_safety` proves that a
-  well-typed term over well-formed data types, run as its erasure in the untyped
-  evaluator, gives a value of its type, aborts or runs out of fuel, and never
-  gets stuck, polymorphic definitions included. `HasType.substitute` proves that
+- **The typed kernel (L2).** `Model/Typed/` has the explicitly typed core:
+  integers, floats, strings, functions by clauses, data types, records, closed
+  or with a row variable, laziness, blocks as groups of recursive functions or
+  single values, type schemes with an instantiation at every use, literal
+  patterns, or-patterns whose alternatives bind nothing, the primitives on
+  integers, floats and strings, and comparisons at equality types.  It has the
+  typing relation, an executable checker with proofs that the checker is sound
+  and complete with respect to the relation, `infer_sound` and `infer_complete`,
+  and an erasure to the untyped terms that the evaluator runs, with examples
+  that run when the model is built.  `type_safety` proves that a well-typed term
+  over well-formed data types, run as its erasure in the untyped evaluator,
+  gives a value of its type, aborts or runs out of fuel, and never gets stuck,
+  polymorphic definitions included.  `HasType.substitute` proves that
   substituting types for type variables preserves typing, up to renaming the
   variables of inner definitions apart, and gives a term of the same erasure.  A
   runtime environment holds a value of every instance of each scheme: since
   erasure forgets types, the one value that a definition computes is a value of
   each instance, and a function of a group runs, at each instance, clauses that
   erase to the ones the group keeps.  The build fails if a proof uses anything
-  beyond Lean's standard axioms.  Syntax trees are values of the kernel's data
-  type `%tree`, and a quotation is a term that builds one, so the core needs
-  no form of its own for them (see certificate checking below).  Floats as
-  values and modules as values of their own are not in the core yet.
+  beyond Lean's standard axioms.  A float is a value of the type `%float`; the
+  proof needs of Lean's float operations only that they give floats, and of the
+  integer part only that it is an integer or an abort.  Syntax trees are values
+  of the kernel's data type `%tree`, and a quotation is a term that builds one,
+  so the core needs no form of its own for them (see certificate checking
+  below).  Modules need none either: a module is the record of its exports, and
+  `mlisp expand --typed` prints a module used as a value, a file's, a nested
+  block's or the kernel module's, with the records `%integer`, `%float` and
+  `%string` in it, as a record of its fields, which the core checks like any
+  other record.  The types that a module declares are not fields of its record
+  (see [kernel](#kernel)), and type members, which would need more than records,
+  are later work in [implementation](implementation.md#milestones).  This is L2
+  as [implementation](implementation.md#milestones) defines it: the typing
+  relation, the checker, the type safety proof, and certificate checking of
+  every test module, of which every module that `mlisp` accepts checks.  The
+  core still leaves out or-patterns whose alternatives bind names, quotations of
+  blocks of bindings and recursive groups with values that are not functions,
+  which no module of the corpus uses.
 - **Records with a row variable.** A record type that ends in a row variable,
   `(%record (label type) ... rest)`, is a type of its own beside the closed
   record type, and field access and update through it see the fields it names.
@@ -1045,17 +1094,17 @@ corpus test compares the abort messages of the native programs too.
   variables whose instances must admit equality, as `(%equatable a)` in a
   certificate; a definition is checked where its marked variables admit
   equality, and a use must instantiate them at types that admit it.  Integers,
-  strings, records with distinct labels whose fields admit equality, and data
-  types that admit equality at arguments that do, admit it; functions and lazy
-  values never do.  A data type admits equality when its constructors' fields
-  do, its parameters admitting it, and well-formed data (`dataWellFormed`)
-  requires that of every data type that claims it, and that no two data types
-  share a name. `compare_admitted` proves that the evaluator's structural order
-  never gets stuck on two values of a type that admits equality, which is what
-  lets `%equal` and `%compare` at such types keep `type_safety`.  A runtime
-  environment holds, for each scheme, a value of every instance that respects
-  its marks, whichever type variables admit equality; no value has a type
-  variable as its type, so these never matter at runtime.
+  floats, strings, records with distinct labels whose fields admit equality, and
+  data types that admit equality at arguments that do, admit it; functions and
+  lazy values never do.  A data type admits equality when its constructors'
+  fields do, its parameters admitting it, and well-formed data
+  (`dataWellFormed`) requires that of every data type that claims it, and that
+  no two data types share a name.  `compare_admitted` proves that the
+  evaluator's structural order never gets stuck on two values of a type that
+  admits equality, which is what lets `%equal` and `%compare` at such types keep
+  `type_safety`.  A runtime environment holds, for each scheme, a value of every
+  instance that respects its marks, whichever type variables admit equality; no
+  value has a type variable as its type, so these never matter at runtime.
 - **Generalization and well-formed data.** The typing relation and the checker
   let a definition generalize only type variables that are not free in its
   context, as Hindley and Milner's system does.  Without the condition the
@@ -1074,15 +1123,14 @@ corpus test compares the abort messages of the native programs too.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 72
-  modules, 56 check, every library module among them; `mlisp` rejects 16, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 74
+  modules, 58 check, every library module among them; `mlisp` rejects 16, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.
-  - A module that uses float patterns, a quotation of a block of bindings,
-    or-patterns whose alternatives bind names, or a recursive group with a value
-    that is not a function, is skipped with the reason.  No module of the corpus
-    does.
+  - A module that uses a quotation of a block of bindings, or-patterns whose
+    alternatives bind names, or a recursive group with a value that is not a
+    function, is skipped with the reason.  No module of the corpus does.
   - A use of a function on records with a row variable is printed with the row
     that the variable stands for there:
     `(%at birthday (%record (name %string)))` in `tests/kernel/records`, where
@@ -1098,15 +1146,18 @@ corpus test compares the abort messages of the native programs too.
   - A module's body, the record of its exports, uses polymorphic values at type
     variables that no scheme generalizes, and the module is checked where these
     variables admit equality.
-  - Syntax trees are the data type `%tree` of the kernel's five constructors,
-    and floats the data type `%float` without constructors; the reader declares
-    both, and lists, when a certificate does not, and adds the kernel's
-    constructors that a certificate's declaration of one of them leaves out, as
-    a certificate declares only the constructors its module uses.  Floats are
-    opaque: the reader reads a float literal as `%abort` at `%float` and a float
-    primitive as a function of its type that aborts, so the checker checks every
-    float against the primitives' types, and type safety holds of the module
-    with its float computations replaced by aborts.
+  - Syntax trees are the data type `%tree` of the kernel's five constructors;
+    the reader declares it, and lists, when a certificate does not, and adds the
+    kernel's constructors that a certificate's declaration of one of them leaves
+    out, as a certificate declares only the constructors its module uses.
+  - Floats are a type of the core.  A certificate writes a float literal as the
+    shortest decimal that reads back to it, with a `-` in front when it is
+    negative, and the reader reads it as that float, in a term, a pattern or a
+    template; the float primitives are primitives of the core.  The checker so
+    checks a module's float computations as they run, and type safety covers
+    them, where the reader used to read a float as an abort.
+    `model/certificates.expected` did not change, since no module used float
+    patterns, the one use of floats that was skipped.
   - A quotation is printed as `(%quote "template" splice ...)`, its template
     written as a string with a placeholder `(%splice n)` for the tree of each
     splice, and `(%spliceList n)` for a list of trees spliced among the items of
@@ -1129,10 +1180,10 @@ corpus test compares the abort messages of the native programs too.
     names, so a tree of the model is the interpreter's tree without its scopes.
     `%introduce`, which only changes scopes, is read as the function that gives
     its tree as it is.  `%render`, which writes a tree as standard-surface text,
-    and `%location`, which gives where a tree starts in the source, are opaque
-    like the float primitives, functions of their types that abort, since the
-    model's trees hold no places.  Type safety then holds of the module with its
-    trees without scopes and its renderings and locations replaced by aborts.
+    and `%location`, which gives where a tree starts in the source, are opaque,
+    functions of their types that abort, since the model's trees hold no
+    places.  Type safety then holds of the module with its trees without scopes
+    and its renderings and locations replaced by aborts.
     The interpreter compares and shows a tree by its printed text, and the model
     a constructed value by its constructors, so `%equal`, `%compare` and `%show`
     on trees may give other results in the model; type safety does not depend on
@@ -1183,6 +1234,6 @@ corpus test compares the abort messages of the native programs too.
 
 Effects, and a language server that reads and checks only what an edit changes,
 which [open questions](open-questions.md#language-server) asks about.
-Certificate checking covers 48 of the 61
-modules under `tests/` and `library/`; the 13 that `mlisp` rejects are error
+Certificate checking covers 58 of the 74
+modules under `tests/` and `library/`; the 16 that `mlisp` rejects are error
 tests.
