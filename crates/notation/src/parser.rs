@@ -12,7 +12,7 @@
 //! Every function takes a cursor and returns a new one, so trying a rule and falling back to
 //! another is a matter of keeping the old cursor.
 
-use std::{cell::RefCell, cmp::Reverse, collections::HashMap, fmt, sync::Arc};
+use std::{cell::RefCell, cmp::Reverse, collections::HashMap, fmt, ops::ControlFlow, sync::Arc};
 
 use imbl::HashSet;
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
@@ -1669,18 +1669,22 @@ impl<'context> Parser<'context> {
 }
 
 /// The first attempt that succeeds, or the failure that got furthest, or `None` when there were
-/// no attempts.
+/// no attempts.  The attempts after one that succeeds are not made, since nothing they find
+/// could change the result.
 fn first_success<T>(
-    attempts: impl Iterator<Item = Result<T, Failure>>,
+    mut attempts: impl Iterator<Item = Result<T, Failure>>,
 ) -> Option<Result<T, Failure>> {
-    attempts.fold(
-        None,
-        |best: Option<Result<T, Failure>>, attempt| match best {
-            Some(Ok(found)) => Some(Ok(found)),
-            Some(Err(failure)) => Some(attempt.map_err(|next| furthest(failure, next))),
-            None => Some(attempt),
-        },
-    )
+    let outcome = attempts.try_fold(None, |best: Option<Failure>, attempt| match attempt {
+        Ok(found) => ControlFlow::Break(found),
+        Err(failure) => ControlFlow::Continue(Some(match best {
+            Some(best) => furthest(best, failure),
+            None => failure,
+        })),
+    });
+    match outcome {
+        ControlFlow::Break(found) => Some(Ok(found)),
+        ControlFlow::Continue(best) => best.map(Err),
+    }
 }
 
 fn pushed<T>(items: Vec<T>, item: T) -> Vec<T> {
