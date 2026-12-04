@@ -1484,10 +1484,14 @@ fn spliced_index(template: &Syntax) -> Option<usize> {
 fn with_list_splices(template: &Syntax, lists: &[bool]) -> Syntax {
     match (spliced_index(template), template.as_group()) {
         (Some(index), Some([head, number])) if lists.get(index) == Some(&true) => Syntax {
-            kind: SyntaxKind::Group(Arc::from([
-                Syntax::name("%spliceList", head.span.clone(), head.scopes.clone()),
-                number.clone(),
-            ])),
+            kind: SyntaxKind::Group(
+                [
+                    Syntax::name("%spliceList", head.span.clone(), head.scopes.clone()),
+                    number.clone(),
+                ]
+                .into_iter()
+                .collect(),
+            ),
             ..template.clone()
         },
         (None, Some(items)) => Syntax {

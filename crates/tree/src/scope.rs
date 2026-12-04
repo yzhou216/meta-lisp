@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
 };
 
+use imbl::OrdSet;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// One hygiene scope.
@@ -124,9 +125,133 @@ impl ScopeSet {
     }
 }
 
+/// A set made of any scopes, sorted and with each scope once.
+impl FromIterator<Scope> for ScopeSet {
+    fn from_iter<Scopes: IntoIterator<Item = Scope>>(scopes: Scopes) -> Self {
+        let mut sorted: Vec<Scope> = scopes.into_iter().collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        Self(sorted.into())
+    }
+}
+
 impl fmt::Debug for ScopeSet {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.debug_set().entries(self.iter()).finish()
+    }
+}
+
+/// A change to the scopes of every name and block in a tree: some scopes are added, some
+/// removed and some flipped.  Changes compose, so a series of them can be recorded on a tree
+/// and made on each name only when the name is read.  The three sets are disjoint, which
+/// makes the order of the three steps irrelevant.
+///
+/// The sets are persistent, so that composing a change with one more scope shares the rest.
+/// A tree that passes through many macro calls collects the introduction scope of each, and
+/// copying the sets each time would take time that grows with the number of calls.
+#[derive(Clone, Debug, Default)]
+pub struct ScopeChange {
+    added: OrdSet<Scope>,
+    removed: OrdSet<Scope>,
+    flipped: OrdSet<Scope>,
+}
+
+impl ScopeChange {
+    /// The change that adds one scope.
+    pub fn adding(scope: Scope) -> Self {
+        Self::default().then_add(scope)
+    }
+
+    /// The change that adds every scope of a set.
+    pub fn adding_all(scopes: &ScopeSet) -> Self {
+        scopes
+            .iter()
+            .fold(Self::default(), |change, scope| change.then_add(scope))
+    }
+
+    /// The change that flips one scope.
+    pub fn flipping(scope: Scope) -> Self {
+        Self::default().then_flip(scope)
+    }
+
+    /// Whether the change leaves every set as it is.
+    pub fn is_identity(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty() && self.flipped.is_empty()
+    }
+
+    /// Whether the change adds a scope, so that no set is empty after it.
+    pub fn adds_scopes(&self) -> bool {
+        !self.added.is_empty()
+    }
+
+    /// This change followed by a later one.
+    pub fn then(&self, later: &ScopeChange) -> Self {
+        let added = later
+            .added
+            .iter()
+            .fold(self.clone(), |change, scope| change.then_add(*scope));
+        let removed = later
+            .removed
+            .iter()
+            .fold(added, |change, scope| change.then_remove(*scope));
+        later
+            .flipped
+            .iter()
+            .fold(removed, |change, scope| change.then_flip(*scope))
+    }
+
+    fn then_add(self, scope: Scope) -> Self {
+        Self {
+            added: self.added.update(scope),
+            removed: self.removed.without(&scope),
+            flipped: self.flipped.without(&scope),
+        }
+    }
+
+    fn then_remove(self, scope: Scope) -> Self {
+        Self {
+            added: self.added.without(&scope),
+            removed: self.removed.update(scope),
+            flipped: self.flipped.without(&scope),
+        }
+    }
+
+    /// A flip after an addition removes the scope, after a removal adds it, and after a flip
+    /// cancels it.
+    fn then_flip(self, scope: Scope) -> Self {
+        if self.added.contains(&scope) {
+            self.then_remove(scope)
+        } else if self.removed.contains(&scope) {
+            self.then_add(scope)
+        } else if self.flipped.contains(&scope) {
+            Self {
+                flipped: self.flipped.without(&scope),
+                ..self
+            }
+        } else {
+            Self {
+                flipped: self.flipped.update(scope),
+                ..self
+            }
+        }
+    }
+
+    /// The set with the change made.
+    pub fn applied_to(&self, scopes: &ScopeSet) -> ScopeSet {
+        if self.is_identity() {
+            return scopes.clone();
+        }
+        let kept = scopes
+            .iter()
+            .filter(|scope| !self.removed.contains(scope) && !self.flipped.contains(scope));
+        let flipped_on = self
+            .flipped
+            .iter()
+            .copied()
+            .filter(|scope| !scopes.contains(*scope));
+        kept.chain(self.added.iter().copied())
+            .chain(flipped_on)
+            .collect()
     }
 }
 

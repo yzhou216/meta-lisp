@@ -17,8 +17,8 @@ pub use notation::{
     Piece, Repeat, SyntaxRule, TokenRule, TokenRules, mixfix_elements, rule_continuation_index,
 };
 pub use render::render;
-pub use scope::{Scope, ScopeSet};
-pub use syntax::{Symbol, Syntax, SyntaxKind, float_literal, text_literal};
+pub use scope::{Scope, ScopeChange, ScopeSet};
+pub use syntax::{GroupItems, Symbol, Syntax, SyntaxKind, float_literal, text_literal};
 
 /// Arbitrary-precision integers, as the kernel's `%integer` type holds them.
 pub use malachite::Integer;

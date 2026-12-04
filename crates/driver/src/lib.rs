@@ -1084,7 +1084,7 @@ impl ModuleLoader for Session<'_> {
             self.manifest.expansion.steps,
         ) {
             // Names a macro builds from text resolve where the macro is defined
-            Ok(Value::Syntax(tree)) => Ok(with_scopes_where_missing(&tree, &scopes)),
+            Ok(Value::Syntax(tree)) => Ok(tree.with_scopes_where_missing(&scopes)),
             Ok(other) => Err(Box::new(
                 Diagnostic::error(
                     "macro-result",
@@ -1194,30 +1194,6 @@ impl CallSite for CallBindings {
             (Some(first), Some(second)) => first == second,
             _ => false,
         }
-    }
-}
-
-/// The tree with every name that carries no scopes given these.
-fn with_scopes_where_missing(
-    tree: &meta_lisp_tree::Syntax,
-    scopes: &meta_lisp_tree::ScopeSet,
-) -> meta_lisp_tree::Syntax {
-    use meta_lisp_tree::SyntaxKind;
-    match &tree.kind {
-        SyntaxKind::Name(_) if tree.scopes.is_empty() => meta_lisp_tree::Syntax {
-            scopes: scopes.clone(),
-            ..tree.clone()
-        },
-        SyntaxKind::Group(items) => meta_lisp_tree::Syntax {
-            kind: SyntaxKind::Group(
-                items
-                    .iter()
-                    .map(|item| with_scopes_where_missing(item, scopes))
-                    .collect(),
-            ),
-            ..tree.clone()
-        },
-        _ => tree.clone(),
     }
 }
 
