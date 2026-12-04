@@ -110,9 +110,18 @@ mlisp.toml(5), and a build without scdoc leaves that page out with a warning.
 `mlisp language-server` speaks the Language Server Protocol on standard input
 and output.  It publishes the errors and warnings of each open document as you
 type, formats a document as `mlisp format` does, shows the type of a name and
-the expansion of a macro call on hover, goes to where a name was bound, and
-marks the heads of macro calls as semantic tokens.  Each document's package is
-found from its `mlisp.toml`, as for any other command.
+the expansion of a macro call on hover, and goes to where a name was bound.  It
+lists a document's top-level declarations for an outline, and completes the
+names in scope, and the fields of a module or record after a `.`.  Each
+document's package is found from its `mlisp.toml`, as for any other command.
+
+A program can change its notation from one line to the next, so a grammar in
+the editor cannot highlight Meta Lisp correctly.  The server classifies every
+token as semantic tokens instead: comments, strings and numbers as the notation
+in scope reads them, names by what they refer to, and the literals of syntax
+rules and the words of mixfix operators, such as `=`, `⇒` and `then`, as
+keywords.  An editor highlights with them when its client supports semantic
+tokens.
 
 Emacs has no mode for Meta Lisp yet, so eglot needs one to attach the server to.
 The repository's `.dir-locals.el` configures only rust-analyzer, for the Rust
