@@ -37,6 +37,8 @@ today.
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
 | Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with floats, a checker proved to agree with its typing relation and a proof of type safety, which type checks what `mlisp expand --typed` prints for every module that `mlisp` accepts (milestone L2) |
 
+### Tests
+
 The test suite in `crates/driver/src/tests.rs` runs whole programs in every
 surface.  The programs that the milestones name are files under `tests/`, in the
 suites `kernel`, `standard`, `types`, `patterns`, `modules`, `surfaces` and
@@ -66,6 +68,22 @@ a child process.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
 formatting, and that groff draws the manual pages without a warning.
 
+The checks of the documentation and of the nothing-reserved rule in
+[implementation](implementation.md#testing) are tests of the driver crate.
+`crates/driver/tests/documentation.rs` compiles the examples of the documents:
+of 219 blocks, 179 run and 40 are fragments, and 6 of those that run are listed
+in `crates/driver/tests/documentation/known-failures.txt`.
+`crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
+crates spells a name that the library exports, except those its allow list
+names with a reason.
+
+Besides the departures below, the known failures show these gaps: the `where`
+example of [notation](notation.md#examples) uses the kernel's `%let` in a
+program's own template, where kernel forms are bound only in the prelude's
+starting scope and by `import "kernel"`.
+`open M only name ...` is not implemented either; its examples are fragments
+that open a module the documents do not show.
+
 The four fuzz targets of [implementation](implementation.md#testing) are under
 `fuzz/`, and `nix flake check` runs each over its seed corpus.  Nothing fuzzes
 them on a schedule, since the repository has no continuous integration.  On
@@ -85,6 +103,8 @@ and tested.  About 2,000 levels of nested parentheses, a sum or a `∷` chain of
 thread, so the tool now runs its command on a thread with a 1 GiB stack, which
 has held 50,000 levels; `crates/command-line/tests/nesting.rs` runs 10,000, in
 both surfaces.
+
+### Performance
 
 Some of these programs took time or memory that grew faster than their length.
 Each macro call changed the scopes of its arguments and of its result by copying
@@ -226,21 +246,338 @@ of a chain of 30 modules compiles only the file it names and starts each module
 from the table of the one before.  `nesting.rs` also runs a generated module of
 10,000 lines within 8 seconds, which took 14 before and takes half a second.
 
-The checks of the documentation and of the nothing-reserved rule in
-[implementation](implementation.md#testing) are tests of the driver crate.
-`crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 6 of those that run are listed
-in `crates/driver/tests/documentation/known-failures.txt`.
-`crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
-crates spells a name that the library exports, except those its allow list
-names with a reason.
+### How native code is built
 
-Besides the departures below, the known failures show these gaps: the `where`
-example of [notation](notation.md#examples) uses the kernel's `%let` in a
-program's own template, where kernel forms are bound only in the prelude's
-starting scope and by `import "kernel"`.
-`open M only name ...` is not implemented either; its examples are fragments
-that open a module the documents do not show.
+`crates/lowering` turns each resolved module into first-order functions with
+flat closures, `crates/code-generation` prints each module as an LLVM IR module
+of its own, which `mlisp build` compiles to an object file cached under
+`build/`, and `crates/runtime` is the static library the objects link against,
+the one crate that uses `unsafe`.  Every function uses the calling convention
+`tailcc i64 (i64 self, i64 x0, ..., i64 x5)`.  A call of a known function calls
+it directly, and any other call goes through a generated `ml_apply.N` function
+that tail calls the callee, so tail calls take no stack whether the callee is
+known or not.  The tests in `crates/command-line/tests/native.rs` build programs
+and compare them with the interpreter, check that no object is alive at exit,
+run ten million mutually recursive tail calls in constant memory and a
+million-element list natively, and check that a second build compiles no module
+whose code did not change. `tests/kernel/even-odd.mlisp` makes a million calls
+rather than the ten million of the milestone, since the interpreter's debug
+build would take minutes over ten million.
+
+- **Objects cached by their IR.** Each module, the bundled library's included,
+  compiles to `build/<path>.ll` and `build/<path>.o` next to the manifest,
+  mirroring the source path, with the library under `build/bundled/` and the
+  entry module that initializes the modules in order in
+  `build/<main path>.entry.ll`.  Imported modules come from the interface cache,
+  but every build lowers and prints the IR of every module again, from the
+  resolved terms in its code file, and an object is reused when the IR in the
+  cache, with a first line that names the `clang` and its flags, is the IR
+  printed now.  An importer that comes from the interface cache after an edit of
+  a module it imports is lowered against that module's new symbols.  A module's
+  IR names other modules only through their symbols, so a change to a function's
+  body recompiles its module alone, and its importers only when their own IR
+  changes, as when a new constructor moves the others in their type.
+  `mlisp build --emit-llvm` writes the main module's IR.
+- **Symbols.** A top-level definition's global is named by its package, module
+  path and name, as
+  [implementation](implementation.md#symbols-and-separate-compilation)
+  describes, with `program` for a project whose manifest names no package and
+  `metalisp` for the bundled library; a module's record is `<module>$module`,
+  and its initializer and releaser `<module>$initialize` and `<module>$release`.
+  An exported definition has external linkage and a hidden one internal linkage,
+  except in a module that exports syntax rules or macros, whose expansions in an
+  importer may name its hidden definitions, so all of its definitions are
+  external.  Names that two top-level definitions of a module share get `$2`,
+  `$3` and so on.
+- **Constructors by the address of their descriptor.** A constructor without
+  fields is the address of its descriptor plus 2, and a constructed object
+  points to its descriptor, instead of numbering every constructor of the
+  program.  Every module that uses a constructor emits its descriptor as
+  `<declaring module>.<name>$descriptor` with `linkonce_odr` linkage, and the
+  linker keeps one, so modules agree on it without knowing each other's tables;
+  a match switches on the constructor's position in its type.  The application
+  helpers and the wrappers that make constructors and primitives values are
+  `linkonce_odr` the same way.  The runtime knows the kernel's list constructors
+  by their names, `%nil` and `%cons`.
+- **A large stack.** The runtime runs the program on a thread with a 1 GiB
+  stack, so recursion that is not in tail position, such as `range` over a
+  million elements, works as it does in the interpreter.
+
+### What the kernel model checks
+
+`model/` reads what `mlisp expand` prints for a module, evaluates it, and prints
+`main` as `mlisp run` does. `model/differential.sh` runs every program under
+`tests/kernel/` three ways, under `mlisp run`, as the executable `mlisp build`
+makes and in the model, and compares the values, the exit statuses and the
+messages of aborts, which is milestone L3. `model --typed` reads what
+`mlisp expand --typed` prints and type checks it, and `model/certificates.sh`
+does that for every module under `tests/` and `library/`.  The flake's `model`
+check builds the model with Lake and runs both scripts.
+
+Generated programs are the second half of the differential check.
+`crates/generator` holds a `proptest` strategy for well-typed kernel programs,
+generated by type from a stream of random choices.  A failing stream is shrunk
+by delta debugging, and since a shorter stream or a smaller choice picks simpler
+options, the program shrinks with it.  A program declares an option type, a
+shape type with integer and string fields, a tree, a rose tree and forest that
+are mutually recursive, and, with laziness, a type with a `%lazy` field, and
+defines up to four top-level groups: functions whose clauses match with
+literals, nested constructor patterns, or-patterns, as-patterns and guards, some
+taking their parameters in nested lambdas; functions with `%lazy` parameters and
+a signature, which nested lambdas may take too; counting functions, alone or
+mutually recursive, that recurse in tail position or bind the result in a block;
+functions that recurse on a list, on both sides of a tree, or on a forest and
+its roses; partial applications of functions with lazy parameters, or of the
+constructor with the lazy field, that leave a lazy argument out; and constants.
+Bodies use integers at the edges of the small representation and beyond, strings
+with escapes and characters outside ASCII, records built, projected and updated,
+local functions that capture variables, partial applications of functions,
+constructors and primitives, applications to more arguments than a lambda takes,
+`%compare`, `%equal` and `%show`, and aborts by `%abort`, division by zero and
+slices out of range, including arguments of lazy parameters and fields that
+abort only when forced, and local partial applications of functions with lazy
+parameters, called later through their names. `main` is a record with a call of
+each top-level function whose result can be shown, so it never shows a lazy
+field.  Recursion is structural on values whose size the generator bounds, every
+definition has a budget of work, and an application lets at most one argument
+that holds a list or tree depend on local variables, so every program ends in
+well under a second.
+
+`crates/command-line/tests/generated.rs` runs generated programs under
+`mlisp run` and as native code with the leak check, and compares the output, the
+exit status and the abort message; a program that does not compile counts as a
+generator bug.  It runs 24 programs with seed 0 by default, and
+`MLISP_GENERATED_CASES` and `MLISP_GENERATED_SEED` choose others.  When
+`MLISP_MODEL` names the model's executable, the model also runs what
+`mlisp expand` prints for each program.  The `generate-kernel-programs` binary
+writes 40 programs with seed 0, and the flake's `model` check runs
+`differential.sh` on them after `tests/kernel/`.  The model reads the terms
+before `Lazy` elaboration and evaluates a lazy argument eagerly, so the programs
+for it use laziness without aborts or aborts without laziness, where eager
+evaluation cannot be observed; the Rust test without `MLISP_MODEL` uses both
+together.
+
+Generated programs found one disagreement, which is fixed: the interpreter
+overflowed its stack when it dropped a chain of thunks, closures or partial
+applications as long as the loop that built it, such as a lazy accumulator
+passed on through a hundred thousand tail calls, which native code runs.  The
+evaluator now releases those values with a work list, as it already did for
+constructed values.
+
+Programs that read a value of a recursive group before it was computed found
+more.  The resolver ordered a group's values by their references outside
+lambdas alone, so a value that called a function of its group could read a later
+value, or itself, before it was computed.  The interpreter aborted when the
+function read it, and native code with another message when it read it or when
+a closure or thunk captured it, so a closure that was never called aborted only
+natively.  The model stopped at an unbound name, and a value that referred to
+itself inside a lambda did not build natively.  A lambda under an annotation was
+a value rather than a function, so it could not call itself.  The resolver now
+orders and rejects values as [types](types.md#recursive-values) describes, and
+the model orders them the same way; `tests/kernel/group-order.mlisp`,
+`group-order-abort.mlisp` and `annotated-function.mlisp` and the
+`recursive-value` programs under `tests/types/` cover them.  The other aborts,
+division by zero, an index or slice out of a string's range, `%abort` and a
+call that no clause matches, have the same messages in all three, and the
+corpus test compares the abort messages of the native programs too.
+
+- **The typed kernel (L2).** `Model/Typed/` has the explicitly typed core:
+  integers, floats, strings, functions by clauses, data types, records, closed
+  or with a row variable, laziness, blocks as groups of recursive functions or
+  single values, type schemes with an instantiation at every use, literal
+  patterns, or-patterns whose alternatives bind nothing, the primitives on
+  integers, floats and strings, and comparisons at equality types.  It has the
+  typing relation, an executable checker with proofs that the checker is sound
+  and complete with respect to the relation, `infer_sound` and `infer_complete`,
+  and an erasure to the untyped terms that the evaluator runs, with examples
+  that run when the model is built.  `type_safety` proves that a well-typed term
+  over well-formed data types, run as its erasure in the untyped evaluator,
+  gives a value of its type, aborts or runs out of fuel, and never gets stuck,
+  polymorphic definitions included.  `HasType.substitute` proves that
+  substituting types for type variables preserves typing, up to renaming the
+  variables of inner definitions apart, and gives a term of the same erasure.  A
+  runtime environment holds a value of every instance of each scheme: since
+  erasure forgets types, the one value that a definition computes is a value of
+  each instance, and a function of a group runs, at each instance, clauses that
+  erase to the ones the group keeps.  The build fails if a proof uses anything
+  beyond Lean's standard axioms.  A float is a value of the type `%float`; the
+  proof needs of Lean's float operations only that they give floats, and of the
+  integer part only that it is an integer or an abort.  Syntax trees are values
+  of the kernel's data type `%tree`, and a quotation is a term that builds one,
+  so the core needs no form of its own for them (see certificate checking
+  below).  Modules need none either: a module is the record of its exports, and
+  `mlisp expand --typed` prints a module used as a value, a file's, a nested
+  block's or the kernel module's, with the records `%integer`, `%float` and
+  `%string` in it, as a record of its fields, which the core checks like any
+  other record.  The types that a module declares are not fields of its record
+  (see [kernel](#kernel)), and type members, which would need more than records,
+  are later work in [implementation](implementation.md#milestones).  This is L2
+  as [implementation](implementation.md#milestones) defines it: the typing
+  relation, the checker, the type safety proof, and certificate checking of
+  every test module, of which every module that `mlisp` accepts checks.  The
+  core still leaves out or-patterns whose alternatives bind names, quotations of
+  blocks of bindings and recursive groups with values that are not functions,
+  which no module of the corpus uses.
+- **Records with a row variable.** A record type that ends in a row variable,
+  `(%record (label type) ... rest)`, is a type of its own beside the closed
+  record type, and field access and update through it see the fields it names.
+  An instantiation gives a row variable the row it stands for as a record type,
+  closed or ending in a row variable of its own, or as a type variable, and
+  substitution merges the row's fields into the record's with `mergeFields`,
+  which sorts them by label and keeps each label once, the record's own field
+  winning.  Substitution sorts only where it replaces a row variable by a row,
+  so it is still the identity where it replaces nothing.  The substitution lemma
+  needs two facts of the merge, that it commutes with substitution and that it
+  is associative, and both follow from one lemma in `Model/Typed/Rows.lean`:
+  two lists sorted by label, each label greater than the one before, that find
+  the same field for every label are equal.  No value has a record type with a
+  row variable, as no value has a type variable as its type, so type safety
+  holds of such records through the substitution lemma alone: a function on
+  them runs at the instances that its uses give.  A record with a row variable
+  admits equality when its fields and its row variable do, so a scheme marks
+  the row variable, and a use must give it a row whose fields admit equality.
+  A row that names a label the record already has cannot change that field's
+  type, since the record's own field wins; inference never builds such a row,
+  as its rows have no label twice.
+- **Equality types.** Comparisons follow Standard ML.  A scheme marks the
+  variables whose instances must admit equality, as `(%equatable a)` in a
+  certificate; a definition is checked where its marked variables admit
+  equality, and a use must instantiate them at types that admit it.  Integers,
+  floats, strings, records with distinct labels whose fields admit equality, and
+  data types that admit equality at arguments that do, admit it; functions and
+  lazy values never do.  A data type admits equality when its constructors'
+  fields do, its parameters admitting it, and well-formed data
+  (`dataWellFormed`) requires that of every data type that claims it, and that
+  no two data types share a name.  `compare_admitted` proves that the
+  evaluator's structural order never gets stuck on two values of a type that
+  admits equality, which is what lets `%equal` and `%compare` at such types keep
+  `type_safety`.  A runtime environment holds, for each scheme, a value of every
+  instance that respects its marks, whichever type variables admit equality; no
+  value has a type variable as its type, so these never matter at runtime.
+- **Generalization and well-formed data.** The typing relation and the checker
+  let a definition generalize only type variables that are not free in its
+  context, as Hindley and Milner's system does.  Without the condition the
+  checker accepted a program that gets stuck: inside `f : a -> Integer`, whose
+  parameter `x` has the type `a`, a local `y = x` could claim a scheme that
+  generalizes `a` and be used as an integer, and `f "s"` added a string to an
+  integer.  Type safety also assumes that each constructor's fields mention only
+  its type's parameters (`dataWellFormed`); a field of another variable would
+  let a pattern give the value it binds any type.  Certificate checking checks
+  both: `checkGroups` enforces the condition, and a certificate whose data types
+  are not well formed fails. `mlisp expand --typed` gives every type variable a
+  spelling of its own, so a definition's generalized variables are named apart
+  from those its context fixes, the variables that a signature's rigid variables
+  stand for included.
+- **Certificate checking.** `mlisp expand --typed` prints a module's elaboration
+  after `Lazy` elaboration and inference: the parameter and result types of
+  every lambda, the scheme of every definition, and the instantiation of every
+  polymorphic use, with each binding's name made unique.
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 75
+  modules, 58 check, every library module among them; `mlisp` rejects 17, the
+  corpus's error tests; and none is skipped.
+  `model/certificates.expected` lists the modules that are not checked, and the
+  check fails when the list changes, so coverage changes in review.
+  - A module that uses a quotation of a block of bindings, or-patterns whose
+    alternatives bind names, or a recursive group with a value that is not a
+    function, is skipped with the reason.  No module of the corpus does.
+  - A use of a function on records with a row variable is printed with the row
+    that the variable stands for there:
+    `(%at birthday (%record (name %string)))` in `tests/kernel/records`, where
+    `birthday` updates the `age` of any record that has one, and
+    `(%at greet (%record (born %integer)))` in `tests/types/rows`.  A row that
+    adds no fields to a row variable is printed as that variable, and an unbound
+    row variable as a type variable, as before.
+  - Comparisons are checked at every type: at a function or lazy type, at a data
+    type with such a field, or at a type variable that its scheme does not mark,
+    the certificate fails.  The reader computes which data types admit equality
+    from their declared constructors, as the greatest set whose fields admit
+    equality, and the checker checks the result.
+  - A module's body, the record of its exports, uses polymorphic values at type
+    variables that no scheme generalizes, and the module is checked where these
+    variables admit equality.
+  - Syntax trees are the data type `%tree` of the kernel's five constructors;
+    the reader declares it, and lists, when a certificate does not, and adds the
+    kernel's constructors that a certificate's declaration of one of them leaves
+    out, as a certificate declares only the constructors its module uses.
+  - Floats are a type of the core.  A certificate writes a float literal as the
+    shortest decimal that reads back to it, with a `-` in front when it is
+    negative, and the reader reads it as that float, in a term, a pattern or a
+    template; the float primitives are primitives of the core.  The checker so
+    checks a module's float computations as they run, and type safety covers
+    them, where the reader used to read a float as an abort.
+    `model/certificates.expected` did not change, since no module used float
+    patterns, the one use of floats that was skipped.
+  - A quotation is printed as `(%quote "template" splice ...)`, its template
+    written as a string with a placeholder `(%splice n)` for the tree of each
+    splice, and `(%spliceList n)` for a list of trees spliced among the items of
+    a group.  The reader reads it as the term that `Model/Typed/Quotation.lean`
+    builds: a function whose parameters receive the splices' trees, applied to
+    the splices, so that they are evaluated first, in order and once each, as in
+    the interpreter, with a body that builds the template's tree by applications
+    of the tree and list constructors.  The checker checks that term like any
+    other, so a splice that is not a tree fails, even one that no placeholder
+    refers to, and type safety covers it with no new case.  `HasType.quotation`
+    proves the typing rule this gives: where the tree and list constructors have
+    their kernel types, as the reader declares them, a quotation whose splices
+    are trees has the type `%tree` when every splice does.  A splice of a list
+    is a parameter of the type of lists of trees, and putting its trees among
+    other items needs the lists appended, which takes recursion that the
+    template's term does not have, so the model does not compute it: like
+    `%render`, the group aborts.  The checker still checks the splice against
+    the type of lists of trees.
+  - The model's trees leave out the hygiene scopes that the interpreter keeps on
+    names, so a tree of the model is the interpreter's tree without its scopes.
+    `%introduce`, which only changes scopes, is read as the function that gives
+    its tree as it is.  `%render`, which writes a tree as standard-surface text,
+    and `%location`, which gives where a tree starts in the source, are opaque,
+    functions of their types that abort, since the model's trees hold no
+    places.  Type safety then holds of the module with its trees without scopes
+    and its renderings and locations replaced by aborts.
+    The interpreter compares and shows a tree by its printed text, and the model
+    a constructed value by its constructors, so `%equal`, `%compare` and `%show`
+    on trees may give other results in the model; type safety does not depend on
+    which.  A template that holds a block of bindings, which the certificate
+    shows only by its position in the source, is skipped, since the model's
+    trees have no blocks.
+  - `mlisp expand --typed` prints a field of an earlier module's record, such as
+    `Stack.push`, as an assumed name, and a module's record used as a value, as
+    the prelude re-exports `Syntax`, as a record of such fields, each at its
+    instantiation.
+  - What is taken on trust: the schemes of values and module fields from earlier
+    modules are assumed, as `(%assume name scheme)`, and checked only where the
+    defining module's certificate is checked.  Every library module checks now,
+    so the schemes of the prelude's values, which most modules use, and those of
+    `standard/syntax`, which the prelude re-exports, are checked where they are
+    defined; that an assumption repeats the scheme its definition was checked
+    at is not checked, since each certificate is checked alone.  The reader,
+    which turns a quotation's template into the term that builds its tree, is
+    trusted like the rest of the reader.  Data types are declared with the
+    constructors the module uses, as inference read their declarations, and are
+    checked to be well formed but not against the source, so whether a data type
+    admits equality is decided from the constructors the certificate declares.
+    The skip rules decide what the model sees, and a skipped module proves
+    nothing.  Rows add nothing to this: the row at each use of a row variable is
+    printed and checked like any other instantiation.
+  - The definitions of a block are printed in the order of their dependencies,
+    signatures included, and functions that call each other form one recursive
+    group, which may be a different grouping from the one inference used; the
+    model's recursive groups allow polymorphic recursion, so a group that
+    inference checked still checks.
+- **Blocks.** The model splits a block into recursive groups as the resolver
+  does, at the forms that only matter to reading, and reads each group as a
+  block of its own inside the block of the group before it.  A group's values
+  come after its functions, in the order that the resolver computes them, which
+  the conversion from s-expressions finds the same way, from the names each
+  definition refers to: each round takes the first value whose needs are all
+  taken, where a value needs the values of its group that it refers to, inside
+  lambdas too, and those that the group's functions it refers to reach in turn.
+  A group whose values need themselves, which `mlisp` rejects, is an error of
+  the conversion.  A group's functions see each other and the values computed
+  before the function value was made, through a value that rebuilds the group's
+  functions on each call instead of a cyclic environment.  The interpreter's
+  functions see the values computed before the call instead, but every value
+  that a function reads is computed before any value that can reach the
+  function, so the two see the same values.
 
 ## Departures from the design
 
@@ -440,7 +777,9 @@ that open a module the documents do not show.
   through the group, as designed, but a non-function value of a group that holds
   a closure of the group keeps the group alive.  Such values are rare and are
   only leaked.
-- **One error per compilation.** Compilation stops at the first error.
+
+### Modules
+
 - **The interface cache cuts off at interfaces.** Every command writes each
   module it compiles from source to `build/<path>.interface` and
   `build/<path>.code`, as
@@ -703,6 +1042,7 @@ and a variadic `->`.
   such as the imports of a cycle, are text in its notes.  The secondary labels,
   suggestions and steps of expansion of
   [implementation](implementation.md#diagnostics) do not exist.
+- **One error per compilation.** Compilation stops at the first error.
 
 ### Language server
 
@@ -794,22 +1134,6 @@ query framework and parses nothing incrementally.
 
 ### Native code
 
-`crates/lowering` turns each resolved module into first-order functions with
-flat closures, `crates/code-generation` prints each module as an LLVM IR module
-of its own, which `mlisp build` compiles to an object file cached under
-`build/`, and `crates/runtime` is the static library the objects link against,
-the one crate that uses `unsafe`.  Every function uses the calling convention
-`tailcc i64 (i64 self, i64 x0, ..., i64 x5)`.  A call of a known function calls
-it directly, and any other call goes through a generated `ml_apply.N` function
-that tail calls the callee, so tail calls take no stack whether the callee is
-known or not.  The tests in `crates/command-line/tests/native.rs` build programs
-and compare them with the interpreter, check that no object is alive at exit,
-run ten million mutually recursive tail calls in constant memory and a
-million-element list natively, and check that a second build compiles no module
-whose code did not change. `tests/kernel/even-odd.mlisp` makes a million calls
-rather than the ten million of the milestone, since the interpreter's debug
-build would take minutes over ten million.
-
 - **Reference counting, not Perceus.** Objects count their references and are
   freed through a work list, so a long list frees without recursion.  The counts
   are not the precise ones of Perceus: every read of a variable takes a
@@ -851,44 +1175,6 @@ build would take minutes over ten million.
   A clause whose guard fails goes on with the tree of the clauses after it.  The
   tree tests the first column that the first clause tests, without the
   heuristics that Maranget compares.
-- **Objects cached by their IR.** Each module, the bundled library's included,
-  compiles to `build/<path>.ll` and `build/<path>.o` next to the manifest,
-  mirroring the source path, with the library under `build/bundled/` and the
-  entry module that initializes the modules in order in
-  `build/<main path>.entry.ll`.  Imported modules come from the interface cache,
-  but every build lowers and prints the IR of every module again, from the
-  resolved terms in its code file, and an object is reused when the IR in the
-  cache, with a first line that names the `clang` and its flags, is the IR
-  printed now.  An importer that comes from the interface cache after an edit of
-  a module it imports is lowered against that module's new symbols.  A module's
-  IR names other modules only through their symbols, so a change to a function's
-  body recompiles its module alone, and its importers only when their own IR
-  changes, as when a new constructor moves the others in their type.
-  `mlisp build --emit-llvm` writes the main module's IR.
-- **Symbols.** A top-level definition's global is named by its package, module
-  path and name, as
-  [implementation](implementation.md#symbols-and-separate-compilation)
-  describes, with `program` for a project whose manifest names no package and
-  `metalisp` for the bundled library; a module's record is `<module>$module`,
-  and its initializer and releaser `<module>$initialize` and `<module>$release`.
-  An exported definition has external linkage and a hidden one internal linkage,
-  except in a module that exports syntax rules or macros, whose expansions in an
-  importer may name its hidden definitions, so all of its definitions are
-  external.  Names that two top-level definitions of a module share get `$2`,
-  `$3` and so on.
-- **Constructors by the address of their descriptor.** A constructor without
-  fields is the address of its descriptor plus 2, and a constructed object
-  points to its descriptor, instead of numbering every constructor of the
-  program.  Every module that uses a constructor emits its descriptor as
-  `<declaring module>.<name>$descriptor` with `linkonce_odr` linkage, and the
-  linker keeps one, so modules agree on it without knowing each other's tables;
-  a match switches on the constructor's position in its type.  The application
-  helpers and the wrappers that make constructors and primitives values are
-  `linkonce_odr` the same way.  The runtime knows the kernel's list constructors
-  by their names, `%nil` and `%cons`.
-- **A large stack.** The runtime runs the program on a thread with a 1 GiB
-  stack, so recursion that is not in tail position, such as `range` over a
-  million elements, works as it does in the interpreter.
 - **Groups.** A recursive group's functions share one environment, which also
   has a place for each of the group's other values that the functions use; the
   place is filled once the value is computed, as the interpreter's group cells
@@ -908,82 +1194,6 @@ build would take minutes over ten million.
   both.
 
 ### Kernel model
-
-`model/` reads what `mlisp expand` prints for a module, evaluates it, and prints
-`main` as `mlisp run` does. `model/differential.sh` runs every program under
-`tests/kernel/` three ways, under `mlisp run`, as the executable `mlisp build`
-makes and in the model, and compares the values, the exit statuses and the
-messages of aborts, which is milestone L3. `model --typed` reads what
-`mlisp expand --typed` prints and type checks it, and `model/certificates.sh`
-does that for every module under `tests/` and `library/`.  The flake's `model`
-check builds the model with Lake and runs both scripts.
-
-Generated programs are the second half of the differential check.
-`crates/generator` holds a `proptest` strategy for well-typed kernel programs,
-generated by type from a stream of random choices.  A failing stream is shrunk
-by delta debugging, and since a shorter stream or a smaller choice picks simpler
-options, the program shrinks with it.  A program declares an option type, a
-shape type with integer and string fields, a tree, a rose tree and forest that
-are mutually recursive, and, with laziness, a type with a `%lazy` field, and
-defines up to four top-level groups: functions whose clauses match with
-literals, nested constructor patterns, or-patterns, as-patterns and guards, some
-taking their parameters in nested lambdas; functions with `%lazy` parameters and
-a signature, which nested lambdas may take too; counting functions, alone or
-mutually recursive, that recurse in tail position or bind the result in a block;
-functions that recurse on a list, on both sides of a tree, or on a forest and
-its roses; partial applications of functions with lazy parameters, or of the
-constructor with the lazy field, that leave a lazy argument out; and constants.
-Bodies use integers at the edges of the small representation and beyond, strings
-with escapes and characters outside ASCII, records built, projected and updated,
-local functions that capture variables, partial applications of functions,
-constructors and primitives, applications to more arguments than a lambda takes,
-`%compare`, `%equal` and `%show`, and aborts by `%abort`, division by zero and
-slices out of range, including arguments of lazy parameters and fields that
-abort only when forced, and local partial applications of functions with lazy
-parameters, called later through their names. `main` is a record with a call of
-each top-level function whose result can be shown, so it never shows a lazy
-field.  Recursion is structural on values whose size the generator bounds, every
-definition has a budget of work, and an application lets at most one argument
-that holds a list or tree depend on local variables, so every program ends in
-well under a second.
-
-`crates/command-line/tests/generated.rs` runs generated programs under
-`mlisp run` and as native code with the leak check, and compares the output, the
-exit status and the abort message; a program that does not compile counts as a
-generator bug.  It runs 24 programs with seed 0 by default, and
-`MLISP_GENERATED_CASES` and `MLISP_GENERATED_SEED` choose others.  When
-`MLISP_MODEL` names the model's executable, the model also runs what
-`mlisp expand` prints for each program.  The `generate-kernel-programs` binary
-writes 40 programs with seed 0, and the flake's `model` check runs
-`differential.sh` on them after `tests/kernel/`.  The model reads the terms
-before `Lazy` elaboration and evaluates a lazy argument eagerly, so the programs
-for it use laziness without aborts or aborts without laziness, where eager
-evaluation cannot be observed; the Rust test without `MLISP_MODEL` uses both
-together.
-
-Generated programs found one disagreement, which is fixed: the interpreter
-overflowed its stack when it dropped a chain of thunks, closures or partial
-applications as long as the loop that built it, such as a lazy accumulator
-passed on through a hundred thousand tail calls, which native code runs.  The
-evaluator now releases those values with a work list, as it already did for
-constructed values.
-
-Programs that read a value of a recursive group before it was computed found
-more.  The resolver ordered a group's values by their references outside
-lambdas alone, so a value that called a function of its group could read a later
-value, or itself, before it was computed.  The interpreter aborted when the
-function read it, and native code with another message when it read it or when
-a closure or thunk captured it, so a closure that was never called aborted only
-natively.  The model stopped at an unbound name, and a value that referred to
-itself inside a lambda did not build natively.  A lambda under an annotation was
-a value rather than a function, so it could not call itself.  The resolver now
-orders and rejects values as [types](types.md#recursive-values) describes, and
-the model orders them the same way; `tests/kernel/group-order.mlisp`,
-`group-order-abort.mlisp` and `annotated-function.mlisp` and the
-`recursive-value` programs under `tests/types/` cover them.  The other aborts,
-division by zero, an index or slice out of a string's range, `%abort` and a
-call that no clause matches, have the same messages in all three, and the
-corpus test compares the abort messages of the native programs too.
 
 - **No `cargo xtask model`.** The flake check and the script take its place, and
   there is no `xtask` crate.
@@ -1027,203 +1237,6 @@ corpus test compares the abort messages of the native programs too.
   comparison are total by structural recursion.  The reader, the conversion to
   terms and printing are `partial` definitions, which proofs cannot unfold; they
   terminate on the finite input they are given.
-- **The typed kernel (L2).** `Model/Typed/` has the explicitly typed core:
-  integers, floats, strings, functions by clauses, data types, records, closed
-  or with a row variable, laziness, blocks as groups of recursive functions or
-  single values, type schemes with an instantiation at every use, literal
-  patterns, or-patterns whose alternatives bind nothing, the primitives on
-  integers, floats and strings, and comparisons at equality types.  It has the
-  typing relation, an executable checker with proofs that the checker is sound
-  and complete with respect to the relation, `infer_sound` and `infer_complete`,
-  and an erasure to the untyped terms that the evaluator runs, with examples
-  that run when the model is built.  `type_safety` proves that a well-typed term
-  over well-formed data types, run as its erasure in the untyped evaluator,
-  gives a value of its type, aborts or runs out of fuel, and never gets stuck,
-  polymorphic definitions included.  `HasType.substitute` proves that
-  substituting types for type variables preserves typing, up to renaming the
-  variables of inner definitions apart, and gives a term of the same erasure.  A
-  runtime environment holds a value of every instance of each scheme: since
-  erasure forgets types, the one value that a definition computes is a value of
-  each instance, and a function of a group runs, at each instance, clauses that
-  erase to the ones the group keeps.  The build fails if a proof uses anything
-  beyond Lean's standard axioms.  A float is a value of the type `%float`; the
-  proof needs of Lean's float operations only that they give floats, and of the
-  integer part only that it is an integer or an abort.  Syntax trees are values
-  of the kernel's data type `%tree`, and a quotation is a term that builds one,
-  so the core needs no form of its own for them (see certificate checking
-  below).  Modules need none either: a module is the record of its exports, and
-  `mlisp expand --typed` prints a module used as a value, a file's, a nested
-  block's or the kernel module's, with the records `%integer`, `%float` and
-  `%string` in it, as a record of its fields, which the core checks like any
-  other record.  The types that a module declares are not fields of its record
-  (see [kernel](#kernel)), and type members, which would need more than records,
-  are later work in [implementation](implementation.md#milestones).  This is L2
-  as [implementation](implementation.md#milestones) defines it: the typing
-  relation, the checker, the type safety proof, and certificate checking of
-  every test module, of which every module that `mlisp` accepts checks.  The
-  core still leaves out or-patterns whose alternatives bind names, quotations of
-  blocks of bindings and recursive groups with values that are not functions,
-  which no module of the corpus uses.
-- **Records with a row variable.** A record type that ends in a row variable,
-  `(%record (label type) ... rest)`, is a type of its own beside the closed
-  record type, and field access and update through it see the fields it names.
-  An instantiation gives a row variable the row it stands for as a record type,
-  closed or ending in a row variable of its own, or as a type variable, and
-  substitution merges the row's fields into the record's with `mergeFields`,
-  which sorts them by label and keeps each label once, the record's own field
-  winning.  Substitution sorts only where it replaces a row variable by a row,
-  so it is still the identity where it replaces nothing.  The substitution lemma
-  needs two facts of the merge, that it commutes with substitution and that it
-  is associative, and both follow from one lemma in `Model/Typed/Rows.lean`:
-  two lists sorted by label, each label greater than the one before, that find
-  the same field for every label are equal.  No value has a record type with a
-  row variable, as no value has a type variable as its type, so type safety
-  holds of such records through the substitution lemma alone: a function on
-  them runs at the instances that its uses give.  A record with a row variable
-  admits equality when its fields and its row variable do, so a scheme marks
-  the row variable, and a use must give it a row whose fields admit equality.
-  A row that names a label the record already has cannot change that field's
-  type, since the record's own field wins; inference never builds such a row,
-  as its rows have no label twice.
-- **Equality types.** Comparisons follow Standard ML.  A scheme marks the
-  variables whose instances must admit equality, as `(%equatable a)` in a
-  certificate; a definition is checked where its marked variables admit
-  equality, and a use must instantiate them at types that admit it.  Integers,
-  floats, strings, records with distinct labels whose fields admit equality, and
-  data types that admit equality at arguments that do, admit it; functions and
-  lazy values never do.  A data type admits equality when its constructors'
-  fields do, its parameters admitting it, and well-formed data
-  (`dataWellFormed`) requires that of every data type that claims it, and that
-  no two data types share a name.  `compare_admitted` proves that the
-  evaluator's structural order never gets stuck on two values of a type that
-  admits equality, which is what lets `%equal` and `%compare` at such types keep
-  `type_safety`.  A runtime environment holds, for each scheme, a value of every
-  instance that respects its marks, whichever type variables admit equality; no
-  value has a type variable as its type, so these never matter at runtime.
-- **Generalization and well-formed data.** The typing relation and the checker
-  let a definition generalize only type variables that are not free in its
-  context, as Hindley and Milner's system does.  Without the condition the
-  checker accepted a program that gets stuck: inside `f : a -> Integer`, whose
-  parameter `x` has the type `a`, a local `y = x` could claim a scheme that
-  generalizes `a` and be used as an integer, and `f "s"` added a string to an
-  integer.  Type safety also assumes that each constructor's fields mention only
-  its type's parameters (`dataWellFormed`); a field of another variable would
-  let a pattern give the value it binds any type.  Certificate checking checks
-  both: `checkGroups` enforces the condition, and a certificate whose data types
-  are not well formed fails. `mlisp expand --typed` gives every type variable a
-  spelling of its own, so a definition's generalized variables are named apart
-  from those its context fixes, the variables that a signature's rigid variables
-  stand for included.
-- **Certificate checking.** `mlisp expand --typed` prints a module's elaboration
-  after `Lazy` elaboration and inference: the parameter and result types of
-  every lambda, the scheme of every definition, and the instantiation of every
-  polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 75
-  modules, 58 check, every library module among them; `mlisp` rejects 17, the
-  corpus's error tests; and none is skipped.
-  `model/certificates.expected` lists the modules that are not checked, and the
-  check fails when the list changes, so coverage changes in review.
-  - A module that uses a quotation of a block of bindings, or-patterns whose
-    alternatives bind names, or a recursive group with a value that is not a
-    function, is skipped with the reason.  No module of the corpus does.
-  - A use of a function on records with a row variable is printed with the row
-    that the variable stands for there:
-    `(%at birthday (%record (name %string)))` in `tests/kernel/records`, where
-    `birthday` updates the `age` of any record that has one, and
-    `(%at greet (%record (born %integer)))` in `tests/types/rows`.  A row that
-    adds no fields to a row variable is printed as that variable, and an unbound
-    row variable as a type variable, as before.
-  - Comparisons are checked at every type: at a function or lazy type, at a data
-    type with such a field, or at a type variable that its scheme does not mark,
-    the certificate fails.  The reader computes which data types admit equality
-    from their declared constructors, as the greatest set whose fields admit
-    equality, and the checker checks the result.
-  - A module's body, the record of its exports, uses polymorphic values at type
-    variables that no scheme generalizes, and the module is checked where these
-    variables admit equality.
-  - Syntax trees are the data type `%tree` of the kernel's five constructors;
-    the reader declares it, and lists, when a certificate does not, and adds the
-    kernel's constructors that a certificate's declaration of one of them leaves
-    out, as a certificate declares only the constructors its module uses.
-  - Floats are a type of the core.  A certificate writes a float literal as the
-    shortest decimal that reads back to it, with a `-` in front when it is
-    negative, and the reader reads it as that float, in a term, a pattern or a
-    template; the float primitives are primitives of the core.  The checker so
-    checks a module's float computations as they run, and type safety covers
-    them, where the reader used to read a float as an abort.
-    `model/certificates.expected` did not change, since no module used float
-    patterns, the one use of floats that was skipped.
-  - A quotation is printed as `(%quote "template" splice ...)`, its template
-    written as a string with a placeholder `(%splice n)` for the tree of each
-    splice, and `(%spliceList n)` for a list of trees spliced among the items of
-    a group.  The reader reads it as the term that `Model/Typed/Quotation.lean`
-    builds: a function whose parameters receive the splices' trees, applied to
-    the splices, so that they are evaluated first, in order and once each, as in
-    the interpreter, with a body that builds the template's tree by applications
-    of the tree and list constructors.  The checker checks that term like any
-    other, so a splice that is not a tree fails, even one that no placeholder
-    refers to, and type safety covers it with no new case.  `HasType.quotation`
-    proves the typing rule this gives: where the tree and list constructors have
-    their kernel types, as the reader declares them, a quotation whose splices
-    are trees has the type `%tree` when every splice does.  A splice of a list
-    is a parameter of the type of lists of trees, and putting its trees among
-    other items needs the lists appended, which takes recursion that the
-    template's term does not have, so the model does not compute it: like
-    `%render`, the group aborts.  The checker still checks the splice against
-    the type of lists of trees.
-  - The model's trees leave out the hygiene scopes that the interpreter keeps on
-    names, so a tree of the model is the interpreter's tree without its scopes.
-    `%introduce`, which only changes scopes, is read as the function that gives
-    its tree as it is.  `%render`, which writes a tree as standard-surface text,
-    and `%location`, which gives where a tree starts in the source, are opaque,
-    functions of their types that abort, since the model's trees hold no
-    places.  Type safety then holds of the module with its trees without scopes
-    and its renderings and locations replaced by aborts.
-    The interpreter compares and shows a tree by its printed text, and the model
-    a constructed value by its constructors, so `%equal`, `%compare` and `%show`
-    on trees may give other results in the model; type safety does not depend on
-    which.  A template that holds a block of bindings, which the certificate
-    shows only by its position in the source, is skipped, since the model's
-    trees have no blocks.
-  - `mlisp expand --typed` prints a field of an earlier module's record, such as
-    `Stack.push`, as an assumed name, and a module's record used as a value, as
-    the prelude re-exports `Syntax`, as a record of such fields, each at its
-    instantiation.
-  - What is taken on trust: the schemes of values and module fields from earlier
-    modules are assumed, as `(%assume name scheme)`, and checked only where the
-    defining module's certificate is checked.  Every library module checks now,
-    so the schemes of the prelude's values, which most modules use, and those of
-    `standard/syntax`, which the prelude re-exports, are checked where they are
-    defined; that an assumption repeats the scheme its definition was checked
-    at is not checked, since each certificate is checked alone.  The reader,
-    which turns a quotation's template into the term that builds its tree, is
-    trusted like the rest of the reader.  Data types are declared with the
-    constructors the module uses, as inference read their declarations, and are
-    checked to be well formed but not against the source, so whether a data type
-    admits equality is decided from the constructors the certificate declares.
-    The skip rules decide what the model sees, and a skipped module proves
-    nothing.  Rows add nothing to this: the row at each use of a row variable is
-    printed and checked like any other instantiation.
-  - The definitions of a block are printed in the order of their dependencies,
-    signatures included, and functions that call each other form one recursive
-    group, which may be a different grouping from the one inference used; the
-    model's recursive groups allow polymorphic recursion, so a group that
-    inference checked still checks.
-- **Blocks.** The model splits a block into recursive groups as the resolver
-  does, at the forms that only matter to reading, and reads each group as a
-  block of its own inside the block of the group before it.  A group's values
-  come after its functions, in the order that the resolver computes them, which
-  the conversion from s-expressions finds the same way, from the names each
-  definition refers to: each round takes the first value whose needs are all
-  taken, where a value needs the values of its group that it refers to, inside
-  lambdas too, and those that the group's functions it refers to reach in turn.
-  A group whose values need themselves, which `mlisp` rejects, is an error of
-  the conversion.  A group's functions see each other and the values computed
-  before the function value was made, through a value that rebuilds the group's
-  functions on each call instead of a cyclic environment.  The interpreter's
-  functions see the values computed before the call instead, but every value
-  that a function reads is computed before any value that can reach the
-  function, so the two see the same values.
 
 ## Not started
 
