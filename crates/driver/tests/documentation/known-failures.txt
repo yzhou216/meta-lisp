@@ -26,7 +26,6 @@ prelude.md#overriding-the-prelude:4  fails  there is no Form module of shared fo
 notation.md#examples:4  fails  user code cannot reach kernel forms, so a %let in a user's template is not bound
 
 # Modules
-modules.md#files-are-modules:3  fails  a nested block that ends in bindings is rejected instead of being a module
 modules.md#a-complete-example:2  fails  record types with type members, and so signatures and sealing, are not implemented
 modules.md#a-complete-example:3  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
 modules.md#a-complete-example:4  fails  it imports queue and statistics, which fail above

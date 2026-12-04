@@ -341,6 +341,29 @@ main = (sumOfSquares 3 4, average [2, 4, 9])";
 }
 
 #[test]
+fn a_block_that_ends_in_a_binding_is_a_nested_module() {
+    let program = "Counting =
+  type Count = | Zero | Next Count
+  size Zero = 0
+  size (Next count) = 1 + size count
+  twice count = Next (Next count)
+  helper = 7
+  hide helper
+
+main = (Counting.size (Counting.twice (Counting.Next Counting.Zero)), Counting.helper)";
+    // A hidden name is not a field
+    assert_eq!(standard_error(program), "record-fields");
+    let program = "Counting =
+  type Count = | Zero | Next Count
+  size Zero = 0
+  size (Next count) = 1 + size count
+  twice count = Next (Next count)
+
+main = Counting.size (Counting.twice (Counting.Next Counting.Zero))";
+    assert_eq!(standard(program), "3");
+}
+
+#[test]
 fn where_takes_no_notation_or_other_steps() {
     // Notation applies to the text after it, and the body of `where` comes before it
     let fixity = "weighted a b c = a + b * c

@@ -10,10 +10,10 @@ use std::{ops::ControlFlow, sync::Arc};
 use imbl::Vector;
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_kernel::{
-    AliasDefinition, Binding, Clause, ConstructorDeclaration, ConstructorId, ConstructorInfo,
-    DataDeclaration, Expression, Fragment, Guard, Identifier, KernelConstructor, KernelForm,
-    Literal, MacroShape, ModuleId, Pattern, Resolution, Target, TypeId, TypeSyntax, TypeTarget,
-    VariableId,
+    AliasDefinition, Binding, BindingTable, Clause, ConstructorDeclaration, ConstructorId,
+    ConstructorInfo, DataDeclaration, Expression, Fragment, Guard, Identifier, KernelConstructor,
+    KernelForm, Literal, MacroShape, ModuleId, Pattern, Resolution, Target, TypeId, TypeSyntax,
+    TypeTarget, VariableId,
 };
 use meta_lisp_notation::parse_pieces;
 use meta_lisp_tree::{
@@ -94,12 +94,89 @@ pub(crate) struct Module<'loader> {
 enum BlockKind {
     /// A file, which may end in a binding
     File,
-    /// A block that ends in an expression
-    Expression,
+    /// An indented block, which may end in a binding and is then a nested module
+    Nested,
     /// The fragments and body of a `%let`, with the body's place in the source.  A step
     /// written after the body, as a `where` writes its bindings, could not apply to it, since
     /// notation applies only to the text after it.
     Let { body: Option<Span> },
+}
+
+/// The names that a block's lines define in one namespace, each once, in the order of their
+/// last definitions.
+fn latest(defined: &[Defined], values: bool) -> Vec<Symbol> {
+    let names: Vec<Symbol> = defined
+        .iter()
+        .filter_map(|defined| match (defined, values) {
+            (Defined::Value(name), true) | (Defined::Type(name), false) => Some(name.clone()),
+            _ => None,
+        })
+        .collect();
+    names
+        .iter()
+        .enumerate()
+        .filter(|(index, name)| !names[index + 1..].contains(name))
+        .map(|(_, name)| name.clone())
+        .collect()
+}
+
+/// The values that a block's lines define and that are still visible at its end, where names
+/// have `scopes`, with what each refers to.  They are what a file exports, and the fields of a
+/// block that ends in a binding.
+fn visible_values(
+    defined: &[Defined],
+    bindings: &BindingTable,
+    scopes: &ScopeSet,
+) -> Vec<(Symbol, Target)> {
+    latest(defined, true)
+        .into_iter()
+        .filter_map(|name| {
+            match bindings.resolve(&Identifier::new(name.clone(), scopes.clone(), None)) {
+                Resolution::Found(binding) if binding.target != Target::Hidden => {
+                    Some((name, binding.target.clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The types that a block's lines define and that are still visible at its end.
+fn visible_types(
+    defined: &[Defined],
+    bindings: &BindingTable,
+    scopes: &ScopeSet,
+) -> Vec<(Symbol, TypeTarget)> {
+    latest(defined, false)
+        .into_iter()
+        .filter_map(|name| {
+            match bindings.resolve_type(&Identifier::new(name.clone(), scopes.clone(), None)) {
+                Resolution::Found(binding) if !matches!(binding.target, TypeTarget::Hidden) => {
+                    Some((name, binding.target.clone()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The record of the values that a block leaves visible, which is the value of a block that
+/// ends in a binding.  Kernel forms and macros have no value, so the record leaves them out;
+/// opening the module still brings them in.  The record has no span, which tells it apart from
+/// one the program writes.
+fn bindings_record(values: &[(Symbol, Target)], scopes: &ScopeSet) -> Expression {
+    Expression::Record {
+        fields: values
+            .iter()
+            .filter(|(_, target)| !matches!(target, Target::Form(_) | Target::Macro { .. }))
+            .map(|(name, _)| {
+                let label = Identifier::new(name.clone(), ScopeSet::empty(), None);
+                let reference = Identifier::new(name.clone(), scopes.clone(), None);
+                (label, Expression::Name(reference))
+            })
+            .collect(),
+        span: None,
+    }
 }
 
 /// Whether a span starts after another in the same source.
@@ -317,69 +394,12 @@ impl Module<'_> {
             BlockKind::File,
         )?;
         let final_scopes = root.union(&steps.added);
-        let latest = |namespace_is_value: bool| -> Vec<Symbol> {
-            let names: Vec<Symbol> = steps
-                .defined
-                .iter()
-                .filter_map(|defined| match (defined, namespace_is_value) {
-                    (Defined::Value(name), true) | (Defined::Type(name), false) => {
-                        Some(name.clone())
-                    }
-                    _ => None,
-                })
-                .collect();
-            names
-                .iter()
-                .enumerate()
-                .filter(|(index, name)| !names[index + 1..].contains(name))
-                .map(|(_, name)| name.clone())
-                .collect()
-        };
-        let values: Vec<(Symbol, Target)> = latest(true)
-            .into_iter()
-            .filter_map(|name| {
-                match state.bindings.resolve(&Identifier::new(
-                    name.clone(),
-                    final_scopes.clone(),
-                    None,
-                )) {
-                    Resolution::Found(binding) if binding.target != Target::Hidden => {
-                        Some((name, binding.target.clone()))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
-        let types: Vec<(Symbol, TypeTarget)> = latest(false)
-            .into_iter()
-            .filter_map(|name| {
-                match state.bindings.resolve_type(&Identifier::new(
-                    name.clone(),
-                    final_scopes.clone(),
-                    None,
-                )) {
-                    Resolution::Found(binding) if !matches!(binding.target, TypeTarget::Hidden) => {
-                        Some((name, binding.target.clone()))
-                    }
-                    _ => None,
-                }
-            })
-            .collect();
+        let values = visible_values(&steps.defined, &state.bindings, &final_scopes);
+        let types = visible_types(&steps.defined, &state.bindings, &final_scopes);
         let ends_in_binding = steps.body.is_none();
-        let body = steps.body.unwrap_or_else(|| Expression::Record {
-            // Kernel forms have no value, so the record leaves them out; opening the module still brings
-            // them in
-            fields: values
-                .iter()
-                .filter(|(_, target)| !matches!(target, Target::Form(_) | Target::Macro { .. }))
-                .map(|(name, _)| {
-                    let label = Identifier::new(name.clone(), ScopeSet::empty(), None);
-                    let reference = Identifier::new(name.clone(), final_scopes.clone(), None);
-                    (label, Expression::Name(reference))
-                })
-                .collect(),
-            span: None,
-        });
+        let body = steps
+            .body
+            .unwrap_or_else(|| bindings_record(&values, &final_scopes));
         let expression = Expression::Let {
             fragments: steps.fragments.into(),
             body: Arc::new(body),
@@ -505,7 +525,7 @@ impl Module<'_> {
                             span: line.span.clone(),
                         });
                     }
-                    if is_last && kind != BlockKind::File {
+                    if is_last && matches!(kind, BlockKind::Let { .. }) {
                         return Err(error(
                             "block-ends-in-binding",
                             "this block ends in a binding, but a block must end in an expression",
@@ -1756,15 +1776,14 @@ impl Module<'_> {
                     vec![Source::of_block(block, syntax.scopes.clone())],
                     reading,
                     path,
-                    BlockKind::Expression,
+                    BlockKind::Nested,
                 )?;
-                let body = steps.body.ok_or_else(|| {
-                    error(
-                        "block-ends-in-binding",
-                        "this block has no final expression",
-                        span.as_ref(),
-                    )
-                })?;
+                // A block that ends in a binding is a nested module, the record of its bindings
+                let body = steps.body.unwrap_or_else(|| {
+                    let scopes = syntax.scopes.union(&steps.added);
+                    let values = visible_values(&steps.defined, &after.bindings, &scopes);
+                    bindings_record(&values, &scopes)
+                });
                 // A block that binds nothing, such as a right side on a line of its own, is
                 // the expression it ends with
                 let expression = if steps.fragments.is_empty() {

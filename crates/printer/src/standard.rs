@@ -29,9 +29,9 @@ use crate::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
-    cond, grouped, hole_count, is_arrow, local_open, opens_lisp_notation, operator, print_module,
-    spelling, target, unconvertible, without_empty_blocks, written_as_local_open, written_as_value,
-    written_as_where,
+    cond, grouped, hole_count, is_arrow, is_bindings_record, local_open, opens_lisp_notation,
+    operator, print_module, spelling, target, unconvertible, without_empty_blocks,
+    written_as_local_open, written_as_value, written_as_where,
 };
 
 /// Marker of the standard surface's line comments
@@ -945,6 +945,20 @@ impl Printer<'_> {
         indent: usize,
         comments: &[Comment],
     ) -> Outcome<Vec<String>> {
+        // A block that ends in a binding is a nested module, whose record no line wrote
+        if is_bindings_record(body) {
+            let origins = fragments
+                .iter()
+                .map(|fragment| Origin::of_fragment(self.source, fragment))
+                .collect::<Vec<_>>();
+            let placed = place(comments, &origins);
+            let (_, lines) =
+                self.binding_lines(fragments, &origins, &placed.leading, &placed.inner, indent)?;
+            return Ok(lines
+                .into_iter()
+                .chain(comment_lines(&placed.trailing))
+                .collect());
+        }
         let origins = fragments
             .iter()
             .map(|fragment| Origin::of_fragment(self.source, fragment))

@@ -79,7 +79,7 @@ have not been run, so this page records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 31 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 30 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -87,8 +87,7 @@ names with a reason.
 
 Besides the departures below, the known failures show these gaps: the prelude
 binds no `Standard`, `Lisp.Notation` or `Standard.Notation` and has no `List`
-module; templates repeat with `%each`, not `...`; a nested block that ends in
-bindings is rejected instead of being a module; the module that
+module; templates repeat with `%each`, not `...`; the module that
 `import "kernel"` returns has no record type, so `Kernel.%integer.add` does not
 type check, and binding it at the top of a file aborts with an internal error;
 user code cannot reach kernel forms such as `%let`, so a template of a program's
@@ -122,6 +121,13 @@ either; its examples are fragments that open a module the documents do not show.
 - **Steps keep their notation.** Each step in the expanded module records the
   notation in effect after it, and the module records the notation it starts in,
   so that conversion knows the fixities and comment markers at every point.
+- **A nested block that ends in a binding is a module.** As
+  [modules](modules.md#files-are-modules) describes, an indented block whose
+  last line is a binding evaluates to the record of the values it still binds at
+  its end, as a file does, where [kernel](kernel.md#the-block-rule) calls such a
+  block an error.  A data type it declares is not a type member, since record
+  types have none yet: its constructors are fields, but no importer can name the
+  type.
 - **A block that binds nothing is its expression.** A right side on lines of its
   own expands to the expression, not to a `%let` with no bindings.
 - **`%let` takes one fragment directly.** `(%let (%open Float) body)` is a let

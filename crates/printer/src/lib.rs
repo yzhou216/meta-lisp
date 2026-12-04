@@ -78,6 +78,12 @@ pub(crate) fn parts(module: &ExpandedModule) -> (Vec<Fragment>, Option<Expressio
     }
 }
 
+/// Whether an expression is the record that a block ending in a binding has as its value,
+/// which the expander builds without a span, so that no line of the block wrote it.
+pub(crate) fn is_bindings_record(expression: &Expression) -> bool {
+    matches!(expression, Expression::Record { span: None, .. })
+}
+
 /// The holes and parts of a mixfix operator name, when the name is one.
 pub(crate) fn operator(name: &str) -> Option<Vec<MixfixElement>> {
     mixfix_elements(name).map(|elements| elements.to_vec())
