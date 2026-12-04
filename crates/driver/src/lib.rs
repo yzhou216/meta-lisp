@@ -60,6 +60,9 @@ pub trait Sources: Sync {
     fn read(&self, path: &Path) -> Option<String>;
 }
 
+/// Where diagnostics place the modules of the bundled library, which have no file.
+const LIBRARY_SOURCES: &str = "<library>/";
+
 /// Library modules that ship inside the tool.
 const BUNDLED: &[(&str, &str)] = &[
     (
@@ -232,6 +235,14 @@ pub struct CompiledModule {
 
 /// The result of compiling one module, shared by everything that imports it.
 pub type Compiled = Result<Arc<CompiledModule>, Box<Diagnostic>>;
+
+/// A module that has been read, resolved and checked, but not run.
+#[derive(Debug)]
+pub struct CheckedModule {
+    pub expanded: ExpandedModule,
+    pub resolved: ResolvedModule,
+    pub types: ModuleTypes,
+}
 
 /// A module as a session keeps it for its importers, compiled from source or loaded from the
 /// cache.  Its exports hold the table its importers resolve against.
@@ -420,6 +431,35 @@ impl<'sources> Session<'sources> {
                     .map(|compilation| compilation.compiled)
             }
         }
+    }
+
+    /// Reads, expands, resolves and checks the module in a file without running it, as an
+    /// editor checks a file after each change.  The modules it imports are compiled and run as
+    /// usual, since reading it needs their notation and their macros.
+    pub fn check_file(&self, path: &Path) -> Outcome<CheckedModule> {
+        let (id, origin) = self.file_origin(path);
+        self.caching().from_source.insert(id.clone());
+        let source = self.read(&origin, None)?;
+        let starting = self.starting_for(&id, &origin)?;
+        self.checked(id, source, &starting)
+            .map(|checked| CheckedModule {
+                expanded: checked.expanded,
+                resolved: checked.resolved,
+                types: checked.types,
+            })
+    }
+
+    /// The name that diagnostics give the source file at a path: the path relative to the
+    /// project's root, or the whole path for a file outside the project.
+    pub fn source_name(&self, path: &Path) -> String {
+        self.display_path(&normalized(&self.root.join(path)))
+    }
+
+    /// The path of the source file that diagnostics give a name, the reverse of
+    /// [`Session::source_name`], or `None` for a module of the bundled library, which has no
+    /// file.
+    pub fn source_path(&self, name: &str) -> Option<PathBuf> {
+        (!name.starts_with(LIBRARY_SOURCES)).then(|| self.root.join(name))
     }
 
     /// Expands the module in a file without checking or evaluating it, as `mlisp expand` and
@@ -839,7 +879,7 @@ impl<'sources> Session<'sources> {
     fn read(&self, origin: &Origin, span: Option<Span>) -> Outcome<Arc<SourceFile>> {
         let (display, text) = match origin {
             Origin::Bundled(name) => (
-                format!("<library>/{name}.mlisp"),
+                format!("{LIBRARY_SOURCES}{name}.mlisp"),
                 bundled(name).map(str::to_owned),
             ),
             Origin::File(path) => (self.display_path(path), self.sources.read(path)),
