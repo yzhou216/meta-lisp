@@ -7,24 +7,24 @@ SPDX-License-Identifier: GPL-3.0-or-later
 # Implementation status
 
 The compiler and interpreter in `crates/` and the Lean model in `model/` meet
-every criterion of milestones M1, M3, L1, L2 and L3 of
+every criterion of milestones M1, M3, M6, L1, L2 and L3 of
 [implementation](implementation.md#milestones), and every criterion of M0, M2,
-M4, M5 and M6 but those that the table below names.  Every
-milestone also asks that its tests pass in continuous integration, which the
-repository does not have (see [testing](#testing)).  This page lists what works
-and every place where the code departs from the design documents.  Where it
-departs, the documents describe the target, and the entries below say what the
-code does today.
+M4 and M5 but those that the table below names.  Every milestone also asks that
+its tests pass in continuous integration, which the repository does not have,
+though `nix flake check` runs on x86-64 and AArch64 runners outside it (see
+[testing](#testing)).  This page lists what works and every place where the code
+departs from the design documents.  Where it departs, the documents describe the
+target, and the entries below say what the code does today.
 
 | Milestone | Criteria that are not met |
 |---|---|
-| M0 | `tests/kernel/even-odd.mlisp` makes a million mutually recursive tail calls in the interpreter rather than ten million, since the interpreter's debug build would take minutes over ten million; the native tests make ten million.  No test reads back what `mlisp expand` prints for every file under `tests/`: the model reads it back for the programs under `tests/kernel/` |
+| M0 | What `mlisp expand` prints for 13 of the 55 files under `tests/` that expand does not read back to the same kernel terms in the kernel's starting scope: the 6 that define macros, whose `%macro` steps print the form as it was written, and the 7 that open a module through the standard surface's `import` or the prelude's `Float`, which the kernel's scope does not bind (see [tests](#tests)) |
 | M1 | None |
 | M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows.  `mlisp types` prints the row variable of `greet` as `a`, not `rest` (see [types and evaluation](#types-and-evaluation)) |
 | M3 | None |
 | M4 | `mlisp convert` refuses 28 of the 55 files under `tests/` that expand: the kernel programs, whose raw kernel forms neither surface writes, and the programs that define or call macros or syntax rules of their own (see [surface conversion](#surface-conversion-and-formatting)).  No test converts the files under `tests/`, and the property test of conversion is not the one per syntax rule with 10,000 cases that the milestone asks for (see [testing](#testing)) |
 | M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
-| M6 | Nothing records a run of the native tests on AArch64, so ten million tail calls in a constant stack are shown on x86-64 alone |
+| M6 | None |
 | L1, L2, L3 | None |
 
 ## What works
@@ -80,6 +80,34 @@ a child process.
 `nix flake check` builds the tool, runs the tests, the model's checks and each
 fuzz target over its seed corpus, and checks clippy, REUSE, formatting, and that
 groff and mandoc read the manual pages without a warning.
+
+`tests/kernel/even-odd.mlisp` makes a chain of ten million mutually recursive
+tail calls.  The interpreter's continuation is a list of frames on the heap that
+knows its length, and a test in `crates/driver/src/tests.rs` checks that the
+chain's continuation never holds more frames than that of a chain of ten, which
+is 5, while that of a recursion that is not a tail call holds a frame for each
+call.  An optimized build, as `nix flake check` makes, runs the ten million
+calls in the corpus and in that test, in about 16 seconds each on the
+development machine.  A debug build, whose interpreter is several times slower,
+leaves the file out of the corpus and runs the test with a chain of 100,000.
+`crates/driver/src/tests/expansions.rs` reads every file under `tests/` that
+expands, 55 of the 64, as milestone M0 asks.  The tokens and comments that the
+lexer finds in each stretch of a file that the reader read, with the token rules
+of that stretch, give the stretch back, and so do those of the text between
+stretches, read with the rules of the stretch after it, as the language server
+reads it; this is the check of the reader fuzz targets, made with the token
+rules that each part of a file is read with.  What `mlisp expand` prints for a
+file then reads back, as a module that starts in the kernel's scope at the
+file's place, to the same kernel terms for 42 of the 55 files.  The test lists
+the other 13 and fails when one of them reads back.  The 6 that define macros
+print each definition as its `%macro` step, the form as it was written, which
+can hold a body on lines of its own as `(%block at n)`, and then as the hidden
+function `%macro:name`, which reading the step defines a second time.  The 7
+that open a module through the standard surface's `import` or the prelude's
+`Float` print those names, which the kernel's starting scope does not bind.
+`mlisp expand` prints a quote with each unquote where it was, and a clause whose
+one pattern is a group without the parentheses around it that the reader drops,
+so that both read back as printed.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
@@ -280,9 +308,14 @@ of its own, which `mlisp build` compiles to an object file cached under
 the one crate that uses `unsafe`.  Every function uses the calling convention
 `tailcc i64 (i64 self, i64 x0, ..., i64 x5)`.  The tests in
 `crates/command-line/tests/native.rs` build programs and compare them with the
-interpreter, check that no object is alive at exit, run ten million mutually
-recursive tail calls in constant memory and a million-element list natively, and
-check that a second build compiles no module whose code did not change.
+interpreter, check that no object is alive at exit, run
+`tests/kernel/even-odd.mlisp` with a chain of a hundred million mutually
+recursive tail calls, more than the runtime's stack of 1 GiB could hold if each
+call kept the 16 bytes that a call keeps at the least on x86-64 and AArch64, ten
+million such calls in the standard surface and a million-element list natively,
+and check that a second build compiles no module whose code did not change.  In
+an optimized build the corpus also runs `even-odd.mlisp` natively with its ten
+million calls.
 `crates/driver/src/tests/intermediate.rs` compares with golden files the IR of a
 saturated call, a partial application, a decision tree, a thunk and its force, a
 call within a recursive group, and the symbols of two modules.
@@ -1281,8 +1314,10 @@ query framework and parses nothing incrementally.
   names another; the Nix package installs the library in its `lib` directory
   and sets `MLISP_CLANG`.  It links with `clang -lm -lpthread -ldl`, for the
   GNU/Linux and macOS targets that
-  [implementation](implementation.md#symbols-and-separate-compilation) names,
-  but nothing records a run on macOS.
+  [implementation](implementation.md#symbols-and-separate-compilation) names.
+  The native tests run on AArch64 GNU/Linux and AArch64 Darwin as well as on
+  x86-64 GNU/Linux, and nothing records a run on x86-64 Darwin (see
+  [testing](#testing)).
 
 ### Kernel model
 
@@ -1346,12 +1381,21 @@ query framework and parses nothing incrementally.
   for 10,000 cases per rule.  The one property test is the conversion of random
   Lisp programs that [surface conversion](#surface-conversion-and-formatting)
   describes.  That reading any text gives it back from its tokens is checked by
-  the fuzz targets instead (see [tests](#tests)).
+  the fuzz targets instead, and on every file under `tests/` that expands by
+  `expansions.rs` (see [tests](#tests)).
 - **No continuous integration.** The milestones, and
   [implementation](implementation.md#calls) for native tail calls on every
   target, assume continuous integration, which the repository does not have.
-  `nix flake check` runs the tests when someone runs it, and long fuzzing runs
-  on a runner of its own.
+  `nix flake check` runs the tests when someone runs it: on the development
+  machine, an x86-64 GNU/Linux one, and on GitHub-hosted runners for AArch64
+  GNU/Linux (`ubuntu-24.04-arm`) and AArch64 Darwin (`macos-latest`), in a
+  runner sandbox that the project owner keeps outside this repository, with the
+  results of its runs.  The check builds with optimizations and runs the native
+  tests, so `even-odd.mlisp` makes its ten million tail calls natively, and a
+  hundred million in `native.rs`, on x86-64 and on AArch64.  No runner builds
+  for x86-64 Darwin, the fourth of the targets that
+  [implementation](implementation.md#symbols-and-separate-compilation) names.
+  Long fuzzing runs on a runner of its own.
 
 ## Not started
 
