@@ -84,7 +84,7 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 8 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 6 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -100,16 +100,36 @@ that open a module the documents do not show.
 
 ### Kernel
 
-- **Templates produce kernel terms.** The shared form tree and the `Form` module
-  from [surfaces](surfaces.md#the-shared-form-tree) do not exist yet.  Templates
-  build kernel forms directly, so surface conversion and formatting work on
-  kernel terms and the source around them (see below).  The one named form is
+- **Templates produce kernel terms.** The shared form tree of
+  [surfaces](surfaces.md#the-shared-form-tree) does not exist yet.  The
+  prelude's templates build kernel forms directly, so surface conversion and
+  formatting work on kernel terms and the source around them (see below).  The
+  one named form is
   `type`, which the prelude binds to `%data` with `%alias`: a data declaration
   in either surface is `(type (Name parameter ...) constructor ...)`, so a macro
   can recognize it by its head with `Context.sameBinding`.  The header is a
   group even without parameters, `(type (Color) Red Green)`, where the table in
   [macros](macros.md#the-syntax-type) shows `(type Color Red Green)`, since
   `%data` reads a name followed by a group as a name and its parameters.
+- **A `Form` module for programs' rules.** The standard notation binds
+  `Form = %import "standard/form"`, which both surfaces see and a program's
+  templates use, as
+  `Form.lambda (Form.clause patterns body)` does.  The forms with the shapes of
+  kernel forms are aliases of them: `lambda`, `signature`, `annotate`,
+  `record`, `field`, `update`, `list`, `open`, `hide`, `alias`, `fixity`,
+  `import`, `syntax`, `quote` and `unquote`.  `clause`, `define`, `block`,
+  `where`, `localOpen`, `type`, `constructor` and `typeAlias` are macros that
+  expand to kernel forms.  A template splices what a repeated hole matched, as
+  [notation](notation.md#templates) says, so a form takes the parts of a
+  repetition in sequence, as `(Form.clause pattern ... body)` does, and
+  `Form.clause` takes no guard, since a guard and a pattern cannot be told apart
+  in sequence.  `destructure` and `macro` do not exist.  The expander resolves
+  a qualified head such as `Form.clause` to the form or macro that the module
+  exports, and expands a macro call where `%lambda` expects a clause.  A line
+  that uses a program's rule is kept as written when formatting, which the
+  expander records by the rule's introduction scope on the line's names before
+  expansion, since a rule that builds shared forms leaves none of its names in
+  the kernel terms.
 - **`%list` is a form.** `(%list a b c)` builds a list in expressions and
   patterns.  The design has `Form.list`.
 - **`%define` has a function shape.**
@@ -785,8 +805,8 @@ constructed values.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 61
-  modules, 48 check, every library module among them; `mlisp` rejects 13, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 62
+  modules, 49 check, every library module among them; `mlisp` rejects 13, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.

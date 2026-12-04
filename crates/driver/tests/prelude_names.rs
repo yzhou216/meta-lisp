@@ -61,7 +61,7 @@ const ALLOWED: &[Allowed] = &[
         reason: "the piece notation of %syntax, which the kernel reads with a fixed grammar",
     },
     Allowed {
-        literals: &["type", "name", "integer", "group"],
+        literals: &["type", "name", "integer", "group", "block"],
         place: Some("notation"),
         reason: "categories of the holes of %syntax, which the kernel defines",
     },
@@ -77,7 +77,15 @@ const ALLOWED: &[Allowed] = &[
         reason: "the associativities that %fixity takes",
     },
     Allowed {
-        literals: &["alias", "let", "macro", "type"],
+        literals: &[
+            "alias",
+            "clause",
+            "constructor",
+            "field",
+            "let",
+            "macro",
+            "type",
+        ],
         place: Some("expander"),
         reason: "the alias kind of %token, and labels of the paths that name scopes, which \
                  never meet a program's names",
@@ -223,7 +231,16 @@ const ALLOWED: &[Allowed] = &[
     },
     // Names in generated code
     Allowed {
-        literals: &["pair", "integer", "float", "text", "record", "match"],
+        literals: &[
+            "pair",
+            "integer",
+            "float",
+            "text",
+            "record",
+            "match",
+            "constructor",
+            "field",
+        ],
         place: Some("code-generation"),
         reason: "names of LLVM values and labels",
     },

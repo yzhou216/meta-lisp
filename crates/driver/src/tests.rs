@@ -1281,6 +1281,7 @@ fn the_library_formats() {
         ("standard/packages", Surface::Standard),
         ("standard/float", Surface::Standard),
         ("standard/syntax", Surface::Standard),
+        ("standard/form", Surface::Standard),
         ("lisp/variadic", Surface::Standard),
         ("lisp/notation", Surface::Lisp),
         ("lisp/lisp", Surface::Lisp),

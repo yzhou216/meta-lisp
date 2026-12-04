@@ -121,3 +121,7 @@ syntax binding "macro" macroName:name parameters:pattern+ ":" result:type "=" bo
 syntax binding "open" module:expression = %open module
 syntax binding "hide" targets:group+ = %hide targets
 syntax binding "alias" newName:name existingName:name = %alias newName existingName
+
+-- The shared forms, which a template of a program's own rule can build, as the templates of the
+-- rules above build kernel forms.  `import` is the prelude's, so this line is a kernel form.
+(%define Form (%import "standard/form"))

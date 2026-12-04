@@ -1,0 +1,150 @@
+(%token comment "--")
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: LGPL-3.0-or-later
+
+-- The shared forms that templates build, which the prelude binds to `Form`, so that a rule of a
+-- program can build what the prelude's rules build, as `Form.lambda (Form.clause patterns body)`
+-- does.  A form with the shape of a kernel form is that form, and each of the others is a macro
+-- that expands to kernel forms.  A template splices what a repeated hole matched, so a form
+-- takes the parts of a repetition in sequence: `(Form.clause pattern ... body)`.  The prelude
+-- imports this module, so it starts in the kernel's starting scope and is written in kernel
+-- forms.  Parentheses around one expression only group it there, so a quotation builds a group
+-- that may hold one item with `%group`.
+
+-- Trees and lists of trees, by the names that a macro's parameters are read by
+(%alias (Syntax) %tree)
+(%alias (List element) (%list element))
+
+-- Forms with the shapes of kernel forms
+(%alias lambda %lambda)
+(%alias signature %signature)
+(%alias annotate %annotate)
+(%alias record %record)
+(%alias field %field)
+(%alias update %update)
+(%alias list %list)
+(%alias open %open)
+(%alias hide %hide)
+(%alias alias %alias)
+(%alias fixity %fixity)
+(%alias import %import)
+(%alias syntax %syntax)
+(%alias quote %quote)
+(%alias unquote %unquote)
+
+-- The parts before the last, and the last
+(%define split
+  (%lambda
+    (%clause ((%cons last %nil)) (%record (before %nil) (last last)))
+    (%clause ((%cons first rest))
+      ((%lambda
+         (%clause (later)
+           (%record (before (%cons first (%field later before))) (last (%field later last)))))
+       (split rest)))
+    (%clause (%nil) (%abort "a form needs at least one part"))))
+
+-- The names at the start of a list of trees, and the trees after them
+(%define named
+  (%lambda
+    (%clause ((%cons (%as name (%name _)) rest))
+      ((%lambda
+         (%clause (later)
+           (%record (names (%cons name (%field later names))) (rest (%field later rest)))))
+       (named rest)))
+    (%clause (others) (%record (names %nil) (rest others)))))
+
+-- A constructor as `%data` declares it: its name alone, or its name and field types in a group
+(%define declared
+  (%lambda
+    (%clause ((%cons name %nil)) name)
+    (%clause (parts) (%group parts))))
+
+-- The constructor that a call `(Form.constructor name field ...)` declares
+(%define constructed
+  (%lambda
+    (%clause ((%group (%cons _ parts))) (declared parts))
+    (%clause (other) other)))
+
+(%define each
+  (%lambda
+    (%clause (change %nil) %nil)
+    (%clause (change (%cons first rest)) (%cons (change first) (each change rest)))))
+
+-- `(clause pattern ... body)`: a clause of a lambda
+(%macro clause
+  (%lambda
+    (%clause ((%annotate parts (List Syntax)))
+      ((%lambda
+         (%clause (parted)
+           (%quote
+             (%clause
+               (%unquote (%group (%field parted before)))
+               (%unquote (%annotate (%field parted last) Syntax))))))
+       (split parts)))))
+
+-- `(define name clause)`: a function by one clause, which the block rule merges with the clauses
+-- of the same name on the lines after it
+(%macro define
+  (%lambda
+    (%clause ((%annotate name Syntax) (%annotate clause Syntax))
+      (%quote
+        (%define (%unquote (%annotate name Syntax)) (%lambda (%unquote (%annotate clause Syntax))))))))
+
+-- `(block line ... last)`: bindings, then the expression that uses them
+(%macro block
+  (%lambda
+    (%clause ((%annotate lines (List Syntax)))
+      ((%lambda
+         (%clause (parted)
+           (%quote
+             (%let
+               (%unquote (%group (%field parted before)))
+               (%unquote (%annotate (%field parted last) Syntax))))))
+       (split lines)))))
+
+-- `(where body binding ...)`: the body, then the bindings it uses
+(%macro where
+  (%lambda
+    (%clause ((%annotate body Syntax) (%annotate bindings (List Syntax)))
+      (%quote (%let (%unquote (%group bindings)) (%unquote (%annotate body Syntax)))))))
+
+-- `(localOpen module body)`: the body with the module's names in scope
+(%macro localOpen
+  (%lambda
+    (%clause ((%annotate module Syntax) (%annotate body Syntax))
+      (%quote
+        (%let (%open (%unquote (%annotate module Syntax))) (%unquote (%annotate body Syntax)))))))
+
+-- `(type name parameter ... constructor ...)`: a data type, each of whose constructors is a
+-- `(Form.constructor name field ...)`
+(%macro type
+  (%lambda
+    (%clause ((%annotate name Syntax) (%annotate parts (List Syntax)))
+      ((%lambda
+         (%clause (header)
+           (%quote
+             (%data
+               (%unquote (%annotate name Syntax))
+               (%unquote (%group (%field header names)))
+               (%unquote (%annotate (each constructed (%field header rest)) (List Syntax)))))))
+       (named parts)))))
+
+-- `(constructor name field ...)`: a constructor of a data type
+(%macro constructor
+  (%lambda (%clause ((%annotate parts (List Syntax))) (declared parts))))
+
+-- `(typeAlias name parameter ... type)`: another name for a type
+(%macro typeAlias
+  (%lambda
+    (%clause ((%annotate name Syntax) (%annotate parts (List Syntax)))
+      ((%lambda
+         (%clause (parted)
+           (%quote
+             (%alias
+               ((%unquote (%annotate name Syntax))
+                 (%unquote (%annotate (%field parted before) (List Syntax))))
+               (%unquote (%annotate (%field parted last) Syntax))))))
+       (split parts)))))
+
+(%hide split named declared constructed each)

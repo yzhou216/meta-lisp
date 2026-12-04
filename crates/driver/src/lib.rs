@@ -87,6 +87,10 @@ const BUNDLED: &[(&str, &str)] = &[
         include_str!("../../../library/standard/syntax.mlisp"),
     ),
     (
+        "standard/form",
+        include_str!("../../../library/standard/form.mlisp"),
+    ),
+    (
         "standard/symbols",
         include_str!("../../../library/standard/symbols.mlisp"),
     ),
