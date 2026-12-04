@@ -984,6 +984,15 @@ pub fn convert(module: &ExpandedModule, surface: Surface) -> Outcome<String> {
     })
 }
 
+/// The text of every comment of a module, without its marker, in order, each read with the
+/// comment markers in effect at the top level where it is.  A conversion writes each of them
+/// again, with the target surface's marker.
+pub fn comments(module: &ExpandedModule) -> Outcome<Vec<String>> {
+    let (fragments, _) = parts(module);
+    module_comments(module, &fragments)
+        .map(|found| found.into_iter().map(|comment| comment.body).collect())
+}
+
 /// Whether a step only tells the reader how the source writes comments: a `%token comment`
 /// rule, or a `%hide` of one.  The printers write each comment with the target surface's
 /// marker, so a conversion leaves such a step out.
