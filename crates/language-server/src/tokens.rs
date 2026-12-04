@@ -214,11 +214,14 @@ pub(crate) fn regions(
                     notation,
                 })
             });
-    notation_at.fold(Vec::new(), |regions: Vec<Region>, region| {
-        match regions.last() {
-            Some(last) if Arc::ptr_eq(&last.notation, &region.notation) => regions,
-            _ => regions.into_iter().chain([region]).collect(),
+    notation_at.fold(Vec::new(), |mut regions: Vec<Region>, region| {
+        if regions
+            .last()
+            .is_none_or(|last| !Arc::ptr_eq(&last.notation, &region.notation))
+        {
+            regions.push(region);
         }
+        regions
     })
 }
 
@@ -258,11 +261,16 @@ pub(crate) fn moved_regions(regions: &[Region], change: &Change) -> Vec<Region> 
     before
         .chain(rest)
         .chain(after)
-        .fold(Vec::new(), |regions: Vec<Region>, region| {
+        .fold(Vec::new(), |mut regions: Vec<Region>, region| {
             // Of regions that now start together, the later one applies
-            let start = region.start;
-            let kept = regions.into_iter().filter(|kept| kept.start < start);
-            kept.chain([region]).collect()
+            while regions
+                .last()
+                .is_some_and(|last| last.start >= region.start)
+            {
+                regions.pop();
+            }
+            regions.push(region);
+            regions
         })
 }
 
@@ -398,14 +406,10 @@ fn lexed(
         Some(found)
     })
     .collect::<Vec<_>>();
-    pieces.into_iter().fold(
-        (Vec::new(), Vec::new()),
-        |(tokens, comments), (more, others)| {
-            (
-                tokens.into_iter().chain(more).collect(),
-                comments.into_iter().chain(others).collect(),
-            )
-        },
+    let (tokens, comments): (Vec<_>, Vec<_>) = pieces.into_iter().unzip();
+    (
+        tokens.into_iter().flatten().collect(),
+        comments.into_iter().flatten().collect(),
     )
 }
 
@@ -477,12 +481,15 @@ fn without_overlaps(tokens: Vec<Classified>) -> Vec<Classified> {
         sorted.sort_by_key(|token| (token.start, token.end));
         sorted
     };
-    sorted
-        .into_iter()
-        .fold(Vec::new(), |kept, token| match kept.last() {
-            Some(last) if last.end > token.start => kept,
-            _ => kept.into_iter().chain([token]).collect(),
-        })
+    sorted.into_iter().fold(Vec::new(), |mut kept, token| {
+        if kept
+            .last()
+            .is_none_or(|last: &Classified| last.end <= token.start)
+        {
+            kept.push(token);
+        }
+        kept
+    })
 }
 
 /// The tokens of a version that did not check: comments, strings and numbers read afresh with
@@ -510,9 +517,12 @@ pub(crate) fn unchecked(
             })
         })
         .filter(|token| {
-            !fresh
-                .iter()
-                .any(|other| other.start < token.end && token.start < other.end)
+            // The fresh tokens are in order and do not overlap, so only the last one that
+            // starts before this token ends can overlap it
+            let before_end = fresh.partition_point(|other| other.start < token.end);
+            !before_end
+                .checked_sub(1)
+                .is_some_and(|index| fresh[index].end > token.start)
         })
         .collect::<Vec<_>>();
     without_overlaps(fresh.into_iter().chain(kept).collect())

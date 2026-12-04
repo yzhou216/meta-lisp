@@ -482,21 +482,12 @@ impl Completion {
             .iter()
             .filter(|(bound_at, _)| bound_at.is_none_or(|offset| offset < at))
             .map(|(_, candidate)| candidate);
-        let (kept, _) = locals.chain(names).fold(
-            (Vec::new(), HashSet::new()),
-            |(kept, seen): (Vec<Candidate>, HashSet<(Symbol, bool)>), candidate| {
-                let key = (candidate.name.clone(), candidate.is_type);
-                if seen.contains(&key) {
-                    (kept, seen)
-                } else {
-                    (
-                        kept.into_iter().chain([candidate.clone()]).collect(),
-                        seen.into_iter().chain([key]).collect(),
-                    )
-                }
-            },
-        );
-        kept
+        let mut seen = HashSet::new();
+        locals
+            .chain(names)
+            .filter(|candidate| seen.insert((candidate.name.clone(), candidate.is_type)))
+            .cloned()
+            .collect()
     }
 }
 
