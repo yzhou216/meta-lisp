@@ -120,9 +120,20 @@ mod tests {
 
     #[test]
     fn paths_and_uris_convert_both_ways() {
-        let path = Path::new("/home/user/a program/main.mlisp");
+        // An absolute path as each platform writes one, with a space that the URI escapes
+        let (path, written) = if cfg!(windows) {
+            (
+                Path::new(r"C:\Users\user\a program\main.mlisp"),
+                "file:///C:/Users/user/a%20program/main.mlisp",
+            )
+        } else {
+            (
+                Path::new("/home/user/a program/main.mlisp"),
+                "file:///home/user/a%20program/main.mlisp",
+            )
+        };
         let uri = uri_of(path).expect("an absolute path has a URI");
-        assert_eq!(uri.as_str(), "file:///home/user/a%20program/main.mlisp");
+        assert_eq!(uri.as_str(), written);
         assert_eq!(path_of(&uri).as_deref(), Some(path));
         let untitled = "untitled:Untitled-1".parse().expect("the URI parses");
         assert_eq!(path_of(&untitled), None);
