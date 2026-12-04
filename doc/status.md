@@ -114,10 +114,11 @@ proportion to their length.  A deeply nested tree takes about 10 KB of stack for
 each level in a release build, most of it in the expander and the type checker,
 so the sum and the list of 50,000 terms peak above 500 MB, and a sum of 100,000
 terms at 980 MB, close to the 1 GiB of the tool's thread.  `nesting.rs` checks
-that 5,000 nested Lisp macro calls, a sum of 60,000 terms and an `else if` chain
-of 1,200 branches each run within 8 seconds, where the code before took about 12
-seconds for each; debug builds, which run ten times slower, leave these three
-tests out.
+that 5,000 nested Lisp macro calls and a sum of 60,000 terms each run within 8
+seconds, where the code before took about 12 seconds for each, and that an
+`else if` chain of 1,200 branches runs within 40, since the change that made it
+quick only divided its time by four; debug builds, which run ten times slower,
+leave these timed tests out.
 
 The benchmarks in `crates/driver/benches/front-end.rs` ran with
 `cargo bench --package meta-lisp-driver` on 2026-12-04, on a laptop with an
@@ -139,13 +140,89 @@ before and after the changes above:
 
 The check with a warm cache varied most: eight runs of `mlisp check` on the same
 project, alternating the two builds, took at best 2.43 seconds before and 2.42
-after.  A check against a warm cache takes nearly as long as one against an
-empty cache.  Checking one large module also takes time that grows with the
-square of its size: the benchmarks' generated file of 2,500 lines takes 1.5
-seconds to check, of 5,000 lines 7 and of 10,000 lines 26, where reading and
-expanding the largest takes under a second.  Most of that time goes to the
-environments of the evaluator, which makes a recursive group's environment
-again, with every member, at each call of a member.
+after.
+
+A check against a warm cache then took nearly as long as one against an empty
+cache, and checking one large module took time that grew with the square of its
+size.  A profile of the warm check put 86 percent of its time in joining binding
+tables.  The table that a module's importers resolve against joins the own
+tables of every module it includes, and each module joined them all again, so a
+project of n modules joined about n² tables, and every module that started in
+the standard prelude made that starting scope again.  A module now starts from
+the table of the module whose included modules begin its own list, a session
+makes each starting scope of several modules once, and joining two tables adds
+the names of the smaller to the larger.  A module's top level is one recursive
+group, and each call of one of its functions made the group's whole environment
+again.  An instance of a group now binds each of its definitions to its place in
+the group once, and the environment of a call adds only the instance, through
+which a variable bound to a place is looked up when it is used; a function still
+sees only the values of its group computed before the call.  With that quick,
+smaller costs that grew with the square of a module's size or faster came to the
+front.  The resolver looked through every name in scope for the mixfix name that
+a pattern name begins, and binding tables now index those names by their first
+part.  The resolver and the type checker ordered a group's definitions by
+scanning all of them in each round, and now count what each definition still
+needs, with Tarjan's algorithm for the type checker's components, which gives
+the order they had before.  The expander copied the list of a module's bindings
+at each binding and compared each definition with every later one to find the
+names a module exports, and the type checker copied the fields of a module's
+record at each field; each is linear now.  On 2026-12-04, with release builds,
+`mlisp` took this user time and peak memory before and after these changes, the
+best of three runs, at a load average between 1 and 6:
+
+| Command | Before | After |
+|---|---|---|
+| `check` of the benchmarks' generated file of 2,500 lines | 0.71 s, 52 MB | 0.12 s, 50 MB |
+| `check` of the same file of 5,000 lines | 2.74 s, 74 MB | 0.19 s, 72 MB |
+| `check` of the same file of 10,000 lines | 17.2 s, 112 MB | 0.63 s, 111 MB |
+| `check` of the same file of 20,000 lines | not run | 1.23 s, 182 MB |
+| `check` of the benchmarks' project of 100 modules, empty cache | 2.07 s, 614 MB | 0.43 s, 526 MB |
+| `check` of the same project, warm cache | 2.41 s, 228 MB | 0.13 s, 140 MB |
+| `check` of a project of 200 such modules, empty cache | 11.9 s, 1.88 GB | 1.32 s, 1.59 GB |
+| `check` of the same project, warm cache | 11.2 s, 637 MB | 0.33 s, 350 MB |
+| `run` of `main = 1 + 2`, empty cache | 103 ms | 70 ms |
+| `run` of `main = 1 + 2`, warm cache | 48 ms | 30 ms |
+
+The two `run` lines are the mean processor time of 10 and 30 runs.  The checks
+with an empty cache vary most, since they compile modules in parallel: earlier
+runs of the old build took 2.9 and 3.6 seconds for the 100 modules.  Checking
+a large module still takes a little more than twice as long for twice as many
+lines, a growth spread over every stage, and type checking grows a little faster
+than the rest.  With a warm cache, a small program still loads the bundled
+library from the cache, decoding its files, running its code and making its
+tables.  The Lisp layer, which `standard/packages` imports, takes about 7.5 ms
+of the 30, measured by leaving that import out, and a program with
+`prelude = "none"` takes 9 ms.  A warm cache cannot leave the Lisp layer out
+while the packages' code needs its value and a cached module's key names every
+module that its expansion imported; that would need modules that load only when
+something uses them.
+
+The benchmarks ran again on 2026-12-04, at a load average of about 2, with one
+more that checks the generated file of 10,000 lines.  Their medians before and
+after these changes:
+
+| Benchmark | Before | After |
+|---|---|---|
+| Read and expand 10,000 lines of the standard surface | 0.77 s | 0.29 s |
+| Read and expand 10,000 lines of the Lisp surface | 1.44 s | 0.57 s |
+| Check 10,000 lines of the standard surface | 19.7 s | 0.60 s |
+| Check 100 modules with an empty cache | 3.14 s | 0.56 s |
+| Check 100 modules with a warm interface cache | 3.06 s | 0.13 s |
+| Compile a sum of 10,000 terms | 84 ms | 86 ms |
+| Compile a `∷` list of 10,000 elements | 156 ms | 165 ms |
+| Compile 10,000 nested parentheses | 19 ms | 17 ms |
+| Compile an `else if` chain of 250 branches | 194 ms | 144 ms |
+| Compile 1,000 nested Lisp macro calls | 176 ms | 94 ms |
+
+Two more runs of the list benchmark, alternating the builds at a load average
+under 2, gave 155 and 153 ms before and 163 and 156 ms after, so the list is 3
+to 6 percent slower, most likely because an environment of the evaluator now
+holds two maps, which each step of the machine copies.  Tests that do not depend
+on time keep these changes: the evaluator's check that every call of a group of
+10,000 functions shares one set of bindings, and the driver's that a warm check
+of a chain of 30 modules compiles only the file it names and starts each module
+from the table of the one before.  `nesting.rs` also runs a generated module of
+10,000 lines within 8 seconds, which took 14 before and takes half a second.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
