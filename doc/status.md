@@ -84,7 +84,7 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 14 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 12 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -92,10 +92,9 @@ names with a reason.
 
 Besides the departures below, the known failures show these gaps: templates
 repeat with `%each`, not `...`; user code cannot reach kernel forms such as
-`%let`, so a template of a program's own that uses one does not resolve; and
-the Lisp layer's `'` and `,` do not exist.  `open M only name ...` is not
-implemented either; its examples are fragments that open a module the documents
-do not show.
+`%let`, so a template of a program's own that uses one does not resolve.
+`open M only name ...` is not implemented either; its examples are fragments
+that open a module the documents do not show.
 
 ## Departures from the design
 
@@ -432,9 +431,10 @@ The layer has every form of [surfaces](surfaces.md#the-lisp-surface) except
 token aliases, which it settles with ordinary aliases (below): `define`,
 `signature`, `lambda`, `match`, `match-lambda`, `cond`, `let`, `list`, `record`,
 `update`, `annotate`, `as` and `or` patterns, `type`, `type-alias`, `open`,
-`hide`, `alias`, `fixity`, `syntax`, `quote`, `unquote`, `macro` with
-`(context name)` and `(rest name)` parameters, `infix`, `prefix` and `postfix`,
-local open, `Cons`, and a variadic `->`.
+`hide`, `alias`, `fixity`, `syntax`, `quote`, `unquote`, `unquoteSplice` and
+their short spellings `'`, `,` and `,@`, `macro` with `(context name)` and
+`(rest name)` parameters, `infix`, `prefix` and `postfix`, local open, `Cons`,
+and a variadic `->`.
 
 - **`cond` aborts when no clause applies.** `otherwise` is another name for
   `True`, and a `cond` without it aborts if every condition is false.
@@ -451,6 +451,12 @@ local open, `Cons`, and a variadic `->`.
   as one call.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair`
   means `_,_`.
+- **Short quotation spellings.** `'`, `,` and `,@` are delimiters and token
+  aliases of `quote`, `unquote` and `unquoteSplice`, and rules at
+  `level application` read each name with one datum after it, as
+  [macros](macros.md#quote-and-unquote) describes.  A standard-surface name that
+  holds `'` or `,` cannot be read in the Lisp surface, and the converter does
+  not rename it.
 
 ### Manifest
 

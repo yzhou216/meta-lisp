@@ -110,6 +110,19 @@
 (%syntax expression
   ("(" "unquoteSplice" body:expression ")")
   (%unquote (%annotate body (List Syntax))))
+
+; The short spellings: '(f x) quotes, ,x unquotes and ,@x unquotes and splices.  Each is a
+; delimiter that reads as its name, and a rule reads the name and one datum after it as one
+; expression, so (f 'x) passes f one argument.
+(%token delimiter "'" "," ",@")
+(%token alias "'" "quote")
+(%token alias "," "unquote")
+(%token alias ",@" "unquoteSplice")
+(%syntax expression application ("quote" body:expression) (%quote body))
+(%syntax expression application ("unquote" body:expression) (%unquote (%annotate body Syntax)))
+(%syntax expression application
+  ("unquoteSplice" body:expression)
+  (%unquote (%annotate body (List Syntax))))
 (%syntax pattern ("(" "context" name:name ")") (%annotate name Context))
 (%syntax pattern ("(" "rest" name:name ")") (%annotate name (List Syntax)))
 (%syntax binding
