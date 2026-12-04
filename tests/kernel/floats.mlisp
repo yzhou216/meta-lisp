@@ -1,0 +1,64 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; Floats are read as the nearest binary64 value, computed by IEEE 754, converted to and from
+; integers, compared by the total order, and shown as the shortest decimal that reads back.
+; A NaN is shown only where its sign does not show, since the processor chooses it.
+(%data (Box a) (Box a))
+
+(%define zero (%float.subtract 1.0 1.0))
+(%define negativeOne (%float.fromInteger (%integer.subtract 0 1)))
+(%define negativeZero (%float.multiply zero negativeOne))
+(%define infinity (%float.divide 1.0 zero))
+(%define negativeInfinity (%float.divide negativeOne zero))
+(%define notANumber (%float.divide zero zero))
+
+(%define (hypotenuse a b)
+  (%float.squareRoot (%float.add (%float.multiply a a) (%float.multiply b b))))
+
+(%define power
+  (%lambda
+    (%clause (base 0) 1)
+    (%clause (base exponent) (%integer.multiply base (power base (%integer.subtract exponent 1))))))
+
+; The largest integer below 2 ^ 1024, which rounds up to the infinity
+(%define huge (%integer.subtract (power 2 1024) 1))
+
+(%define main
+  (%list
+    (%show (%list 3.14 6.02e23 1.5E-3 0.1 100.0 0.0001 0.00001 1.0e16 9999999999999998.0 1.0e300))
+    (%show (%list 5.0e-324 2.2250738585072014e-308 1.7976931348623157e308 0.30000000000000004))
+    (%float.toString (%float.add 0.1 0.2))
+    (%float.toString (%float.subtract 0.3 0.1))
+    (%float.toString (hypotenuse 3.0 4.0))
+    (%float.toString (%float.squareRoot 2.0))
+    (%float.toString (%float.divide 1.0 3.0))
+    (%float.toString (%float.multiply 1.7976931348623157e308 2.0))
+    (%float.toString (%float.divide 5.0e-324 2.0))
+    (%show (%list infinity negativeInfinity notANumber negativeZero))
+    (%show
+      (%list (Box 2.5) (Box negativeZero) (Box negativeInfinity)
+        (Box (%float.multiply 0.5 negativeOne))))
+    (%show (%record (x 1.5) (y (%float.multiply 0.5 negativeOne))))
+    (%integer.toString (%float.truncate 2.5))
+    (%integer.toString (%float.truncate (%float.multiply 2.5 negativeOne)))
+    (%integer.toString (%float.truncate 1.0e20))
+    (%integer.toString (%float.truncate 0.001))
+    (%integer.toString (%float.truncate 4.5035996273704955e15))
+    (%show (%list
+      (%float.fromInteger 9007199254740993)
+      (%float.fromInteger 9007199254740995)
+      (%float.fromInteger 265252859812191058636308480000000)
+      (%float.fromInteger (%integer.subtract 0 12345678901234567890))
+      (%float.fromInteger huge)))
+    (%show (%list
+      (%compare negativeZero zero)
+      (%equal negativeZero zero)
+      (%compare infinity 1.7976931348623157e308)
+      (%compare negativeInfinity negativeOne)
+      (%equal notANumber notANumber)
+      (%compare (Box 1.5) (Box 2.5))
+      (%compare (%record (x 1.0) (y 2.0)) (%record (x 1.0) (y 2.0)))
+      (%compare 0.1 0.10000000000000002)))))
