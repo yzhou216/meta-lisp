@@ -87,8 +87,9 @@
     in
     {
       packages.model = model;
-      # The model, the interpreter and native code agree on every program under tests/kernel and
-      # on 40 generated ones, the same on every run, and the model type checks what
+      # The model, the interpreter and native code agree on every program under tests/kernel,
+      # but for the few that model/differential.skipped keeps out of the model, and on 40
+      # generated ones, the same on every run, and the model type checks what
       # `mlisp expand --typed` prints for every module it covers
       checks.model =
         pkgs.runCommand "model-differential"
@@ -100,7 +101,7 @@
             ];
           }
           ''
-            bash ${../model/differential.sh} ${kernelPrograms}
+            bash ${../model/differential.sh} ${kernelPrograms} ${../model/differential.skipped}
             generate-kernel-programs --seed 0 --count 40 generated
             bash ${../model/differential.sh} generated
             bash ${../model/certificates.sh} ${modules} ${../model/certificates.expected}

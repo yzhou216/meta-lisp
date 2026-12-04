@@ -47,7 +47,7 @@ target, and the entries below say what the code does today.
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
 | Language server | `mlisp language-server`, which speaks the Language Server Protocol on standard input and output: after each change it checks every open document and publishes its errors and warnings, with columns in UTF-16 code units, the notes as related information and the hint in the message; it formats a document as `mlisp format` does, shows on hover the type scheme of a top-level, imported or local name and the expansion of a macro call, finds where a name was bound, classifies every token as a semantic token, by the notation each stretch of text was read with and by what each name refers to, lists a document's top-level declarations, and completes the names in scope and the fields of a module or record |
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
-| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1), and with the interpreter and native code on those programs and on generated ones (milestone L3), and an explicitly typed core with floats, a checker proved to agree with its typing relation and a proof of type safety, which type checks what `mlisp expand --typed` prints for every module that `mlisp` accepts (milestone L2) |
+| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` but `even-odd.mlisp`, whose ten million calls it does not run (milestone L1), and with the interpreter and native code on those programs and on generated ones (milestone L3), and an explicitly typed core with floats, a checker proved to agree with its typing relation and a proof of type safety, which type checks what `mlisp expand --typed` prints for every module that `mlisp` accepts (milestone L2) |
 
 ### Tests
 
@@ -362,13 +362,19 @@ call within a recursive group, and the symbols of two modules.
 ### What the kernel model checks
 
 `model/` reads what `mlisp expand` prints for a module, evaluates it, and prints
-`main` as `mlisp run` does. `model/differential.sh` runs every program under
+`main` as `mlisp run` does.  `model/differential.sh` runs every program under
 `tests/kernel/` three ways, under `mlisp run`, as the executable `mlisp build`
 makes and in the model, and compares the values, the exit statuses and the
-messages of aborts, which is milestone L3. `model --typed` reads what
-`mlisp expand --typed` prints and type checks it, and `model/certificates.sh`
-does that for every module under `tests/` and `library/`.  The flake's `model`
-check builds the model with Lake and runs both scripts.
+messages of aborts, which is milestone L3.  The model does not run the programs
+that `model/differential.skipped` lists with a reason, on which the interpreter
+and native code must still agree: only `even-odd.mlisp`, whose ten million calls
+the big-step evaluator keeps until they return, which took 1.2 GB and 8 seconds
+on x86-64 and aborted with status 134 on both AArch64 runners.  Recursive groups
+still run in the model in the other kernel programs and the generated ones.
+`model --typed` reads what `mlisp expand --typed` prints and type checks it, and
+`model/certificates.sh` does that for every module under `tests/` and
+`library/`.  The flake's `model` check builds the model with Lake and runs both
+scripts.
 
 Generated programs are the second half of the differential check.
 `crates/generator` holds a `proptest` strategy for well-typed kernel programs,

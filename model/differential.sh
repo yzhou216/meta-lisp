@@ -6,12 +6,16 @@
 # Differential testing of the model against the interpreter and native code.  Each kernel
 # program in the directory runs under `mlisp run`, as the executable `mlisp build` makes of it,
 # and, from what `mlisp expand` prints for it, in the model's evaluator.  All three must print
-# the same value and exit with the same status, and an abort must give the same message.
-# `mlisp` and `model` must be on the path, and `mlisp build` must find clang and the runtime.
+# the same value and exit with the same status, and an abort must give the same message.  A
+# program that the optional list of skipped programs names, as `name.mlisp: reason`, is not run
+# in the model, and the interpreter and native code must still agree on it; every program the
+# list names must exist, so the list stays current.  `mlisp` and `model` must be on the path,
+# and `mlisp build` must find clang and the runtime.
 
 set -euo pipefail
 
-directory=${1:?usage: differential.sh DIRECTORY}
+directory=${1:?usage: differential.sh DIRECTORY [SKIPPED]}
+skipped=$(realpath "${2:-/dev/null}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Copy of the programs, since building writes caches next to the manifest
@@ -48,13 +52,31 @@ describe() {
 	echo "  $2, status $(cat "$1.status"): $(cat "$1.out") $(cat "$1.message")"
 }
 
+# The reason the model does not run a program, or nothing when it does
+skip_reason() {
+	{ grep -v -e '^#' -e '^$' "$skipped" || true; } | sed -n "s/^${1//./\\.}: //p"
+}
+
 failures=0
+while IFS= read -r listed; do
+	if [[ ! -f $listed ]]; then
+		failures=$((failures + 1))
+		echo "$listed: listed as skipped, but there is no such program"
+	fi
+done < <({ grep -v -e '^#' -e '^$' "$skipped" || true; } | sed 's/:.*//')
+
 for program in *.mlisp; do
 	name=${program%.mlisp}
 	base=$work/$name
 	mlisp expand "$program" >"$base.kernel"
 	record "$base.interpreted" mlisp run "$program"
-	record "$base.modeled" model "$base.kernel"
+	if [[ -z $(skip_reason "$program") ]]; then
+		record "$base.modeled" model "$base.kernel"
+	else
+		echo 0 >"$base.modeled.status"
+		: >"$base.modeled.out"
+		: >"$base.modeled.message"
+	fi
 	if mlisp build "$program" -o "$base.executable" 2>"$base.build.err"; then
 		record "$base.native" "$base.executable"
 	else
@@ -62,7 +84,11 @@ for program in *.mlisp; do
 		: >"$base.native.out"
 		grep -m 1 -o 'error: .*' "$base.build.err" >"$base.native.message" || true
 	fi
-	if agree "$base.interpreted" "$base.modeled" && agree "$base.interpreted" "$base.native"; then
+	reason=$(skip_reason "$program")
+	if [[ -n $reason ]] && agree "$base.interpreted" "$base.native"; then
+		echo "$program: the interpreter and native code agree, status $(cat "$base.interpreted.status"); the model does not run it: $reason"
+	elif [[ -z $reason ]] && agree "$base.interpreted" "$base.modeled" &&
+		agree "$base.interpreted" "$base.native"; then
 		echo "$program: agrees, status $(cat "$base.interpreted.status")"
 	else
 		failures=$((failures + 1))
