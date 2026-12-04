@@ -69,7 +69,7 @@ $ mlisp run shapes.mlisp
 - **A model in Lean.**  `model/` holds an executable model of the kernel with a
   proof of type safety.  Its checker independently type checks the typed terms
   that the compiler infers, and its evaluator must agree with the interpreter
-  and native code on every test program.
+  and native code on every kernel test program and on generated ones.
 
 ## Getting started
 
@@ -89,7 +89,7 @@ cargo run --bin mlisp -- run program.mlisp
 | `mlisp types` | Prints the inferred type of everything a file exports |
 | `mlisp expand` | Prints a file's kernel terms, or with `--typed` its explicitly typed terms |
 | `mlisp convert --to lisp` | Prints a file in the other surface |
-| `mlisp format` | Formats files, or with `--check` reports the files that are not formatted |
+| `mlisp format` | Prints files formatted, rewrites them with `--write`, or with `--check` reports the files that are not formatted |
 | `mlisp build` | Compiles a program to a native executable |
 | `mlisp language-server` | Serves an editor through the Language Server Protocol |
 
@@ -124,9 +124,9 @@ keywords.  An editor highlights with them when its client supports semantic
 tokens.
 
 Emacs has no mode for Meta Lisp yet, so eglot needs one to attach the server to.
-The repository's `.dir-locals.el` configures only rust-analyzer, for the Rust
-sources, and the server takes no settings of its own, so these lines in your
-init file are all it needs:
+The repository's `.dir-locals.el` configures eglot only for rust-analyzer, for
+the Rust sources, and the server takes no settings of its own, so these lines in
+your init file are all it needs:
 
 ```elisp
 (define-derived-mode meta-lisp-mode prog-mode "Meta Lisp"
