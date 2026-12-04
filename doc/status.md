@@ -195,7 +195,15 @@ that open a module the documents do not show.
   above it when that line is not a complete binding and the new line starts with
   a literal that only something already read can expect, such as `else` or a
   repeated `|`.  The design's layout rule treats such a line as a sibling; the
-  docs' own examples need this rule.
+  docs' own examples need this rule.  Whether the joined line has become a
+  complete binding is checked by reading it again after each line it takes, so
+  a chain of n such lines is read n times and takes time that grows with the
+  square of n: an `else if` chain of 1,000 branches takes 2 to 3 seconds.
+- **No rule tries.** The design merges the rules of a scope that share a key
+  into tries, built once per scope change.  The parser instead makes, for each
+  line it reads, a lookup of the scope's rules and operators by the spellings
+  that start or continue them, and tries the rules under a spelling one after
+  another, stopping at the first that reads the input.
 - **Mixfix fallback in the resolver.** An unbound name resolves to the unique
   mixfix name whose first part it is in every scope, and the resolver does it,
   not the parser.  The trees of `(- a b)` and `a - b` therefore differ until
