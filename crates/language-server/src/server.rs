@@ -11,20 +11,25 @@ use std::{path::PathBuf, sync::Arc};
 use lsp_server::{ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
     DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    GotoDefinitionResponse, Hover, HoverContents, MarkupContent, MarkupKind, Position,
-    PublishDiagnosticsParams, Range, SemanticToken, SemanticTokens, SemanticTokensResult,
-    TextDocumentIdentifier, TextDocumentPositionParams, Uri,
+    GotoDefinitionResponse, Hover, HoverContents, MarkupContent, MarkupKind,
+    PublishDiagnosticsParams, Range, SemanticTokens, SemanticTokensRangeParams,
+    SemanticTokensRangeResult, SemanticTokensResult, TextDocumentIdentifier,
+    TextDocumentPositionParams, Uri,
     notification::{
         Cancel, DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument,
         Notification as _, PublishDiagnostics,
     },
-    request::{Formatting, GotoDefinition, HoverRequest, Request as _, SemanticTokensFullRequest},
+    request::{
+        Formatting, GotoDefinition, HoverRequest, Request as _, SemanticTokensFullRequest,
+        SemanticTokensRangeRequest,
+    },
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
 use crate::{
     analysis::Analysis,
     positions::path_of,
+    tokens,
     worker::{Finished, Job, OpenDocuments},
 };
 
@@ -95,6 +100,7 @@ fn needs_analysis(method: &str) -> bool {
         HoverRequest::METHOD,
         GotoDefinition::METHOD,
         SemanticTokensFullRequest::METHOD,
+        SemanticTokensRangeRequest::METHOD,
     ]
     .contains(&method)
 }
@@ -217,6 +223,11 @@ impl State {
         }
     }
 
+    /// The latest analysis of a document, of whichever version.
+    fn analysis_of(&self, uri: &Uri) -> Option<Arc<Analysis>> {
+        self.analyses.get(uri).map(|(_, analysis)| analysis.clone())
+    }
+
     /// The text of every open document that holds a file, by path.
     fn open_files(&self) -> OpenDocuments {
         self.documents
@@ -251,6 +262,7 @@ impl State {
                     path: open.path.clone()?,
                     version: open.version,
                     documents: documents.clone(),
+                    before: state.analysis_of(uri),
                 })
             })
             .collect();
@@ -290,6 +302,7 @@ impl State {
                     path: open.path.clone()?,
                     version: open.version,
                     documents: state.open_files(),
+                    before: state.analysis_of(uri),
                 })
             })
             .collect();
@@ -391,11 +404,17 @@ fn answer(request: &Request, analysis: Option<&Analysis>) -> Response {
         },
         SemanticTokensFullRequest::METHOD => Response::new_ok(
             id,
-            SemanticTokensResult::Tokens(SemanticTokens {
-                result_id: None,
-                data: analysis.map_or_else(Vec::new, |analysis| tokens(&analysis.macro_heads)),
-            }),
+            SemanticTokensResult::Tokens(semantic_tokens(analysis, None)),
         ),
+        SemanticTokensRangeRequest::METHOD => {
+            match parameters::<SemanticTokensRangeParams>(&request.params) {
+                Some(asked) => Response::new_ok(
+                    id,
+                    SemanticTokensRangeResult::Tokens(semantic_tokens(analysis, Some(asked.range))),
+                ),
+                None => invalid(request),
+            }
+        }
         _ => Response::new_ok(id, serde_json::Value::Null),
     }
 }
@@ -411,36 +430,12 @@ fn hover(analysis: &Analysis, at: TextDocumentPositionParams) -> Option<Hover> {
     })
 }
 
-/// Semantic tokens for the heads of macro calls, each relative to the one before, as the
-/// protocol encodes them.  The legend has one token type, so every token has the first.
-fn tokens(heads: &[Range]) -> Vec<SemanticToken> {
-    let sorted = {
-        let mut sorted = heads
-            .iter()
-            .filter(|head| head.start.line == head.end.line && head.start < head.end)
-            .copied()
-            .collect::<Vec<_>>();
-        sorted.sort_by_key(|head| head.start);
-        sorted.dedup();
-        sorted
-    };
-    sorted
-        .iter()
-        .scan(Position::new(0, 0), |previous, head| {
-            let delta_line = head.start.line - previous.line;
-            let delta_start = if delta_line == 0 {
-                head.start.character - previous.character
-            } else {
-                head.start.character
-            };
-            *previous = head.start;
-            Some(SemanticToken {
-                delta_line,
-                delta_start,
-                length: head.end.character - head.start.character,
-                token_type: 0,
-                token_modifiers_bitset: 0,
-            })
-        })
-        .collect()
+/// The semantic tokens of a document, or of a range of it, from its latest analysis.
+fn semantic_tokens(analysis: Option<&Analysis>, within: Option<Range>) -> SemanticTokens {
+    SemanticTokens {
+        result_id: None,
+        data: analysis.map_or_else(Vec::new, |analysis| {
+            tokens::encoded(&analysis.text, &analysis.tokens, within)
+        }),
+    }
 }

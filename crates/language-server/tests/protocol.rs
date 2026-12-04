@@ -197,6 +197,94 @@ fn document(test: &str, file: &str) -> String {
         .to_string()
 }
 
+/// A directory of its own under the temporary directory, which exists and holds the files
+/// given, for a test whose documents need a manifest on disk.
+fn project(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!(
+        "meta-lisp-language-server-{test}-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&directory).expect("the temporary directory takes a directory");
+    files.iter().for_each(|(name, text)| {
+        std::fs::write(directory.join(name), text).expect("the directory takes a file");
+    });
+    directory
+}
+
+/// The URI of a file in a directory.
+fn uri_in(directory: &std::path::Path, file: &str) -> String {
+    url::Url::from_file_path(directory.join(file))
+        .expect("the directory is absolute")
+        .to_string()
+}
+
+/// Semantic tokens as an editor shows them: the text each covers, found by its line and its
+/// columns in UTF-16 code units, its type and its modifiers, by the legend's names.
+fn decoded(text: &str, legend: &Value, data: &Value) -> Vec<(String, String, Vec<String>)> {
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| name.as_str().map(str::to_owned))
+            .collect()
+    };
+    let (types, modifiers) = (
+        names(&legend["tokenTypes"]),
+        names(&legend["tokenModifiers"]),
+    );
+    let numbers = data
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .map(|number| usize::try_from(number).expect("a token's number fits"))
+        .collect::<Vec<_>>();
+    let lines = text.split('\n').collect::<Vec<_>>();
+    numbers
+        .chunks(5)
+        .scan((0, 0), |(line, start), token| {
+            let [delta_line, delta_start, length, kind, bits] = token else {
+                return None;
+            };
+            *start = if *delta_line == 0 {
+                *start + delta_start
+            } else {
+                *delta_start
+            };
+            *line += delta_line;
+            let units = lines[*line].encode_utf16().collect::<Vec<_>>();
+            let covered = String::from_utf16(&units[*start..*start + length])
+                .expect("a token covers whole characters");
+            let set = modifiers
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| bits & (1 << index) != 0)
+                .map(|(_, name)| name.clone())
+                .collect();
+            Some((covered, types[*kind].clone(), set))
+        })
+        .collect()
+}
+
+/// Tokens as `decoded` gives them, written briefly: the text, the type, and the modifiers
+/// joined with commas.
+fn tokens(expected: &[(&str, &str, &str)]) -> Vec<(String, String, Vec<String>)> {
+    expected
+        .iter()
+        .map(|(text, kind, modifiers)| {
+            (
+                (*text).to_owned(),
+                (*kind).to_owned(),
+                modifiers
+                    .split(',')
+                    .filter(|modifier| !modifier.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
 /// The range of a diagnostic, as its start's line and character and its end's.
 fn range(diagnostic: &Value) -> [Value; 4] {
     let range = &diagnostic["range"];
@@ -217,10 +305,32 @@ fn initialize_announces_what_the_server_does() {
     assert_eq!(capabilities["hoverProvider"], json!(true));
     assert_eq!(capabilities["definitionProvider"], json!(true));
     assert_eq!(capabilities["documentFormattingProvider"], json!(true));
+    let semantic = &capabilities["semanticTokensProvider"];
     assert_eq!(
-        capabilities["semanticTokensProvider"]["legend"]["tokenTypes"],
-        json!(["macro"])
+        semantic["legend"]["tokenTypes"],
+        json!([
+            "namespace",
+            "type",
+            "typeParameter",
+            "parameter",
+            "variable",
+            "property",
+            "enumMember",
+            "function",
+            "macro",
+            "keyword",
+            "comment",
+            "string",
+            "number",
+            "operator",
+        ])
     );
+    assert_eq!(
+        semantic["legend"]["tokenModifiers"],
+        json!(["declaration", "defaultLibrary"])
+    );
+    assert_eq!(semantic["full"], json!(true));
+    assert_eq!(semantic["range"], json!(true));
     assert_eq!(result["serverInfo"]["name"], json!("mlisp"));
     editor.shut_down().expect("the server exits cleanly");
 }
@@ -420,11 +530,260 @@ fn macro_calls_show_their_expansion_and_are_marked() {
         hover["range"],
         json!({"start": {"line": 2, "character": 7}, "end": {"line": 2, "character": 12}})
     );
-    let tokens = editor.request(
+    let found = editor.request(
         "textDocument/semanticTokens/full",
         json!({"textDocument": {"uri": main}}),
     );
-    assert_eq!(tokens["data"], json!([2, 7, 5, 0, 0]));
+    let legend = tokens_legend();
+    let text = "open (import \"./debugging\")\n\nmain = debug (1 + 2)\n";
+    assert_eq!(
+        decoded(text, &legend, &found["data"]),
+        tokens(&[
+            ("open", "keyword", ""),
+            ("\"./debugging\"", "string", ""),
+            ("main", "variable", "declaration"),
+            ("=", "keyword", ""),
+            ("debug", "macro", ""),
+            ("1", "number", ""),
+            ("+", "operator", "defaultLibrary"),
+            ("2", "number", ""),
+        ])
+    );
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+/// The legend that the server announces, which a test reads its tokens with.
+fn tokens_legend() -> Value {
+    let mut editor = Editor::start();
+    let legend = editor.initialize()["capabilities"]["semanticTokensProvider"]["legend"].clone();
+    editor.shut_down().expect("the server exits cleanly");
+    legend
+}
+
+const SHAPES: &str = "-- 𝔸 heading\n\
+    double : Integer → Integer\n\
+    double x = x * 2\n\
+    \n\
+    type Shape =\n  \
+      | Circle Integer\n  \
+      | Square Integer\n\
+    \n\
+    greeting = \"→ 𝔸\" ⧺ \"!\" -- after\n\
+    area =\n  \
+      | Circle r ⇒ r * r\n  \
+      | Square s ⇒ s * s\n";
+
+#[test]
+fn semantic_tokens_classify_every_token() {
+    let mut editor = Editor::start();
+    let legend = editor.initialize()["capabilities"]["semanticTokensProvider"]["legend"].clone();
+    let uri = document("classified", "main.mlisp");
+    editor.open(&uri, 1, SHAPES);
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    let found = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    assert_eq!(
+        decoded(SHAPES, &legend, &found["data"]),
+        tokens(&[
+            ("-- 𝔸 heading", "comment", ""),
+            ("double", "function", "declaration"),
+            (":", "keyword", ""),
+            ("Integer", "type", "defaultLibrary"),
+            ("→", "operator", "defaultLibrary"),
+            ("Integer", "type", "defaultLibrary"),
+            ("double", "function", "declaration"),
+            ("x", "parameter", "declaration"),
+            ("=", "keyword", ""),
+            ("x", "parameter", ""),
+            ("*", "operator", "defaultLibrary"),
+            ("2", "number", ""),
+            ("type", "keyword", ""),
+            ("Shape", "type", "declaration"),
+            ("=", "keyword", ""),
+            ("|", "keyword", ""),
+            ("Circle", "enumMember", "declaration"),
+            ("Integer", "type", "defaultLibrary"),
+            ("|", "keyword", ""),
+            ("Square", "enumMember", "declaration"),
+            ("Integer", "type", "defaultLibrary"),
+            ("greeting", "variable", "declaration"),
+            ("=", "keyword", ""),
+            ("\"→ 𝔸\"", "string", ""),
+            ("⧺", "operator", "defaultLibrary"),
+            ("\"!\"", "string", ""),
+            ("-- after", "comment", ""),
+            ("area", "function", "declaration"),
+            ("=", "keyword", ""),
+            ("|", "keyword", ""),
+            ("Circle", "enumMember", ""),
+            ("r", "parameter", "declaration"),
+            ("⇒", "keyword", ""),
+            ("r", "parameter", ""),
+            ("*", "operator", "defaultLibrary"),
+            ("r", "parameter", ""),
+            ("|", "keyword", ""),
+            ("Square", "enumMember", ""),
+            ("s", "parameter", "declaration"),
+            ("⇒", "keyword", ""),
+            ("s", "parameter", ""),
+            ("*", "operator", "defaultLibrary"),
+            ("s", "parameter", ""),
+        ])
+    );
+    // A range gives the tokens of the lines it covers, still counted from the document's start
+    let line = editor.request(
+        "textDocument/semanticTokens/range",
+        json!({
+            "textDocument": {"uri": uri},
+            "range": {"start": {"line": 8, "character": 0}, "end": {"line": 9, "character": 0}},
+        }),
+    );
+    assert_eq!(
+        decoded(SHAPES, &legend, &line["data"]),
+        tokens(&[
+            ("greeting", "variable", "declaration"),
+            ("=", "keyword", ""),
+            ("\"→ 𝔸\"", "string", ""),
+            ("⧺", "operator", "defaultLibrary"),
+            ("\"!\"", "string", ""),
+            ("-- after", "comment", ""),
+        ])
+    );
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+#[test]
+fn semantic_tokens_follow_the_notation_of_each_line() {
+    // The standard surface opens the Lisp notation for one group, and a block switches to it
+    // for its last line, so comments start with `;` there and with `--` elsewhere
+    let text = "-- standard\n\
+        product = Lisp.Notation.(* 6 7) -- standard\n\
+        sum x =\n  \
+          open Lisp.Notation\n  \
+          (+ x 1) ; Lisp\n\
+        answer = 42 -- standard again\n";
+    let mut editor = Editor::start();
+    let legend = editor.initialize()["capabilities"]["semanticTokensProvider"]["legend"].clone();
+    let uri = document("notation", "main.mlisp");
+    editor.open(&uri, 1, text);
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    let found = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let comments = decoded(text, &legend, &found["data"])
+        .into_iter()
+        .filter(|(_, kind, _)| kind == "comment")
+        .map(|(covered, _, _)| covered)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        comments,
+        ["-- standard", "-- standard", "; Lisp", "-- standard again"]
+    );
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+#[test]
+fn semantic_tokens_of_the_lisp_surface() {
+    let directory = project("lisp", &[("mlisp.toml", "prelude = \"lisp\"\n")]);
+    let text = "; Größe\n\
+        (signature double (-> Integer Integer))\n\
+        (define (double x) (* x 2))\n\
+        (define main (if (== (double 2) 4) \"ja → 𝔸\" \"nein\"))\n";
+    let mut editor = Editor::start();
+    let legend = editor.initialize()["capabilities"]["semanticTokensProvider"]["legend"].clone();
+    let uri = uri_in(&directory, "main.mlisp");
+    editor.open(&uri, 1, text);
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    let found = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    assert_eq!(
+        decoded(text, &legend, &found["data"]),
+        tokens(&[
+            ("; Größe", "comment", ""),
+            ("signature", "keyword", ""),
+            ("double", "function", "declaration"),
+            ("->", "keyword", ""),
+            ("Integer", "type", "defaultLibrary"),
+            ("Integer", "type", "defaultLibrary"),
+            ("define", "keyword", ""),
+            ("double", "function", "declaration"),
+            ("x", "parameter", "declaration"),
+            ("*", "macro", ""),
+            ("x", "parameter", ""),
+            ("2", "number", ""),
+            ("define", "keyword", ""),
+            ("main", "variable", "declaration"),
+            ("if", "function", "defaultLibrary"),
+            ("==", "function", "defaultLibrary"),
+            ("double", "function", ""),
+            ("2", "number", ""),
+            ("4", "number", ""),
+            ("\"ja → 𝔸\"", "string", ""),
+            ("\"nein\"", "string", ""),
+        ])
+    );
+    editor.shut_down().expect("the server exits cleanly");
+    std::fs::remove_dir_all(&directory).expect("the test's directory is removed");
+}
+
+#[test]
+fn semantic_tokens_of_a_document_with_an_error() {
+    let mut editor = Editor::start();
+    let legend = editor.initialize()["capabilities"]["semanticTokensProvider"]["legend"].clone();
+    let uri = document("errors", "main.mlisp");
+    // A document that never checked has its comments, strings and numbers
+    let broken = "-- 𝔸 note\ngreeting = \"→\" ⧺ missing 1\n";
+    editor.open(&uri, 1, broken);
+    assert_eq!(editor.diagnostics(&uri, 1).len(), 1);
+    let found = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    assert_eq!(
+        decoded(broken, &legend, &found["data"]),
+        tokens(&[
+            ("-- 𝔸 note", "comment", ""),
+            ("\"→\"", "string", ""),
+            ("1", "number", ""),
+        ])
+    );
+    // Once it checks and then breaks again, the lines that the edit left alone keep their
+    // tokens, and the changed line has only what the reader classifies
+    editor.change(&uri, 2, SHAPES);
+    assert_eq!(editor.diagnostics(&uri, 2), Vec::<Value>::new());
+    let edited = SHAPES.replace("x = x * 2", "x = x * \"two\" ⧺ y");
+    editor.change(&uri, 3, &edited);
+    assert_eq!(editor.diagnostics(&uri, 3).len(), 1);
+    let found = editor.request(
+        "textDocument/semanticTokens/full",
+        json!({"textDocument": {"uri": uri}}),
+    );
+    let decoded = decoded(&edited, &legend, &found["data"]);
+    let expected = tokens(&[
+        ("-- 𝔸 heading", "comment", ""),
+        ("double", "function", "declaration"),
+        (":", "keyword", ""),
+        ("Integer", "type", "defaultLibrary"),
+        ("→", "operator", "defaultLibrary"),
+        ("Integer", "type", "defaultLibrary"),
+        ("\"two\"", "string", ""),
+        ("type", "keyword", ""),
+        ("Shape", "type", "declaration"),
+    ]);
+    assert_eq!(decoded[..expected.len()], expected);
+    assert!(
+        decoded.contains(&(
+            "greeting".to_owned(),
+            "variable".to_owned(),
+            vec!["declaration".to_owned()]
+        )),
+        "{decoded:?}"
+    );
     editor.shut_down().expect("the server exits cleanly");
 }
 

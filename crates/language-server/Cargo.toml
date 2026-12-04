@@ -20,6 +20,7 @@ meta-lisp-diagnostics.workspace = true
 meta-lisp-driver.workspace = true
 meta-lisp-expander.workspace = true
 meta-lisp-kernel.workspace = true
+meta-lisp-reader.workspace = true
 meta-lisp-resolver.workspace = true
 meta-lisp-tree.workspace = true
 meta-lisp-types.workspace = true

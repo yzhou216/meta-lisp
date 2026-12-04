@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! What the server learns from checking one version of a document: its diagnostics in the
-//! protocol's form, and an index of the places that hover, go to definition and semantic
-//! tokens answer for.  Every place is a protocol range in the version that was checked, so
-//! answering a request is a lookup.
+//! protocol's form, an index of the places that hover and go to definition answer for, and
+//! what each token is.  Every place that hover and go to definition answer for is a protocol
+//! range in the version that was checked, so answering is a lookup; tokens are kept by byte
+//! offsets with the text they are in, so that the next version can keep those an edit leaves
+//! alone when it does not check.
 
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
@@ -15,11 +17,14 @@ use lsp_types::{
 };
 use meta_lisp_diagnostics::{Diagnostic, Severity, SourceFile, Span};
 use meta_lisp_driver::CheckedModule;
-use meta_lisp_kernel::{Target, VariableId};
-use meta_lisp_resolver::{Clause, Group, Pattern, Term};
-use meta_lisp_tree::Symbol;
+use meta_lisp_tree::NotationScope;
 
-use crate::positions::{Lines, uri_of};
+use crate::{
+    changes::Change,
+    names::{self, Classifier, Occurrence},
+    positions::{Lines, uri_of},
+    tokens::{self, Classified, Names, Region},
+};
 
 /// The name the protocol shows as the source of every diagnostic.
 const SOURCE: &str = "mlisp";
@@ -29,6 +34,7 @@ pub(crate) struct Document<'check> {
     pub(crate) uri: &'check Uri,
     /// The name that the document's spans give its file
     pub(crate) name: &'check str,
+    pub(crate) text: &'check Arc<str>,
     pub(crate) lines: &'check Lines<'check>,
     /// The path of the file that spans give a name, or `None` for a module of the bundled
     /// library, which has no file
@@ -43,16 +49,61 @@ pub(crate) struct Analysis {
     pub(crate) hovers: Vec<(Range, String)>,
     /// Where each name that refers to a binding with a place was bound
     pub(crate) definitions: Vec<(Range, Location)>,
-    /// The heads of macro calls, which semantic tokens mark
-    pub(crate) macro_heads: Vec<Range>,
+    /// The text that was checked, which the byte offsets below count in
+    pub(crate) text: Arc<str>,
+    /// What each token is, in order
+    pub(crate) tokens: Vec<Classified>,
+    /// The notation each part of the text was read with
+    pub(crate) regions: Vec<Region>,
 }
 
 impl Analysis {
-    /// The analysis of a document that could not be checked, which has nothing but
+    /// The analysis of a document that could not be checked at all, which has nothing but
     /// diagnostics.
     pub(crate) fn failed(diagnostics: Vec<lsp_types::Diagnostic>) -> Self {
         Self {
             diagnostics,
+            ..Self::default()
+        }
+    }
+
+    /// The analysis of a version of a document that did not check, from its diagnostics and
+    /// what can be kept of the analysis before.  Its comments, strings and numbers are read
+    /// afresh, with the notation the analysis before had where the change keeps it, or with
+    /// the notation the document starts in when there is no analysis before; its other tokens
+    /// are those of the analysis before that the change leaves alone.  It has no hovers or
+    /// definitions, since no types or bindings are known for the new text.
+    pub(crate) fn unchecked(
+        diagnostics: Vec<lsp_types::Diagnostic>,
+        name: &str,
+        text: &Arc<str>,
+        before: Option<&Analysis>,
+        starting: impl FnOnce() -> Option<NotationScope>,
+    ) -> Self {
+        let change = before.map(|before| Change::between(&before.text, text));
+        let regions = match (before, &change) {
+            (Some(before), Some(change)) if !before.regions.is_empty() => {
+                tokens::moved_regions(&before.regions, change)
+            }
+            _ => starting()
+                .map(|notation| Region {
+                    start: 0,
+                    notation: Arc::new(notation),
+                })
+                .into_iter()
+                .collect(),
+        };
+        let source = SourceFile::new(name, text.as_ref());
+        let kept = before.zip(change.as_ref());
+        Self {
+            diagnostics,
+            tokens: tokens::unchecked(
+                &source,
+                &regions,
+                kept.map(|(before, change)| (before.tokens.as_slice(), change)),
+            ),
+            text: text.clone(),
+            regions,
             ..Self::default()
         }
     }
@@ -158,172 +209,13 @@ pub(crate) fn diagnostic(document: &Document, diagnostic: &Diagnostic) -> lsp_ty
     }
 }
 
-/// Where a name occurs in resolved terms: where it refers to a variable, or where it binds one.
-enum Occurrence<'term> {
-    Use {
-        id: VariableId,
-        name: &'term Symbol,
-        span: &'term Span,
-    },
-    Binder {
-        id: VariableId,
-        name: &'term Symbol,
-        span: &'term Span,
-    },
-}
-
-impl Occurrence<'_> {
-    fn parts(&self) -> (VariableId, &Symbol, &Span) {
-        match self {
-            Occurrence::Use { id, name, span } | Occurrence::Binder { id, name, span } => {
-                (*id, name, span)
-            }
-        }
-    }
-}
-
-fn term_occurrences(term: &Term) -> Vec<Occurrence<'_>> {
-    match term {
-        Term::Variable {
-            id,
-            name,
-            span: Some(span),
-        } => vec![Occurrence::Use {
-            id: *id,
-            name,
-            span,
-        }],
-        Term::Variable { span: None, .. }
-        | Term::Constructor(..)
-        | Term::Primitive(..)
-        | Term::PrimitiveRecord(_)
-        | Term::Module(_)
-        | Term::Literal(..) => Vec::new(),
-        Term::Apply {
-            function,
-            arguments,
-            ..
-        } => std::iter::once(function.as_ref())
-            .chain(arguments.iter())
-            .flat_map(term_occurrences)
-            .collect(),
-        Term::Lambda(lambda) => lambda.clauses.iter().flat_map(clause_occurrences).collect(),
-        Term::Let { groups, body } => groups
-            .iter()
-            .flat_map(group_occurrences)
-            .chain(term_occurrences(body))
-            .collect(),
-        Term::Record { fields, .. } => fields
-            .iter()
-            .flat_map(|(_, field)| term_occurrences(field))
-            .collect(),
-        Term::Update { record, fields, .. } => term_occurrences(record)
-            .into_iter()
-            .chain(fields.iter().flat_map(|(_, field)| term_occurrences(field)))
-            .collect(),
-        Term::Field { record: inner, .. }
-        | Term::Annotate { term: inner, .. }
-        | Term::Delay(inner)
-        | Term::Force(inner) => term_occurrences(inner),
-        Term::Quote { splices, .. } => splices.iter().flat_map(term_occurrences).collect(),
-    }
-}
-
-fn clause_occurrences(clause: &Clause) -> Vec<Occurrence<'_>> {
-    let guard = clause.guard.iter().flat_map(|guard| {
-        term_occurrences(&guard.expression)
-            .into_iter()
-            .chain(pattern_occurrences(&guard.pattern))
-    });
-    clause
-        .patterns
-        .iter()
-        .flat_map(pattern_occurrences)
-        .chain(guard)
-        .chain(term_occurrences(&clause.body))
-        .collect()
-}
-
-fn binding<'term>(
-    id: VariableId,
-    name: &'term meta_lisp_kernel::Identifier,
-) -> Option<Occurrence<'term>> {
-    name.span.as_ref().map(|span| Occurrence::Binder {
-        id,
-        name: &name.name,
-        span,
-    })
-}
-
-fn pattern_occurrences(pattern: &Pattern) -> Vec<Occurrence<'_>> {
-    match pattern {
-        Pattern::Variable { id, name } => binding(*id, name).into_iter().collect(),
-        Pattern::As { id, name, pattern } => binding(*id, name)
-            .into_iter()
-            .chain(pattern_occurrences(pattern))
-            .collect(),
-        Pattern::Wildcard(_) | Pattern::Literal(..) => Vec::new(),
-        Pattern::Constructor { arguments, .. } => {
-            arguments.iter().flat_map(pattern_occurrences).collect()
-        }
-        Pattern::Or { alternatives, .. } => {
-            alternatives.iter().flat_map(pattern_occurrences).collect()
-        }
-        Pattern::Annotated { pattern, .. } => pattern_occurrences(pattern),
-    }
-}
-
-/// The occurrences in a recursive group's definitions.  A definition's own place is its whole
-/// line, so the binding table gives the place of its name instead.
-fn group_occurrences(group: &Group) -> Vec<Occurrence<'_>> {
-    group
-        .functions
-        .iter()
-        .chain(&group.values)
-        .flat_map(|definition| term_occurrences(&definition.value))
-        .collect()
-}
-
-/// Where each variable of a module was bound, by the places in the module's binding table that
-/// bind a name to it.  The table also holds the names that `open` binds, at the place of the
-/// `open`, so a place whose text is the name itself, as the place of a definition's name is,
-/// comes first.
-fn binding_places(checked: &CheckedModule) -> HashMap<VariableId, Vec<(Symbol, Span)>> {
-    let table = &checked.expanded.exports.bindings;
-    let places = table.value_names().flat_map(|name| {
-        table.value_bindings(name).filter_map(move |binding| {
-            match (&binding.target, &binding.span) {
-                (Target::Variable(id), Some(span)) => Some((*id, (name.clone(), span.clone()))),
-                _ => None,
-            }
-        })
-    });
-    places.fold(HashMap::new(), |places, (id, place)| {
-        let mut places = places;
-        places.entry(id).or_insert_with(Vec::new).push(place);
-        places
-    })
-}
-
-/// The place that a variable was defined at, among the places that bind it.
-fn definition_place(places: &[(Symbol, Span)]) -> Option<&Span> {
-    places
-        .iter()
-        .find(|(name, span)| span.text() == &**name)
-        .or_else(|| {
-            places
-                .iter()
-                .min_by_key(|(_, span)| span.end() - span.start())
-        })
-        .map(|(_, span)| span)
-}
-
 fn typed(name: &str, scheme: &impl std::fmt::Display) -> String {
     format!("```{SOURCE}\n{name} : {scheme}\n```")
 }
 
 /// The analysis of a document that checked: its warnings, the types of the names in it, where
-/// those names were bound, and its macro calls with their expansions.
+/// those names were bound, its macro calls with their expansions, and what each of its tokens
+/// is.
 pub(crate) fn checked(
     document: &Document,
     checked: &CheckedModule,
@@ -342,18 +234,12 @@ pub(crate) fn checked(
         .map(|(id, scheme)| (*id, scheme.clone()))
         .chain(checked.types.elaboration.bound_types())
         .collect::<HashMap<_, _>>();
-    let places = binding_places(checked);
-    let occurrences = checked
-        .resolved
-        .groups
-        .iter()
-        .flat_map(group_occurrences)
-        .chain(term_occurrences(&checked.resolved.body))
-        .collect::<Vec<_>>();
+    let places = names::binding_places(checked);
+    let occurrences = names::module_occurrences(checked);
     // Definitions are not in the resolved terms with the places of their names, so those of
     // the document come from the binding table
     let defined = places.iter().filter_map(|(id, places)| {
-        let span = definition_place(places)?;
+        let span = names::definition_place(places)?;
         let (name, _) = places.iter().find(|(_, place)| place == span)?;
         in_document(span).then_some((*id, name, span))
     });
@@ -369,12 +255,12 @@ pub(crate) fn checked(
         .iter()
         .filter_map(|expansion| {
             let head = expansion.head.as_ref().filter(|head| in_document(head))?;
-            Some((here(head), expansion))
+            Some((head, expansion))
         })
         .collect::<Vec<_>>();
     let expansions = macro_calls.iter().map(|(head, expansion)| {
         (
-            *head,
+            here(head),
             format!(
                 "Expands to\n\n```{SOURCE}\n{}\n```",
                 meta_lisp_tree::render(&expansion.result)
@@ -404,11 +290,34 @@ pub(crate) fn checked(
         .filter_map(|(id, span)| {
             let bound = places
                 .get(&id)
-                .and_then(|places| definition_place(places))
+                .and_then(|places| names::definition_place(places))
                 .or_else(|| binders.get(&id).copied())?;
             Some((here(span), location(document, bound)?))
         })
         .collect();
+    let in_library = |span: &Span| (document.files)(span.source().path()).is_none();
+    let classifier = Classifier::new(checked, &schemes, &places, &occurrences, &in_library);
+    let names = Names {
+        named: classifier.named(&occurrences),
+        macro_heads: macro_calls
+            .iter()
+            .map(|(head, _)| (head.start(), head.end()))
+            .collect(),
+    };
+    let stretches = checked
+        .expanded
+        .readings
+        .iter()
+        .filter(|reading| in_document(&reading.span))
+        .map(|reading| {
+            (
+                reading.span.start(),
+                reading.span.end(),
+                reading.notation.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let regions = tokens::regions(&stretches, source.text().len(), &checked.expanded.notation);
     Analysis {
         diagnostics: warnings
             .iter()
@@ -417,6 +326,8 @@ pub(crate) fn checked(
             .collect(),
         hovers: expansions.chain(types).collect(),
         definitions,
-        macro_heads: macro_calls.iter().map(|(head, _)| *head).collect(),
+        text: document.text.clone(),
+        tokens: tokens::classified(source, &regions, &names),
+        regions,
     }
 }

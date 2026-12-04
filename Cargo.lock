@@ -1052,6 +1052,7 @@ dependencies = [
  "meta-lisp-driver",
  "meta-lisp-expander",
  "meta-lisp-kernel",
+ "meta-lisp-reader",
  "meta-lisp-resolver",
  "meta-lisp-tree",
  "meta-lisp-types",

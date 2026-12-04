@@ -8,7 +8,8 @@
 //! session that reads open documents from memory and other files from disk, and publishes their
 //! errors and warnings; it formats a document as `mlisp format` does; and from the latest check
 //! it shows the type scheme of a name and the expansion of a macro call on hover, finds where a
-//! name was bound, and marks the heads of macro calls as semantic tokens.
+//! name was bound, and classifies every token for highlighting, as the notation in scope reads
+//! it and by what each name refers to.
 //!
 //! Four threads share the work.  One reads messages and one writes them, so that neither waits
 //! on the other.  The protocol thread keeps the open documents and answers requests, and the
@@ -18,8 +19,11 @@
 //! nothing but its messages.
 
 mod analysis;
+mod changes;
+mod names;
 mod positions;
 mod server;
+mod tokens;
 mod worker;
 
 use std::{
@@ -31,9 +35,9 @@ use std::{
 use crossbeam_channel::{Receiver, Sender, select};
 use lsp_server::{Connection, Message, ProtocolError};
 use lsp_types::{
-    InitializeResult, OneOf, SemanticTokenType, SemanticTokensFullOptions, SemanticTokensLegend,
-    SemanticTokensOptions, SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo,
-    TextDocumentSyncCapability, TextDocumentSyncKind,
+    InitializeResult, OneOf, SemanticTokensFullOptions, SemanticTokensOptions,
+    SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
+    TextDocumentSyncKind,
     notification::{Exit, Notification as _},
     request::{Request as _, Shutdown},
 };
@@ -53,12 +57,9 @@ fn capabilities() -> ServerCapabilities {
         document_formatting_provider: Some(OneOf::Left(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
-                legend: SemanticTokensLegend {
-                    token_types: vec![SemanticTokenType::MACRO],
-                    token_modifiers: Vec::new(),
-                },
+                legend: tokens::legend(),
                 full: Some(SemanticTokensFullOptions::Bool(true)),
-                range: None,
+                range: Some(true),
                 ..SemanticTokensOptions::default()
             },
         )),
