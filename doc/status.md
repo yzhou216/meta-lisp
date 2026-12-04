@@ -79,20 +79,20 @@ have not been run, so this page records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 29 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 27 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
 Besides the departures below, the known failures show these gaps: the prelude
-binds no `Standard`, `Lisp.Notation` or `Standard.Notation` and has no `List`
-module; templates repeat with `%each`, not `...`; user code cannot reach kernel
-forms such as `%let`, so a template of a program's own that uses one does not
-resolve; `unquoteSplice` and the Lisp layer's `'` and `,` do not exist; and
-`mlisp format` moves a comment at the end of a line inside a Lisp form to the
-end of the form.  `open M only name ...` is not implemented either; its examples
-are fragments that open a module the documents do not show.
+binds no `Standard`, `Lisp.Notation` or `Standard.Notation`; templates repeat
+with `%each`, not `...`; user code cannot reach kernel forms such as `%let`, so
+a template of a program's own that uses one does not resolve; `unquoteSplice`
+and the Lisp layer's `'` and `,` do not exist; and `mlisp format` moves a
+comment at the end of a line inside a Lisp form to the end of the form.
+`open M only name ...` is not implemented either; its examples are fragments
+that open a module the documents do not show.
 
 ## Departures from the design
 
@@ -350,6 +350,16 @@ sets how many.
   they do not run it, and they convert a program with a type error as it is.
   `mlisp expand --typed` resolves and type checks the file, but does not run it
   either.
+
+### Standard prelude
+
+- **`List` is a record.** The list functions are defined once, unqualified, and
+  `List` is the record of them, so `List.map` and `map` are the same function.
+  The record is a value rather than a module known at compile time, so it
+  cannot be opened, and it has only the list functions the prelude defines: of
+  those [prelude](prelude.md#value-layer) lists, `flatMap`, `first`, `rest`,
+  `last`, `take`, `drop`, `find`, `contains`, `zip`, `unzip`, `product`, `sort`
+  and `sortBy` are missing.
 
 ### Lisp surface
 

@@ -236,3 +236,7 @@ isEmpty = | Nil ⇒ True | _ ⇒ False
 
 all keep list = foldLeft (sofar x ⇒ sofar ∧ keep x) True list
 any keep list = foldLeft (sofar x ⇒ sofar ∨ keep x) False list
+
+-- The list functions are a module as well, so that `List.map` names `map`
+List =
+  { all, any, append, concatenate, filter, foldLeft, foldRight, isEmpty, length, map, range, reverse, sum }
