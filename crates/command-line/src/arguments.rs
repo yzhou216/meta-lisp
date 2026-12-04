@@ -181,9 +181,11 @@ pub enum Command {
     /// and warnings of each.  Open documents are read as the editor holds them and every other
     /// file from disk, and each document's package is found as for any other command.  It
     /// formats a document as `format` does, shows the inferred type scheme of a name and the
-    /// expansion of a macro call on hover, finds where a name was bound, and marks the head of
-    /// each macro call as a semantic token.  It reads the cache under build/ but writes no
-    /// file.
+    /// expansion of a macro call on hover, and finds where a name was bound.  It classifies
+    /// every token for highlighting, as the notation in scope reads it and by what each name
+    /// refers to, lists the top-level declarations of a document, and completes the names in
+    /// scope and the fields of a module or record.  It reads the cache under build/ but writes
+    /// no file.
     LanguageServer,
 }
 
