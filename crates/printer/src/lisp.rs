@@ -5,10 +5,12 @@
 //! The Lisp surface printer.  Kernel terms become s-expressions in the forms of
 //! `library/lisp/notation.mlisp`, laid out on one line when they fit.
 
+use std::sync::Arc;
+
 use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
-    BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
+    BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Guard, Identifier,
     KernelConstructor, Literal, ModuleId, Pattern, Resolution, Target, TypeSyntax,
 };
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
@@ -17,8 +19,8 @@ use crate::{
     Mode, Surface, Unit, WIDTH, binds_own_boolean, canonical,
     comments::{Comment, rendered, start_in, with_unplaced},
     cond, grouped, guard_condition, is_arrow, is_comment_rule, is_cond_fallthrough, local_open,
-    operator, print_module, surface_step, target, unconvertible, without_empty_blocks,
-    written_as_value,
+    operator, print_module, surface_step, target, unconvertible, with_children,
+    without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
@@ -195,6 +197,127 @@ fn with_comments(sexp: Sexp, comments: &[Comment]) -> (Sexp, Vec<Comment>) {
         })
 }
 
+/// Spellings that the Lisp layer gives constructors with aliases, so that a pattern variable
+/// spelled so would read as the constructor
+const CONSTRUCTOR_ALIASES: &[&str] = &["otherwise", "pair", "Cons"];
+
+/// The variables that a pattern binds: each name in it that is not a constructor.
+fn variables(bindings: &BindingTable, pattern: &Pattern) -> Vec<Identifier> {
+    match pattern {
+        Pattern::Name(name) => match target(bindings, name) {
+            Some(Target::Constructor(_)) => Vec::new(),
+            _ => vec![name.clone()],
+        },
+        Pattern::Group(items, _) | Pattern::Or(items, _) | Pattern::Constructor(_, items, _) => {
+            items
+                .iter()
+                .flat_map(|item| variables(bindings, item))
+                .collect()
+        }
+        Pattern::As(name, inner) => std::iter::once(name.clone())
+            .chain(variables(bindings, inner))
+            .collect(),
+        Pattern::Annotated(inner, _) => variables(bindings, inner),
+        Pattern::Wildcard(_) | Pattern::Literal(..) => Vec::new(),
+    }
+}
+
+/// Whether a pattern has a name of this spelling, as a variable or a constructor.
+fn has_name(pattern: &Pattern, spelling: &Symbol) -> bool {
+    match pattern {
+        Pattern::Name(name) => &name.name == spelling,
+        Pattern::Group(items, _) | Pattern::Or(items, _) | Pattern::Constructor(_, items, _) => {
+            items.iter().any(|item| has_name(item, spelling))
+        }
+        Pattern::As(name, inner) => &name.name == spelling || has_name(inner, spelling),
+        Pattern::Annotated(inner, _) => has_name(inner, spelling),
+        Pattern::Wildcard(_) | Pattern::Literal(..) => false,
+    }
+}
+
+/// A pattern with a variable spelled anew.
+fn renamed_pattern(pattern: &Pattern, variable: &Identifier, fresh: &Symbol) -> Pattern {
+    let each = |items: &[Pattern]| {
+        items
+            .iter()
+            .map(|item| renamed_pattern(item, variable, fresh))
+            .collect::<Arc<[_]>>()
+    };
+    let renamed = |name: &Identifier| {
+        if name.name == variable.name && name.scopes == variable.scopes {
+            Identifier {
+                name: fresh.clone(),
+                ..name.clone()
+            }
+        } else {
+            name.clone()
+        }
+    };
+    match pattern {
+        Pattern::Name(name) => Pattern::Name(renamed(name)),
+        Pattern::Group(items, span) => Pattern::Group(each(items), span.clone()),
+        Pattern::Or(items, span) => Pattern::Or(each(items), span.clone()),
+        Pattern::Constructor(info, items, span) => {
+            Pattern::Constructor(info.clone(), each(items), span.clone())
+        }
+        Pattern::As(name, inner) => Pattern::As(
+            renamed(name),
+            Arc::new(renamed_pattern(inner, variable, fresh)),
+        ),
+        Pattern::Annotated(inner, annotation) => Pattern::Annotated(
+            Arc::new(renamed_pattern(inner, variable, fresh)),
+            annotation.clone(),
+        ),
+        Pattern::Wildcard(_) | Pattern::Literal(..) => pattern.clone(),
+    }
+}
+
+/// An expression with each use of a variable spelled anew: each name of its spelling whose
+/// scopes include the variable's, up to a clause or a block that binds the spelling again.
+fn substituted(expression: &Expression, variable: &Identifier, fresh: &Symbol) -> Expression {
+    let rebinds = |fragments: &[Fragment]| {
+        fragments.iter().any(|fragment| {
+            matches!(fragment, Fragment::Define { name, .. } if name.name == variable.name)
+        })
+    };
+    match expression {
+        Expression::Name(name)
+            if name.name == variable.name && variable.scopes.is_subset_of(&name.scopes) =>
+        {
+            Expression::Name(Identifier {
+                name: fresh.clone(),
+                ..name.clone()
+            })
+        }
+        Expression::Lambda { clauses, span } => Expression::Lambda {
+            clauses: clauses
+                .iter()
+                .map(|clause| {
+                    if clause
+                        .patterns
+                        .iter()
+                        .any(|pattern| has_name(pattern, &variable.name))
+                    {
+                        clause.clone()
+                    } else {
+                        Clause {
+                            guard: clause.guard.as_ref().map(|guard| Guard {
+                                expression: substituted(&guard.expression, variable, fresh),
+                                pattern: guard.pattern.clone(),
+                            }),
+                            body: substituted(&clause.body, variable, fresh),
+                            ..clause.clone()
+                        }
+                    }
+                })
+                .collect(),
+            span: span.clone(),
+        },
+        Expression::Let { fragments, .. } if rebinds(fragments) => expression.clone(),
+        other => with_children(other, &|child| substituted(child, variable, fresh)),
+    }
+}
+
 /// Forms of the Lisp layer that hold only clauses after their head
 const CLAUSE_FORMS: &[&str] = &["cond", "match-lambda"];
 
@@ -318,9 +441,15 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         printer,
         |printer, _| printer.clone(),
         |printer, unit, comments| {
-            let sexp = match unit {
-                Unit::Fragment(fragment) => printer.fragment(fragment)?,
-                Unit::Body(body) => Some(printer.expression(body)?),
+            let sexp = match (unit, printer.mode) {
+                (Unit::Fragment(fragment), Mode::Format) => printer.fragment(fragment)?,
+                (Unit::Fragment(fragment), Mode::Convert) => {
+                    printer.fragment(&printer.fragment_with_free_variables(fragment))?
+                }
+                (Unit::Body(body), Mode::Format) => Some(printer.expression(body)?),
+                (Unit::Body(body), Mode::Convert) => {
+                    Some(printer.expression(&printer.with_free_variables(body))?)
+                }
             };
             Ok(match sexp {
                 Some(sexp) => {
@@ -481,6 +610,78 @@ impl Printer<'_> {
             .iter()
             .map(|pattern| self.pattern(pattern))
             .collect()
+    }
+
+    /// A binding with each pattern variable that the Lisp surface would read as a constructor
+    /// renamed, as `with_free_variables` does for an expression.
+    fn fragment_with_free_variables(&self, fragment: &Fragment) -> Fragment {
+        match fragment {
+            Fragment::Define { name, value, span } => Fragment::Define {
+                name: name.clone(),
+                value: self.with_free_variables(value),
+                span: span.clone(),
+            },
+            other => other.clone(),
+        }
+    }
+
+    /// An expression with each pattern variable spelled as one of the Lisp layer's aliases of
+    /// a constructor, such as `otherwise`, renamed together with its uses, since the Lisp
+    /// surface would read it as the constructor.  The new name adds the smallest number that
+    /// no name of the module has, as in `otherwise1`, which is how the surfaces document
+    /// renames clashing locals.
+    fn with_free_variables(&self, expression: &Expression) -> Expression {
+        let renamed = match expression {
+            Expression::Lambda { clauses, span } => Expression::Lambda {
+                clauses: clauses
+                    .iter()
+                    .map(|clause| self.clause_with_free_variables(clause))
+                    .collect(),
+                span: span.clone(),
+            },
+            other => other.clone(),
+        };
+        with_children(&renamed, &|child| self.with_free_variables(child))
+    }
+
+    fn clause_with_free_variables(&self, clause: &Clause) -> Clause {
+        let clashing = clause
+            .patterns
+            .iter()
+            .flat_map(|pattern| variables(self.bindings, pattern))
+            .filter(|variable| CONSTRUCTOR_ALIASES.contains(&&*variable.name))
+            .collect::<Vec<_>>();
+        clashing
+            .into_iter()
+            .fold(clause.clone(), |clause, variable| {
+                let fresh = self.fresh(&variable.name);
+                Clause {
+                    patterns: clause
+                        .patterns
+                        .iter()
+                        .map(|pattern| renamed_pattern(pattern, &variable, &fresh))
+                        .collect(),
+                    guard: clause.guard.as_ref().map(|guard| Guard {
+                        expression: substituted(&guard.expression, &variable, &fresh),
+                        pattern: guard.pattern.clone(),
+                    }),
+                    body: substituted(&clause.body, &variable, &fresh),
+                    ..clause
+                }
+            })
+    }
+
+    /// A spelling followed by the smallest number that gives a name the module does not use.
+    fn fresh(&self, spelling: &str) -> Symbol {
+        let used = |candidate: &str| {
+            self.source.text().contains(candidate)
+                || self.bindings.value_names().any(|name| &**name == candidate)
+        };
+        (1..)
+            .map(|number| format!("{spelling}{number}"))
+            .find(|candidate| !used(candidate))
+            .map(Symbol::from)
+            .expect("some number gives a free name")
     }
 
     /// A top-level binding, or nothing for a step that only the source surface needs.

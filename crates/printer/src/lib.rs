@@ -539,6 +539,111 @@ fn children(expression: &Expression) -> Vec<&Expression> {
     }
 }
 
+/// An expression with each expression directly inside it, the values of its definitions and
+/// the conditions of its guards included, replaced by what `each` gives for it.
+pub(crate) fn with_children(
+    expression: &Expression,
+    each: &dyn Fn(&Expression) -> Expression,
+) -> Expression {
+    let fields = |fields: &[(Identifier, Expression)]| {
+        fields
+            .iter()
+            .map(|(label, value)| (label.clone(), each(value)))
+            .collect::<Arc<[_]>>()
+    };
+    match expression {
+        Expression::Apply {
+            function,
+            arguments,
+            span,
+        } => Expression::Apply {
+            function: Arc::new(each(function)),
+            arguments: arguments.iter().map(each).collect(),
+            span: span.clone(),
+        },
+        Expression::Lambda { clauses, span } => Expression::Lambda {
+            clauses: clauses
+                .iter()
+                .map(|clause| Clause {
+                    guard: clause.guard.as_ref().map(|guard| Guard {
+                        expression: each(&guard.expression),
+                        pattern: guard.pattern.clone(),
+                    }),
+                    body: each(&clause.body),
+                    ..clause.clone()
+                })
+                .collect(),
+            span: span.clone(),
+        },
+        Expression::Let {
+            fragments,
+            body,
+            span,
+        } => Expression::Let {
+            fragments: fragments
+                .iter()
+                .map(|fragment| match fragment {
+                    Fragment::Define { name, value, span } => Fragment::Define {
+                        name: name.clone(),
+                        value: each(value),
+                        span: span.clone(),
+                    },
+                    other => other.clone(),
+                })
+                .collect(),
+            body: Arc::new(each(body)),
+            span: span.clone(),
+        },
+        Expression::Record {
+            fields: record_fields,
+            span,
+        } => Expression::Record {
+            fields: fields(record_fields),
+            span: span.clone(),
+        },
+        Expression::Update {
+            record,
+            fields: updated,
+            span,
+        } => Expression::Update {
+            record: Arc::new(each(record)),
+            fields: fields(updated),
+            span: span.clone(),
+        },
+        Expression::Field {
+            record,
+            label,
+            span,
+        } => Expression::Field {
+            record: Arc::new(each(record)),
+            label: label.clone(),
+            span: span.clone(),
+        },
+        Expression::Annotate {
+            expression: inner,
+            annotation,
+            span,
+        } => Expression::Annotate {
+            expression: Arc::new(each(inner)),
+            annotation: annotation.clone(),
+            span: span.clone(),
+        },
+        Expression::Quote {
+            template,
+            splices,
+            span,
+        } => Expression::Quote {
+            template: template.clone(),
+            splices: splices.iter().map(each).collect(),
+            span: span.clone(),
+        },
+        Expression::Name(_)
+        | Expression::Literal(..)
+        | Expression::Import { .. }
+        | Expression::Constructor(..) => expression.clone(),
+    }
+}
+
 /// An expression and every expression inside it.
 fn descendants(expression: &Expression) -> Vec<&Expression> {
     std::iter::once(expression)
