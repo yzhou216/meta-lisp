@@ -231,6 +231,15 @@ fn hole_names(pieces: &[Piece]) -> Vec<Symbol> {
 /// A group of a line, named by its file, its span and the mode it is read in.
 type GroupKey = (usize, usize, usize, Mode);
 
+fn group_key(span: &Span, mode: Mode) -> GroupKey {
+    (
+        Arc::as_ptr(span.source()) as usize,
+        span.start(),
+        span.end(),
+        mode,
+    )
+}
+
 pub(crate) struct Parser<'context> {
     context: &'context Context,
     /// The scope's rules and operators by spelling
@@ -258,18 +267,31 @@ impl<'context> Parser<'context> {
         mode: Mode,
         read: impl FnOnce() -> Result<Term, Failure>,
     ) -> Result<Term, Failure> {
-        let key = (
-            Arc::as_ptr(span.source()) as usize,
-            span.start(),
-            span.end(),
-            mode,
-        );
+        let key = group_key(span, mode);
         let known = self.groups.borrow().get(&key).cloned();
         known.unwrap_or_else(|| {
             let term = read();
             self.groups.borrow_mut().insert(key, term.clone());
             term
         })
+    }
+
+    /// Reads the parenthesized groups that a group holds alone, each inside the one before,
+    /// innermost first, so that reading each finds the group inside it already read.  Reading
+    /// them outermost first would recurse once for each level, and the parser's frames take
+    /// kilobytes of stack for each, so 50,000 nested parentheses took 400 MB.
+    fn read_nested_first(&self, items: &Arc<[Item]>, mode: Mode) {
+        let alone = |items: &Arc<[Item]>| match items.as_ref() {
+            [Item::Parenthesized { items, span }] => Some((items.clone(), span.clone())),
+            _ => None,
+        };
+        let unread: Vec<(Arc<[Item]>, Span)> =
+            std::iter::successors(alone(items), |(items, _)| alone(items))
+                .take_while(|(_, span)| !self.groups.borrow().contains_key(&group_key(span, mode)))
+                .collect();
+        unread.iter().rev().for_each(|(items, span)| {
+            let _ = self.remembered(span, mode, || self.parenthesized(items, span, mode));
+        });
     }
 
     fn scope(&self) -> &NotationScope {
@@ -525,9 +547,11 @@ impl<'context> Parser<'context> {
                 };
                 Ok((Term::atom(syntax), cursor.advance()))
             }
-            Some(Item::Parenthesized { items, span }) => self
-                .remembered(span, mode, || self.parenthesized(items, span, mode))
-                .map(|term| (term, cursor.advance())),
+            Some(Item::Parenthesized { items, span }) => {
+                self.read_nested_first(items, mode);
+                self.remembered(span, mode, || self.parenthesized(items, span, mode))
+                    .map(|term| (term, cursor.advance()))
+            }
             Some(Item::Bracketed {
                 open,
                 items,
