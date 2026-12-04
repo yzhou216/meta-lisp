@@ -1505,54 +1505,60 @@ fn with_list_splices(template: &Syntax, lists: &[bool]) -> Syntax {
 
 /// Every variable a term refers to, inside lambdas too.
 fn references(term: &Term) -> Vec<VariableId> {
+    references_after(Vec::new(), term)
+}
+
+/// The variables found so far followed by every variable a term refers to.  One list is
+/// passed through the whole term, so a deeply nested term takes time linear in its size
+/// rather than copying the list at each level.
+fn references_after(found: Vec<VariableId>, term: &Term) -> Vec<VariableId> {
+    let fields_after = |found, fields: &[(Symbol, Term)]| {
+        fields
+            .iter()
+            .fold(found, |found, (_, value)| references_after(found, value))
+    };
     match term {
-        Term::Variable { id, .. } => vec![*id],
+        Term::Variable { id, .. } => {
+            let mut found = found;
+            found.push(*id);
+            found
+        }
         Term::Constructor(..)
         | Term::Primitive(..)
         | Term::PrimitiveRecord(_)
         | Term::Module(_)
-        | Term::Literal(..) => Vec::new(),
-        Term::Quote { splices, .. } => splices.iter().flat_map(references).collect(),
+        | Term::Literal(..) => found,
+        Term::Quote { splices, .. } => splices.iter().fold(found, references_after),
         Term::Apply {
             function,
             arguments,
             ..
-        } => references(function)
-            .into_iter()
-            .chain(arguments.iter().flat_map(references))
-            .collect(),
-        Term::Lambda(lambda) => lambda
-            .clauses
+        } => arguments
             .iter()
-            .flat_map(|clause| {
-                clause
-                    .guard
-                    .iter()
-                    .flat_map(|guard| references(&guard.expression))
-                    .chain(references(&clause.body))
-            })
-            .collect(),
-        Term::Let { groups, body } => groups
-            .iter()
-            .flat_map(|group| {
-                group
-                    .functions
-                    .iter()
-                    .chain(group.values.iter())
-                    .flat_map(|definition| references(&definition.value))
-            })
-            .chain(references(body))
-            .collect(),
-        Term::Record { fields, .. } => fields
-            .iter()
-            .flat_map(|(_, value)| references(value))
-            .collect(),
-        Term::Field { record, .. } => references(record),
-        Term::Update { record, fields, .. } => references(record)
-            .into_iter()
-            .chain(fields.iter().flat_map(|(_, value)| references(value)))
-            .collect(),
-        Term::Annotate { term, .. } | Term::Delay(term) | Term::Force(term) => references(term),
+            .fold(references_after(found, function), references_after),
+        Term::Lambda(lambda) => lambda.clauses.iter().fold(found, |found, clause| {
+            let found = clause.guard.iter().fold(found, |found, guard| {
+                references_after(found, &guard.expression)
+            });
+            references_after(found, &clause.body)
+        }),
+        Term::Let { groups, body } => {
+            let found = groups
+                .iter()
+                .flat_map(|group| group.functions.iter().chain(group.values.iter()))
+                .fold(found, |found, definition| {
+                    references_after(found, &definition.value)
+                });
+            references_after(found, body)
+        }
+        Term::Record { fields, .. } => fields_after(found, fields),
+        Term::Field { record, .. } => references_after(found, record),
+        Term::Update { record, fields, .. } => {
+            fields_after(references_after(found, record), fields)
+        }
+        Term::Annotate { term, .. } | Term::Delay(term) | Term::Force(term) => {
+            references_after(found, term)
+        }
     }
 }
 

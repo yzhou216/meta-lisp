@@ -523,47 +523,54 @@ fn dependency_order(values: Vec<Definition>) -> Outcome<Vec<Definition>> {
 /// though the resolver's terms have none, since a value that refers to itself through a lazy
 /// field or parameter has no value either.
 fn direct_references(term: &Term) -> Vec<VariableId> {
+    direct_references_after(Vec::new(), term)
+}
+
+/// The variables found so far followed by those a term uses without going through a lambda.
+/// One list is passed through the whole term, so a deeply nested term takes time linear in
+/// its size rather than copying the list at each level.
+fn direct_references_after(found: Vec<VariableId>, term: &Term) -> Vec<VariableId> {
+    let fields_after = |found, fields: &[(Symbol, Term)]| {
+        fields.iter().fold(found, |found, (_, value)| {
+            direct_references_after(found, value)
+        })
+    };
     match term {
-        Term::Variable { id, .. } => vec![*id],
+        Term::Variable { id, .. } => {
+            let mut found = found;
+            found.push(*id);
+            found
+        }
         Term::Lambda(_)
         | Term::Constructor(..)
         | Term::Primitive(..)
         | Term::PrimitiveRecord(_)
         | Term::Module(_)
-        | Term::Literal(..) => Vec::new(),
-        Term::Quote { splices, .. } => splices.iter().flat_map(direct_references).collect(),
-        Term::Delay(inner) | Term::Force(inner) => direct_references(inner),
+        | Term::Literal(..) => found,
+        Term::Quote { splices, .. } => splices.iter().fold(found, direct_references_after),
+        Term::Delay(inner) | Term::Force(inner) => direct_references_after(found, inner),
         Term::Apply {
             function,
             arguments,
             ..
-        } => direct_references(function)
-            .into_iter()
-            .chain(arguments.iter().flat_map(direct_references))
-            .collect(),
-        Term::Let { groups, body } => groups
-            .iter()
-            .flat_map(|group| {
-                group
-                    .values
-                    .iter()
-                    .flat_map(|value| direct_references(&value.value))
-            })
-            .chain(direct_references(body))
-            .collect(),
-        Term::Record { fields, .. } => fields
-            .iter()
-            .flat_map(|(_, value)| direct_references(value))
-            .collect(),
-        Term::Field { record, .. } => direct_references(record),
-        Term::Update { record, fields, .. } => direct_references(record)
-            .into_iter()
-            .chain(
-                fields
-                    .iter()
-                    .flat_map(|(_, value)| direct_references(value)),
-            )
-            .collect(),
-        Term::Annotate { term, .. } => direct_references(term),
+        } => arguments.iter().fold(
+            direct_references_after(found, function),
+            direct_references_after,
+        ),
+        Term::Let { groups, body } => {
+            let found = groups
+                .iter()
+                .flat_map(|group| group.values.iter())
+                .fold(found, |found, value| {
+                    direct_references_after(found, &value.value)
+                });
+            direct_references_after(found, body)
+        }
+        Term::Record { fields, .. } => fields_after(found, fields),
+        Term::Field { record, .. } => direct_references_after(found, record),
+        Term::Update { record, fields, .. } => {
+            fields_after(direct_references_after(found, record), fields)
+        }
+        Term::Annotate { term, .. } => direct_references_after(found, term),
     }
 }
