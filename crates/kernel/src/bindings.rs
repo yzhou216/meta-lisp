@@ -223,7 +223,8 @@ impl BindingTable {
         }
     }
 
-    /// Both tables' bindings.
+    /// Both tables' bindings, each name's from this table before those from the other, so
+    /// that the other's win among bindings with the same scopes.
     pub fn union(&self, other: &BindingTable) -> Self {
         Self::of(
             union_of(&self.values, &other.values),
@@ -290,16 +291,28 @@ fn bind_in<T: Clone>(
     table.update(name.clone(), existing + Vector::unit(binding))
 }
 
+/// The bindings of both tables, each name's from the first table before those from the second.
+/// The names of the smaller table are added to the larger, so joining a small table to a large
+/// one, or to an empty one, takes time in proportion to the small one.
 fn union_of<T: Clone>(
     first: &HashMap<Symbol, Vector<Binding<T>>>,
     second: &HashMap<Symbol, Vector<Binding<T>>>,
 ) -> HashMap<Symbol, Vector<Binding<T>>> {
-    second
-        .iter()
-        .fold(first.clone(), |table, (name, bindings)| {
-            let existing = table.get(name).cloned().unwrap_or_default();
-            table.update(name.clone(), existing + bindings.clone())
-        })
+    if second.len() <= first.len() {
+        second
+            .iter()
+            .fold(first.clone(), |table, (name, bindings)| {
+                let earlier = table.get(name).cloned().unwrap_or_default();
+                table.update(name.clone(), earlier + bindings.clone())
+            })
+    } else {
+        first
+            .iter()
+            .fold(second.clone(), |table, (name, bindings)| {
+                let later = table.get(name).cloned().unwrap_or_default();
+                table.update(name.clone(), bindings.clone() + later)
+            })
+    }
 }
 
 /// The mixfix names of a namespace by their first part.
@@ -423,6 +436,40 @@ mod tests {
             )),
             Resolution::Ambiguous(_)
         ));
+    }
+
+    #[test]
+    fn the_second_table_of_a_union_wins_whichever_is_larger() {
+        let module = ScopeSet::of(Scope::named("module"));
+        let name = Symbol::from("x");
+        let small = BindingTable::new().bind(&name, binding(module.clone(), 1));
+        let large = (0..100).fold(
+            BindingTable::new().bind(&name, binding(module.clone(), 2)),
+            |table, other| {
+                table.bind(
+                    &Symbol::from(format!("y{other}").as_str()),
+                    binding(module.clone(), other),
+                )
+            },
+        );
+        let resolved = |table: BindingTable| match table.resolve(&Identifier::new(
+            "x",
+            module.clone(),
+            None,
+        )) {
+            Resolution::Found(found) => Some(found.target.clone()),
+            _ => None,
+        };
+        assert_eq!(
+            resolved(small.union(&large)),
+            Some(Target::Variable(VariableId(2)))
+        );
+        assert_eq!(
+            resolved(large.union(&small)),
+            Some(Target::Variable(VariableId(1)))
+        );
+        assert_eq!(small.union(&large).value_bindings(&name).count(), 2);
+        assert_eq!(BindingTable::new().union(&large).value_names().count(), 101);
     }
 
     #[test]
