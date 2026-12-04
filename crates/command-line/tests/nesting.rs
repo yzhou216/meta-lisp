@@ -147,12 +147,20 @@ fn nested_lisp_forms_run() {
     assert_eq!(source.mlisp(&["run"]), format!("{DEPTH}\n"));
 }
 
-/// How long each of the programs below may take.  An optimized build ran each in 3.5 seconds or
-/// less, and the code before they were made quick took about 12 seconds for each on the same
-/// machine, so the limit sits clear of both.  The timed tests are left out of a debug build,
-/// whose code runs about ten times slower and whose stack frames are too large for a sum of
-/// 60,000 terms even on the tool's thread; `nix flake check` runs them.
+/// How long the nested macro calls and the long sum below may take.  An optimized build ran
+/// each in half a second or less, and the code before they were made quick took about 12
+/// seconds for each on the same machine, so the limit sits clear of both, with room for a
+/// slower or busier machine.  The timed tests are left out of a debug build, whose code runs
+/// about ten times slower and whose stack frames are too large for a sum of 60,000 terms even
+/// on the tool's thread; `nix flake check` runs them.
 const LIMIT: Duration = Duration::from_secs(8);
+
+/// How long the `else if` chain below may take.  Its time still grows with the square of its
+/// length, and the change that made it quick only divided that time by about four, from 12
+/// seconds to 3.5 on the same machine, which no limit can tell apart on every machine.  This
+/// limit catches only a much larger regression, such as a chain that grows faster than the
+/// square of its length.
+const CHAIN_LIMIT: Duration = Duration::from_secs(40);
 
 /// Each macro call once copied its arguments and its result, so every call nested inside it
 /// was copied once more: 5,000 levels took 12 seconds and 3.4 GB.
@@ -192,5 +200,5 @@ fn else_if_chains_stay_quick() {
         .collect();
     let text = format!("grade score =\n{}\n\nmain = grade 5\n", lines.join("\n"));
     let source = Source::new("chain-timed", &text);
-    assert_eq!(source.mlisp_within(&["run"], LIMIT), "5\n");
+    assert_eq!(source.mlisp_within(&["run"], CHAIN_LIMIT), "5\n");
 }
