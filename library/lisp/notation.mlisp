@@ -10,7 +10,7 @@
 ; surface's token rules and syntax rules wherever this layer is opened, and mixfix is off, so
 ; operators are written first, as in (+ 1 2), and reach their mixfix names by their first part.
 
-(%token delimiter ".")
+(%token delimiter "." "...")
 (%token bracket "[" "]")
 (%mixfix off)
 

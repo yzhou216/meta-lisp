@@ -12,8 +12,6 @@
 types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
 
 # Syntax rules
-prelude.md#multi-clause-lambda:1  fails  templates have no ... repetition; the kernel form is %each
-prelude.md#type-declarations:1  fails  templates have no ... repetition; the kernel form is %each
 prelude.md#match-is-a-function:2  fails  there is no Form module of shared form constructors
 prelude.md#overriding-the-prelude:4  fails  there is no Form module of shared form constructors
 notation.md#examples:4  fails  user code cannot reach kernel forms, so a %let in a user's template is not bound

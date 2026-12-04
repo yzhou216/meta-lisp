@@ -292,6 +292,52 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_ellipsis_repeats_the_item_before_it() {
+        let scope = standard().apply(&NotationBinding::Token(TokenRule::Delimiter("...".into())));
+        let cases = rule(
+            &scope,
+            "expression",
+            vec![
+                literal("cases"),
+                Piece::Group {
+                    name: Some("clauses".into()),
+                    alternatives: Arc::from([Arc::from([
+                        literal("|"),
+                        hole("patterns", "pattern", Repeat::OneOrMore),
+                        Piece::Group {
+                            name: None,
+                            alternatives: Arc::from([Arc::from([
+                                literal("when"),
+                                hole("guard", "expression", Repeat::One),
+                            ])]),
+                            repeat: Repeat::Optional,
+                        },
+                        literal("=>"),
+                        hole("body", "block", Repeat::One),
+                    ])]),
+                    repeat: Repeat::OneOrMore,
+                },
+            ],
+            "%lambda (%clause (patterns ...) guard body) ...",
+        );
+        let scope = scope.apply(&cases);
+        assert_eq!(
+            shows(&scope, "cases | x y => x | 0 n when n == 0 => n"),
+            "(%lambda (%clause (x y) x) (%clause (0 n) (_==_ n 0) n))"
+        );
+        let nothing_repeated = rule(
+            &scope,
+            "expression",
+            vec![
+                literal("both"),
+                hole("items", "expression", Repeat::OneOrMore),
+            ],
+            "f ... items",
+        );
+        assert!(parse(&scope.apply(&nothing_repeated), "both 1").is_err());
+    }
+
     /// Found while fuzzing: a rule that reads a whole group and then fails, as an annotation
     /// rule does on a group without `:`, left the plain reading to read every group inside it
     /// again, so each level of nesting doubled the time.  Forty levels would take hours.

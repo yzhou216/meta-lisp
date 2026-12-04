@@ -84,15 +84,15 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 10 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 8 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
-Besides the departures below, the known failures show these gaps: templates
-repeat with `%each`, not `...`; user code cannot reach kernel forms such as
-`%let`, so a template of a program's own that uses one does not resolve.
+Besides the departures below, the known failures show these gaps: user code
+cannot reach kernel forms such as `%let`, so a template of a program's own that
+uses one does not resolve.
 `open M only name ...` is not implemented either; its examples are fragments
 that open a module the documents do not show.
 
@@ -155,6 +155,16 @@ that open a module the documents do not show.
 
 ### Notation
 
+- **`...` is read by the compiler.** An item of a template's group followed by
+  `...` is repeated once per match, as
+  [prelude](prelude.md#syntax-rules) describes, next to the kernel's `%each`.
+  A hole that a repeated hole or an unnamed repeated group bound to a sequence
+  is repeated item by item; otherwise the repetition is the innermost named
+  group that holds every grouped hole the item uses.  One `...` repeats one
+  level.  Both preludes declare `...` a delimiter, so it is one token, and the
+  kernel recognizes it by position inside a template, as it does `%each`;
+  [kernel](kernel.md#what-the-kernel-fixes) lists `%each` among the words it
+  fixes, but not `...`.
 - **A repeated group's nodes are located at the group.** What a template builds
   for one match of a repeated group, such as one clause of a `|` lambda, has the
   span of that match.  The rest of an expansion has the span of the whole rule
