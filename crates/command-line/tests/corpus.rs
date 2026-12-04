@@ -22,15 +22,16 @@ use std::{
     process::Output,
 };
 
-use common::{mlisp, observed, shown};
+use common::{corpus, mlisp, observed, shown};
 
 /// The suites whose programs native code must run as the interpreter does.
 #[cfg(unix)]
 const NATIVE_SUITES: [&str; 3] = ["kernel", "standard", "types"];
 
-fn corpus() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests")
-}
+/// Programs that only an optimized build runs, as `nix flake check` does, since the interpreter
+/// of a debug build would take minutes over them.  A test of the driver runs `even-odd.mlisp`
+/// with a shorter chain of calls in a debug build.
+const OPTIMIZED_ONLY: [&str; 1] = ["kernel-even-odd"];
 
 /// One program of the corpus.
 struct Program {
@@ -195,7 +196,12 @@ fn ran(program: &Program) -> Ran {
 
 #[test]
 fn programs_print_their_golden_output_natively_too() {
-    let programs = programs();
+    let programs = programs()
+        .into_iter()
+        .filter(|program| {
+            !(cfg!(debug_assertions) && OPTIMIZED_ONLY.contains(&program.name.as_str()))
+        })
+        .collect::<Vec<_>>();
     let results = std::thread::scope(|scope| {
         let running = programs
             .iter()

@@ -4,7 +4,11 @@
 
 //! Whole programs in memory, from source text to the value of `main`.
 
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use meta_lisp_printer::{Surface, convert};
 
@@ -23,6 +27,38 @@ impl Sources for Memory {
     fn read(&self, path: &Path) -> Option<String> {
         self.0.get(path).cloned()
     }
+}
+
+/// Source text read from the repository.
+struct Repository;
+
+impl Sources for Repository {
+    fn read(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+}
+
+/// The directory `tests/` at the root of the repository, which holds the programs that the
+/// milestones name.
+fn corpus() -> PathBuf {
+    normalized(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"))
+}
+
+/// The project a program belongs to, as the command-line tool finds it: the directory of the
+/// nearest manifest, or the program's own directory.
+fn project_of(program: &Path) -> (PathBuf, Manifest) {
+    let directory = program.parent().map(Path::to_path_buf).unwrap_or_default();
+    directory
+        .ancestors()
+        .take_while(|ancestor| ancestor.starts_with(corpus()))
+        .find(|ancestor| ancestor.join("mlisp.toml").is_file())
+        .map(|root| {
+            let text = std::fs::read_to_string(root.join("mlisp.toml")).unwrap_or_default();
+            let manifest =
+                Manifest::parse(&text).unwrap_or_else(|error| panic!("{}", error.render()));
+            (root.to_path_buf(), manifest)
+        })
+        .unwrap_or((directory, Manifest::default()))
 }
 
 fn kernel_only() -> Manifest {
@@ -96,13 +132,66 @@ fn integers_have_arbitrary_precision() {
     assert_eq!(value(program), "265252859812191058636308480000000");
 }
 
+/// The value of `main` in a kernel-only program, and the most frames that the continuation of
+/// any evaluation held at once while it compiled.
+fn value_and_deepest_continuation(text: &str) -> (String, usize) {
+    let memory = Memory::default();
+    let session = Session::new("/project", kernel_only(), &memory);
+    let deepest = Arc::new(AtomicUsize::new(0));
+    lock(&session.runtime).deepest_continuation = Some(deepest.clone());
+    let value = session
+        .compile_text("main.mlisp", text)
+        .map(|compiled| main_value(&compiled.value).to_string())
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    (value, deepest.load(Ordering::Relaxed))
+}
+
+/// `tests/kernel/even-odd.mlisp` makes a chain of ten million mutually recursive tail calls, as
+/// milestone M0 asks, and its continuation never holds more frames than it does for a chain of
+/// ten.  A debug build, which runs the interpreter several times slower, makes a chain of a
+/// hundred thousand instead.
 #[test]
-fn mutually_recursive_tail_calls_run_in_constant_space() {
-    let program =
-        "(%define isEven (%lambda (%clause (0) 1) (%clause (n) (isOdd (%integer.subtract n 1)))))
-(%define isOdd (%lambda (%clause (0) 0) (%clause (n) (isEven (%integer.subtract n 1)))))
-(%define main (isEven 1000000))";
-    assert_eq!(value(program), "1");
+fn even_odd_makes_ten_million_tail_calls_in_a_constant_continuation() {
+    let path = corpus().join("kernel").join("even-odd.mlisp");
+    let program = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} cannot be read: {error}", path.display()));
+    let length = "10000000";
+    assert_eq!(
+        program.matches(length).count(),
+        1,
+        "even-odd.mlisp makes one chain of {length} calls"
+    );
+    let chain = |calls: &str| value_and_deepest_continuation(&program.replace(length, calls));
+    let (value, deep) = chain(if cfg!(debug_assertions) {
+        "100000"
+    } else {
+        length
+    });
+    let (_, shallow) = chain("10");
+    assert_eq!(value, "[True, True, False]");
+    assert_eq!(
+        deep, shallow,
+        "the continuation grew with the length of the chain"
+    );
+}
+
+/// A call that is not in tail position keeps a frame until it returns, so the continuation of
+/// a recursion that is not a tail call grows with its depth.
+#[test]
+fn a_recursion_that_is_not_a_tail_call_grows_the_continuation() {
+    let deepest = |depth: usize| {
+        value_and_deepest_continuation(&format!(
+            "(%define count (%lambda (%clause (0) 0) (%clause (n) (%integer.add 1 (count (%integer.subtract n 1))))))
+(%define main (count {depth}))"
+        ))
+    };
+    let (value, deep) = deepest(1000);
+    let (_, shallow) = deepest(10);
+    assert_eq!(value, "1000");
+    assert!(
+        deep >= shallow + 990,
+        "{deep} frames for 1000 calls, {shallow} for 10"
+    );
 }
 
 #[test]

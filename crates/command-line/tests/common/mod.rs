@@ -8,9 +8,15 @@
 #![allow(dead_code)]
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Output},
 };
+
+/// The directory `tests/` at the root of the repository, which holds the programs that the
+/// milestones name.
+pub fn corpus() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests")
+}
 
 /// `mlisp` with its diagnostics drawn graphically and without color, whatever the environment
 /// of the tests asks for, so that golden output is the same everywhere.  Its standard error is

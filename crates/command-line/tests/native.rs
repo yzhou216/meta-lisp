@@ -22,7 +22,7 @@ use std::{
     process::Output,
 };
 
-use common::{built, mlisp, observed, shown};
+use common::{built, corpus, mlisp, observed, shown};
 
 /// A directory of its own for one test.
 fn directory(name: &str) -> PathBuf {
@@ -225,6 +225,40 @@ fn tail_calls_and_deep_recursion_need_no_stack() {
         "1000000\n",
         "{}",
         shown(&long)
+    );
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// `tests/kernel/even-odd.mlisp` natively, with a chain of a hundred million mutually recursive
+/// tail calls instead of its ten million.  The runtime runs a program on a stack of 1 GiB, and
+/// a call that is not a tail call keeps at least 16 bytes of it on x86-64 and AArch64, its
+/// return address and the alignment that both keep, so the stack could hold fewer than 68
+/// million such calls.  The chain finishes only because each call replaces the one before it,
+/// on every target that the test runs on.
+#[test]
+fn even_odd_makes_more_tail_calls_than_the_stack_could_hold() {
+    let directory = directory("even-odd");
+    let kernel = corpus().join("kernel");
+    std::fs::copy(kernel.join("mlisp.toml"), directory.join("mlisp.toml"))
+        .expect("the kernel's manifest can be copied");
+    let program =
+        std::fs::read_to_string(kernel.join("even-odd.mlisp")).expect("even-odd.mlisp can be read");
+    let length = "10000000";
+    assert_eq!(
+        program.matches(length).count(),
+        1,
+        "even-odd.mlisp makes one chain of {length} calls"
+    );
+    let output = native(
+        &directory,
+        "even-odd",
+        &program.replace(length, "100000000"),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[True, True, False]\n",
+        "{}",
+        shown(&output)
     );
     let _ = std::fs::remove_dir_all(&directory);
 }

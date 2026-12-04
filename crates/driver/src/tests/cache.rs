@@ -556,19 +556,6 @@ fn equal_modules_give_equal_files() {
     assert_eq!(*first.files(), *second.files());
 }
 
-/// Source text read from the repository.
-struct Repository;
-
-impl Sources for Repository {
-    fn read(&self, path: &Path) -> Option<String> {
-        std::fs::read_to_string(path).ok()
-    }
-}
-
-fn corpus() -> PathBuf {
-    normalized(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests"))
-}
-
 /// Every program under `tests/`, a file of a suite or a directory's `main.mlisp`, except the
 /// kernel's.  Those start from the kernel and import nothing, so the cache has nothing to load
 /// for them, and some of them run for a long time.
@@ -600,23 +587,6 @@ fn corpus_programs() -> Vec<PathBuf> {
             }
         })
         .collect()
-}
-
-/// The project a program belongs to, as the command-line tool finds it: the directory of the
-/// nearest manifest, or the program's own directory.
-fn project_of(program: &Path) -> (PathBuf, Manifest) {
-    let directory = program.parent().map(Path::to_path_buf).unwrap_or_default();
-    directory
-        .ancestors()
-        .take_while(|ancestor| ancestor.starts_with(corpus()))
-        .find(|ancestor| ancestor.join("mlisp.toml").is_file())
-        .map(|root| {
-            let text = std::fs::read_to_string(root.join("mlisp.toml")).unwrap_or_default();
-            let manifest =
-                Manifest::parse(&text).unwrap_or_else(|error| panic!("{}", error.render()));
-            (root.to_path_buf(), manifest)
-        })
-        .unwrap_or((directory, Manifest::default()))
 }
 
 /// What one pass over a program found.
