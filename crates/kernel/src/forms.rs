@@ -194,10 +194,12 @@ pub enum Primitive {
     Introduce,
     /// `%render tree`: the tree as standard-surface text
     Render,
+    /// `%location tree`: `"path:line:column"` of where the tree starts in the source
+    Location,
 }
 
 impl Primitive {
-    pub const ALL: [Primitive; 23] = [
+    pub const ALL: [Primitive; 24] = [
         Primitive::IntegerAdd,
         Primitive::IntegerSubtract,
         Primitive::IntegerMultiply,
@@ -221,6 +223,7 @@ impl Primitive {
         Primitive::Abort,
         Primitive::Introduce,
         Primitive::Render,
+        Primitive::Location,
     ];
 
     /// The record a primitive belongs to and its field name in it, if it belongs to one.
@@ -248,7 +251,8 @@ impl Primitive {
             | Primitive::Show
             | Primitive::Abort
             | Primitive::Introduce
-            | Primitive::Render => None,
+            | Primitive::Render
+            | Primitive::Location => None,
         }
     }
 
@@ -260,6 +264,7 @@ impl Primitive {
             (None, Primitive::Show) => "%show".to_owned(),
             (None, Primitive::Introduce) => "%introduce".to_owned(),
             (None, Primitive::Render) => "%render".to_owned(),
+            (None, Primitive::Location) => "%location".to_owned(),
             (None, _) => "%abort".to_owned(),
         }
     }
@@ -274,7 +279,8 @@ impl Primitive {
             | Primitive::StringLength
             | Primitive::Show
             | Primitive::Abort
-            | Primitive::Render => 1,
+            | Primitive::Render
+            | Primitive::Location => 1,
             Primitive::StringSlice => 3,
             _ => 2,
         }

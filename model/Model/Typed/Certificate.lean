@@ -58,9 +58,10 @@ is read as the term of `Model.Typed.Quotation` that builds the template's tree f
 trees, and the checker checks it as it checks any term.  The model's trees leave out the hygiene
 scopes that the interpreter's trees carry, so `%introduce`, which gives a tree the scopes of a
 macro call, is read as the function that gives its tree as it is.  `%render`, which writes a
-tree as standard-surface text, is opaque like the float primitives, a function of its type that
-aborts.  A template that holds a block of bindings, which the certificate shows only by its
-position in the source, stays outside the core.
+tree as standard-surface text, and `%location`, which gives the place in the source where a
+tree starts, are opaque like the float primitives, functions of their types that abort.  A
+template that holds a block of bindings, which the certificate shows only by its position in the
+source, stays outside the core.
 
 A module's body, the record of what it exports, uses its polymorphic values at type variables
 that no scheme generalizes.  The module is checked where these variables admit equality, as a
@@ -252,11 +253,12 @@ describes.  The model's trees have no scopes, so it gives its tree as it is. -/
 def introduce : Term :=
   .lambda [treeType, treeType] treeType [.plain [.wildcard, .variable "tree"] (.variable "tree" [])]
 
-/-- The primitives on syntax trees: `%introduce`, and `%render`, which the model does not
-compute. -/
+/-- The primitives on syntax trees: `%introduce`, and `%render` and `%location`, which the
+model does not compute, since its trees hold no places in the source. -/
 def treePrimitive : String → Option Term
   | "%introduce" => some introduce
   | "%render" => some (opaquePrimitive "%render" [treeType] .string)
+  | "%location" => some (opaquePrimitive "%location" [treeType] .string)
   | _ => none
 
 /-- The template of a quotation with `count` splices, from the tree that its string holds.  A
@@ -703,6 +705,8 @@ def evaluate (text : String) : String :=
 #guard fails "(%let () (%render \"text\"))"
 #guard fails "(%let () (%introduce (%name \"context\") \"it\"))"
 #guard fails "(%let () (%integer.add (%render (%name \"x\")) 1))"
+#guard checks "(%let () (%string.append (%location (%name \"x\")) \"!\"))"
+#guard fails "(%let () (%location \"text\"))"
 
 -- A quotation's erasure builds the tree with the splice's tree in place of its placeholder,
 -- `%introduce` gives its tree as it is, since the model keeps no scopes, and `%render` aborts

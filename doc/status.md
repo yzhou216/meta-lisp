@@ -84,7 +84,7 @@ records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 17 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 15 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -263,9 +263,15 @@ module the documents do not show.
   is the one thing it supports; `Context.isBound`, `Context.sameBinding` and the
   name supply are not implemented.
 - **A small `Syntax` module.** `Syntax.name`, `integer`, `float`, `text`,
-  `group`, `children`, `render`, `introduceAtUseSite` and `reject` exist;
-  `withChildren` and `location` do not. `reject` reports its message at the
-  call, not at the tree it is given.
+  `group`, `children`, `render`, `location`, `introduceAtUseSite` and `reject`
+  exist; `withChildren` does not. `reject` reports its message at the call, not
+  at the tree it is given.
+- **Trees that a macro builds have no place.** `Syntax.location`, the kernel
+  primitive `%location`, gives where a tree read from source starts, with the
+  path relative to the project root.  A tree that a macro builds with a
+  constructor has no span, so `location` aborts on it, and `mlisp convert` does
+  not list the macro calls that use `location`.  Native code aborts on
+  `%location` as on the other primitives on trees.
 - **`Syntax.render` does not read fixities.** It writes an operator in an open
   first or last hole of another operator in parentheses, so `(1 + 2) * 3 :: [4]`
   renders as `((1 + 2) * 3) :: [4]`; the text reads back as the same tree under
@@ -768,15 +774,17 @@ constructed values.
   - The model's trees leave out the hygiene scopes that the interpreter keeps on
     names, so a tree of the model is the interpreter's tree without its scopes.
     `%introduce`, which only changes scopes, is read as the function that gives
-    its tree as it is, and `%render`, which writes a tree as standard-surface
-    text, is opaque like the float primitives, a function of its type that
-    aborts.  Type safety then holds of the module with its trees without scopes
-    and its renderings replaced by aborts.  The interpreter compares and shows a
-    tree by its printed text, and the model a constructed value by its
-    constructors, so `%equal`, `%compare` and `%show` on trees may give other
-    results in the model; type safety does not depend on which.  A template that
-    holds a block of bindings, which the certificate shows only by its position
-    in the source, is skipped, since the model's trees have no blocks.
+    its tree as it is.  `%render`, which writes a tree as standard-surface text,
+    and `%location`, which gives where a tree starts in the source, are opaque
+    like the float primitives, functions of their types that abort, since the
+    model's trees hold no places.  Type safety then holds of the module with its
+    trees without scopes and its renderings and locations replaced by aborts.
+    The interpreter compares and shows a tree by its printed text, and the model
+    a constructed value by its constructors, so `%equal`, `%compare` and `%show`
+    on trees may give other results in the model; type safety does not depend on
+    which.  A template that holds a block of bindings, which the certificate
+    shows only by its position in the source, is skipped, since the model's
+    trees have no blocks.
   - `mlisp expand --typed` prints a field of an earlier module's record, such as
     `Stack.push`, as an assumed name, and a module's record used as a value, as
     the prelude re-exports `Syntax`, as a record of such fields, each at its

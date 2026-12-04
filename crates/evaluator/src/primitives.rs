@@ -165,6 +165,20 @@ pub(crate) fn apply(primitive: Primitive, arguments: &[Value]) -> Result<Value, 
         (Primitive::Render, [Value::Syntax(tree)]) => {
             Ok(Value::Text(Arc::from(meta_lisp_tree::render(tree))))
         }
+        (Primitive::Location, [Value::Syntax(tree)]) => match &tree.span {
+            Some(span) => {
+                let location = span.location();
+                Ok(Value::Text(Arc::from(format!(
+                    "{}:{}:{}",
+                    span.source().path(),
+                    location.line,
+                    location.column
+                ))))
+            }
+            None => Err(Failure::Abort(format!(
+                "`{tree}` was built by a macro, so it has no place in the source"
+            ))),
+        },
         (primitive, arguments) => Err(Failure::Type(format!(
             "`{}` takes {} arguments, not {}",
             primitive.name(),

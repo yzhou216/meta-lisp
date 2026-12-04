@@ -21,5 +21,8 @@
 -- parentheses
 (%define render %render)
 
+-- Where the tree starts, as `path:line:column` with the path relative to the project root
+(%define location %location)
+
 -- Stops the expansion with a message, which is reported at the macro call
 (%define reject (%lambda (%clause (_ message) (%abort message))))

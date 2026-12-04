@@ -128,7 +128,7 @@ fn runtime_function(primitive: Primitive) -> Option<&'static str> {
         Primitive::Compare => "ml_compare",
         Primitive::Show => "ml_show",
         Primitive::Abort => "ml_abort",
-        Primitive::Introduce | Primitive::Render => return None,
+        Primitive::Introduce | Primitive::Render | Primitive::Location => return None,
     })
 }
 
