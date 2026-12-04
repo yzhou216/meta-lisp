@@ -36,7 +36,7 @@ use meta_lisp_kernel::{BindingTable, Identifier, ModuleId, Resolution, Target};
 use meta_lisp_patterns::{Universe, check_module, module_data};
 use meta_lisp_printer::{convert, format};
 use meta_lisp_resolver::{Group, ResolvedModule, Term, resolve_module};
-use meta_lisp_tree::Symbol;
+use meta_lisp_tree::{NotationScope, Symbol};
 use meta_lisp_types::{
     Environment as TypeEnvironment, ModuleTypes, check_module as check_types, kernel_environment,
 };
@@ -453,6 +453,14 @@ impl<'sources> Session<'sources> {
                 resolved: checked.resolved,
                 types: checked.types,
             })
+    }
+
+    /// The notation that the module in a file reads its first line with, which is that of
+    /// the prelude it starts in, as an editor needs it to read a file that does not check.
+    pub fn starting_notation(&self, path: &Path) -> Outcome<NotationScope> {
+        let (id, origin) = self.file_origin(path);
+        self.starting_for(&id, &origin)
+            .map(|starting| meta_lisp_expander::starting_notation(&starting))
     }
 
     /// The name that diagnostics give the source file at a path: the path relative to the
