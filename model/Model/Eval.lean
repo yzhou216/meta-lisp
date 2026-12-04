@@ -11,8 +11,9 @@ import Model.Syntax
 
 A big-step evaluator with fuel for the untyped kernel, with the interpreter's semantics: call
 by value, clauses tried in order, a guard that must match its pattern, integers of arbitrary
-precision with division that truncates toward zero, strings indexed by Unicode scalar values,
-and aborts that end the program.  Every recursive call takes one unit of fuel, so evaluation
+precision with division that truncates toward zero, IEEE 754 binary64 floats, which compare by
+the standard's total order, strings indexed by Unicode scalar values, and aborts that end the
+program.  Every recursive call takes one unit of fuel, so evaluation
 always ends, with a value, an abort, a stuck term, or no fuel left.
 
 The functions of a block refer to each other through `Value.recursive`, which rebuilds the
@@ -23,6 +24,7 @@ namespace Model
 
 inductive Value where
   | integer (value : Int)
+  | float (value : Float)
   | text (value : String)
   | constructed (constructor : Constructor) (fields : List Value)
   /-- A record, with its fields sorted by label -/
@@ -90,8 +92,10 @@ def lookup (environment : Environment) (name : String) : Result Value :=
 /-- How many arguments a function takes before it runs. -/
 def primitiveArity : String → Option Nat
   | "%integer.add" | "%integer.subtract" | "%integer.multiply" | "%integer.divide"
-  | "%integer.remainder" | "%string.append" | "%equal" | "%compare" => some 2
-  | "%integer.toString" | "%string.length" | "%show" | "%abort" => some 1
+  | "%integer.remainder" | "%float.add" | "%float.subtract" | "%float.multiply"
+  | "%float.divide" | "%string.append" | "%equal" | "%compare" => some 2
+  | "%integer.toString" | "%float.squareRoot" | "%float.fromInteger" | "%float.truncate"
+  | "%float.toString" | "%string.length" | "%show" | "%abort" => some 1
   | "%string.slice" => some 3
   | _ => none
 
@@ -112,9 +116,11 @@ def Value.listElements : Value → Option (List Value)
 
 mutual
   /-- Structural order: constructors by position in their type and then by fields, records by
-  labels and then values, strings by code point.  Functions cannot be compared. -/
+  labels and then values, strings by code point, and floats by the IEEE 754 total order.
+  Functions cannot be compared. -/
   def compare : Value → Value → Result Ordering
     | .integer left, .integer right => pure (Ord.compare left right)
+    | .float left, .float right => pure (Model.Floats.totalCompare left right)
     | .text left, .text right => pure (Ord.compare left right)
     | .constructed left leftFields, .constructed right rightFields =>
       match Ord.compare left.index right.index with
@@ -164,6 +170,7 @@ mutual
   /-- A value as the interpreter shows it, in the standard surface's literal notation. -/
   partial def display : Value → String
     | .integer value => toString value
+    | .float value => Model.Floats.literal value
     | .text value => textLiteral value
     | .record [] => "{}"
     | .record fields =>
@@ -178,12 +185,14 @@ mutual
       | none, _ => " ".intercalate (constructor.name :: fields.map argument)
     | _ => "<function>"
 
-  /-- A constructor's field, in parentheses when it is itself an application or negative. -/
+  /-- A constructor's field, in parentheses when it is itself an application or negative, as a
+  float is when its sign bit is set. -/
   partial def argument (value : Value) : String :=
     let parenthesized := match value with
       | .constructed constructor (_ :: _) =>
         value.listElements.isNone && constructor.name != "_,_"
       | .integer integer => integer < 0
+      | .float float => Model.Floats.isSignNegative float
       | _ => false
     if parenthesized then s!"({display value})" else display value
 end
@@ -191,6 +200,10 @@ end
 def integerOf : Value → Result Int
   | .integer value => pure value
   | _ => stuck "an integer was expected"
+
+def floatOf : Value → Result Float
+  | .float value => pure value
+  | _ => stuck "a float was expected"
 
 def textOf : Value → Result String
   | .text value => pure value
@@ -216,6 +229,18 @@ def primitive (name : String) (arguments : List Value) : Result Value :=
     if divisor == 0 then throw (.abort "division by zero")
     pure (.integer ((← integerOf a).tmod divisor))
   | "%integer.toString", [a] => do pure (.text (toString (← integerOf a)))
+  | "%float.add", [a, b] => do pure (.float ((← floatOf a) + (← floatOf b)))
+  | "%float.subtract", [a, b] => do pure (.float ((← floatOf a) - (← floatOf b)))
+  | "%float.multiply", [a, b] => do pure (.float ((← floatOf a) * (← floatOf b)))
+  | "%float.divide", [a, b] => do pure (.float ((← floatOf a) / (← floatOf b)))
+  | "%float.squareRoot", [a] => do pure (.float (← floatOf a).sqrt)
+  | "%float.fromInteger", [a] => do pure (.float (Model.Floats.ofInteger (← integerOf a)))
+  | "%float.truncate", [a] => do
+    let value ← floatOf a
+    match Model.Floats.truncate value with
+    | some integer => pure (.integer integer)
+    | none => throw (.abort s!"{Model.Floats.literal value} has no integer part")
+  | "%float.toString", [a] => do pure (.text (Model.Floats.literal (← floatOf a)))
   | "%string.append", [a, b] => do pure (.text ((← textOf a) ++ (← textOf b)))
   | "%string.length", [a] => do pure (.integer (← textOf a).length)
   | "%string.slice", [a, start, stop] => do
@@ -238,6 +263,8 @@ mutual
     | .wildcard, _ => some []
     | .variable name, value => some [(name, value)]
     | .integer expected, .integer value => if expected == value then some [] else none
+    | .float expected, .float value =>
+      if Model.Floats.totalCompare expected value == .eq then some [] else none
     | .text expected, .text value => if expected == value then some [] else none
     | .constructor expected arguments, .constructed constructor fields =>
       if expected.name == constructor.name then matchAll arguments fields else none
@@ -266,6 +293,7 @@ mutual
       match term with
       | .variable name => lookup environment name
       | .integer value => pure (.integer value)
+      | .float value => pure (.float value)
       | .text value => pure (.text value)
       | .constructor constructor =>
         pure (if constructor.arity == 0 then .constructed constructor []

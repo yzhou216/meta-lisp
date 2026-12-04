@@ -4,6 +4,7 @@ SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
 SPDX-License-Identifier: GPL-3.0-or-later
 -/
 
+import Model.Floats
 import Model.Sexp
 
 /-!
@@ -38,6 +39,9 @@ inductive Pattern where
   | wildcard
   | variable (name : String)
   | integer (value : Int)
+  /-- A float literal, which matches the same float in the total order, so `0.0` does not match
+  negative zero, as in the interpreter -/
+  | float (value : Float)
   | text (value : String)
   | constructor (constructor : Constructor) (arguments : List Pattern)
   | as (name : String) (pattern : Pattern)
@@ -48,6 +52,7 @@ mutual
   inductive Term where
     | variable (name : String)
     | integer (value : Int)
+    | float (value : Float)
     | text (value : String)
     | constructor (constructor : Constructor)
     | primitive (name : String)
@@ -112,6 +117,12 @@ def isPrimitive (name : String) : Bool :=
   name.startsWith "%integer." || name.startsWith "%string." || name.startsWith "%float." ||
     ["%equal", "%compare", "%show", "%abort"].contains name
 
+/-- The value of a float literal. -/
+def floatLiteral (spelling : String) : Except String Float :=
+  match Model.Floats.ofLiteral spelling with
+  | some value => .ok value
+  | none => .error s!"`{spelling}` is not a float literal"
+
 /-- A list as `%cons` cells ending in `%nil`. -/
 def listTerm (elements : List Term) : Term :=
   elements.foldr (fun element rest => .apply (.constructor cons) [element, rest])
@@ -167,7 +178,7 @@ mutual
       | none => .ok (.variable name)
     | .integer value => .ok (.integer value)
     | .text value => .ok (.text value)
-    | .float spelling => .error s!"the model has no floats yet, as in `{spelling}`"
+    | .float spelling => do .ok (.float (← floatLiteral spelling))
     | .group [.atom "%as", .atom name, pattern] => do .ok (.as name (← single table pattern))
     | .group (.atom "%or" :: alternatives) => do .ok (.or (← alternatives.mapM (single table)))
     | .group (.atom "%list" :: elements) => do .ok (listPattern (← elements.mapM (single table)))
@@ -194,7 +205,7 @@ inductive Fragment where
 
 /-- The names a pattern binds. -/
 partial def patternNames : Pattern → List String
-  | .wildcard | .integer _ | .text _ => []
+  | .wildcard | .integer _ | .float _ | .text _ => []
   | .variable name => [name]
   | .constructor _ arguments => arguments.flatMap patternNames
   | .as name pattern => name :: patternNames pattern
@@ -208,7 +219,7 @@ mutual
   /-- The names a term refers to and does not bind itself, inside lambdas too. -/
   partial def freeNames : Term → List String
     | .variable name => [name]
-    | .integer _ | .text _ | .constructor _ | .primitive _ => []
+    | .integer _ | .float _ | .text _ | .constructor _ | .primitive _ => []
     | .lambda clauses => clauses.flatMap clauseFreeNames
     | .apply function arguments => freeNames function ++ arguments.flatMap freeNames
     | .block definitions body =>
@@ -288,7 +299,7 @@ mutual
   partial def term (table : Constructors) : Sexp → Except String Term
     | .integer value => .ok (.integer value)
     | .text value => .ok (.text value)
-    | .float spelling => .error s!"the model has no floats yet, as in `{spelling}`"
+    | .float spelling => do .ok (.float (← floatLiteral spelling))
     | .atom name =>
       match constructorNamed table name with
       | some constructor => .ok (.constructor constructor)

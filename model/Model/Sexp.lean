@@ -18,7 +18,7 @@ namespace Model
 inductive Sexp where
   | atom (name : String)
   | integer (value : Int)
-  /-- A float literal, kept as written, since the model has no floats yet -/
+  /-- A float literal, kept as written; `Model.Floats.ofLiteral` gives its value -/
   | float (spelling : String)
   | text (value : String)
   | group (items : List Sexp)
