@@ -606,7 +606,7 @@ summary values =
   open Lisp.Notation
   (record (count (length values)) (total (foldLeft _+_ 0 values)))
 
-next = summary [1, 2, 3]              -- Standard surface again
+next = summary [1, 2, 3] -- Standard surface again
 ```
 
 Per expression, a local open switches one parenthesized group.

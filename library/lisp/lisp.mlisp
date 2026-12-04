@@ -1,0 +1,9 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: LGPL-3.0-or-later
+
+; The Lisp package, which both preludes bind to `Lisp`: the Lisp surface's notation, which a
+; file of the standard surface opens with `open Lisp.Notation`.
+
+(%define Notation (%import "lisp/notation"))

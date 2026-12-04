@@ -264,6 +264,8 @@ struct FragmentOutcome {
     fragment: Option<Fragment>,
     defined: Vec<Defined>,
     notation: Vec<NotationBinding>,
+    /// The module an `%open` opened
+    opened: Option<ModuleId>,
 }
 
 impl FragmentOutcome {
@@ -273,6 +275,7 @@ impl FragmentOutcome {
             fragment: None,
             defined: Vec::new(),
             notation: Vec::new(),
+            opened: None,
         }
     }
 }
@@ -522,6 +525,7 @@ impl Module<'_> {
                             form: Symbol::from(form.name()),
                             syntax: line.syntax.clone(),
                             notation: state.notation.clone(),
+                            module: outcome.opened,
                             span: line.span.clone(),
                         });
                     }
@@ -630,15 +634,18 @@ impl Module<'_> {
                         scopes,
                         span: span.cloned(),
                     };
-                    Ok(FragmentOutcome::of(
-                        State {
-                            bindings,
-                            notation,
-                            warnings: state.warnings.clone() + changed,
-                            ..state
-                        }
-                        .with_module_binding(opened),
-                    ))
+                    Ok(FragmentOutcome {
+                        opened: Some(exports.id.clone()),
+                        ..FragmentOutcome::of(
+                            State {
+                                bindings,
+                                notation,
+                                warnings: state.warnings.clone() + changed,
+                                ..state
+                            }
+                            .with_module_binding(opened),
+                        )
+                    })
                 }
                 _ => Err(error("malformed-open", "`%open` takes one module", span)),
             },

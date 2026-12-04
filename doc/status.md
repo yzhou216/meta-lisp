@@ -79,20 +79,19 @@ have not been run, so this page records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 27 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 23 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
-Besides the departures below, the known failures show these gaps: the prelude
-binds no `Standard`, `Lisp.Notation` or `Standard.Notation`; templates repeat
-with `%each`, not `...`; user code cannot reach kernel forms such as `%let`, so
-a template of a program's own that uses one does not resolve; `unquoteSplice`
-and the Lisp layer's `'` and `,` do not exist; and `mlisp format` moves a
-comment at the end of a line inside a Lisp form to the end of the form.
-`open M only name ...` is not implemented either; its examples are fragments
-that open a module the documents do not show.
+Besides the departures below, the known failures show these gaps: templates
+repeat with `%each`, not `...`; user code cannot reach kernel forms such as
+`%let`, so a template of a program's own that uses one does not resolve;
+`unquoteSplice` and the Lisp layer's `'` and `,` do not exist; and
+`mlisp format` moves a comment at the end of a line inside a Lisp form to the
+end of the form.  `open M only name ...` is not implemented either; its examples
+are fragments that open a module the documents do not show.
 
 ## Departures from the design
 
@@ -362,6 +361,14 @@ sets how many.
   opens, since the guards of its clause rules compare with `True`, and which
   the prelude passes on with aliases.  Since the prelude binds `Notation`, a
   file sees `Notation` unqualified, as it sees `Float` and `Syntax`.
+- **The packages are bound by a file of their own.** `Standard` and `Lisp` are
+  bound by `library/standard/packages.mlisp`, which both starting scopes
+  include, and `Lisp` is `library/lisp/lisp.mlisp`, whose one field `Notation`
+  is the Lisp layer.  The prelude cannot bind itself, so these names are not
+  fields of `Standard`.  Every program therefore compiles the Lisp layer, and
+  the Lisp layer's variadic operators, which are written in the standard surface,
+  start in the standard starting scope without the two names, since the
+  packages import them.
 - **The standard notation replaces what is in scope.** `Standard.Notation`
   starts with `(%hide %token)`, `(%hide %syntax)` and `(%mixfix on)`, as the
   Lisp layer starts by hiding, so that opening either one switches surfaces.
@@ -694,8 +701,8 @@ constructed values.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 59
-  modules, 46 check, every library module among them; `mlisp` rejects 13, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 61
+  modules, 48 check, every library module among them; `mlisp` rejects 13, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.
@@ -781,6 +788,6 @@ constructed values.
 
 ## Not started
 
-The language server and effects.  Certificate checking covers 46 of the 59
+The language server and effects.  Certificate checking covers 48 of the 61
 modules under `tests/` and `library/`; the 13 that `mlisp` rejects are error
 tests.

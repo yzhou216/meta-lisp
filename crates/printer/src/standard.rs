@@ -16,7 +16,7 @@ use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Guard, Identifier,
-    KernelConstructor, Pattern, Target, TypeSyntax,
+    KernelConstructor, ModuleId, Pattern, Target, TypeSyntax,
 };
 use meta_lisp_tree::{
     Associativity, Fixity, MixfixElement, NotationScope, ScopeSet, Symbol, Syntax, SyntaxKind,
@@ -29,9 +29,9 @@ use crate::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
-    cond, grouped, hole_count, is_arrow, is_bindings_record, local_open, opens_lisp_notation,
-    operator, print_module, spelling, target, unconvertible, without_empty_blocks,
-    written_as_local_open, written_as_value, written_as_where,
+    cond, grouped, hole_count, is_arrow, is_bindings_record, local_open, operator, print_module,
+    spelling, surface_step, target, unconvertible, without_empty_blocks, written_as_local_open,
+    written_as_value, written_as_where,
 };
 
 /// Marker of the standard surface's line comments
@@ -577,8 +577,12 @@ impl Printer<'_> {
                 Some(format!("{} = import {}", name.name, text_literal(path)))
             }
             Fragment::Step {
-                form, syntax, span, ..
-            } => step(form, syntax, span.as_ref(), self.mode)?,
+                form,
+                syntax,
+                module,
+                span,
+                ..
+            } => step(form, syntax, module.as_ref(), span.as_ref(), self.mode)?,
         };
         Ok(match printed {
             Some(text) => Some(with_unplaced(text, comments, indent, MARKER)),
@@ -1770,10 +1774,20 @@ impl Printer<'_> {
 
 /// A step in the standard surface's spelling.  Opening the Lisp notation is left out, since
 /// the rest of the file is now written in this surface.
-fn step(form: &str, syntax: &Syntax, span: Option<&Span>, mode: Mode) -> Outcome<Option<String>> {
+fn step(
+    form: &str,
+    syntax: &Syntax,
+    opened: Option<&ModuleId>,
+    span: Option<&Span>,
+    mode: Mode,
+) -> Outcome<Option<String>> {
+    if form == "%open"
+        && let Some(outcome) = surface_step(Surface::Standard, opened, mode, span)
+    {
+        return outcome.map(|()| None);
+    }
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
-        ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
         ("%open", [_, module]) => Ok(Some(format!("open {}", module_expression(module)))),
         ("%fixity", [_, associativity, level, names @ ..]) => {
             let declaration = match associativity.as_name().map(|name| &**name) {

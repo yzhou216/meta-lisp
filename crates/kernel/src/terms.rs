@@ -199,11 +199,12 @@ pub enum Fragment {
     /// A fragment that is a step of its own and binds no value directly, such as `%open`, a
     /// fixity declaration or a syntax rule.  The expander has already applied its effect.
     /// `syntax` keeps the form and `notation` the notation in effect after the step, for
-    /// surface conversion.
+    /// surface conversion, and `module` the module that an `%open` opened.
     Step {
         form: Symbol,
         syntax: Syntax,
         notation: Arc<NotationScope>,
+        module: Option<ModuleId>,
         span: Option<Span>,
     },
     /// A name bound to an imported module, which binds no runtime value of its own

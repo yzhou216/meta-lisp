@@ -1,0 +1,12 @@
+(%token comment "--")
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: LGPL-3.0-or-later
+
+-- The bundled packages by the names that both preludes bind.  `Standard` is the prelude's
+-- values, with the standard surface's notation as `Standard.Notation`, and `Lisp` holds the
+-- Lisp surface's notation as `Lisp.Notation`, so that `Standard.(x + y)`, `open Lisp.Notation`
+-- and `Standard.Notation.( ... )` work in either surface.
+
+(%define Standard (%import "standard/prelude"))
+(%define Lisp (%import "lisp/lisp"))

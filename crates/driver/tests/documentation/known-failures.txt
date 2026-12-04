@@ -12,7 +12,6 @@
 tour.md#the-lisp-surface-and-mixing-surfaces:1  unformatted  the Lisp printer moves a comment at the end of a line inside a form to the end of the form
 
 # Kernel and prelude
-prelude.md#overriding-the-prelude:1  fails  the prelude is not bound as Standard, so Standard.(x + y) cannot reach it
 types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
 
 # Syntax rules
@@ -24,15 +23,12 @@ notation.md#examples:4  fails  user code cannot reach kernel forms, so a %let in
 
 # Modules
 modules.md#a-complete-example:2  fails  record types with type members, and so signatures and sealing, are not implemented
-modules.md#a-complete-example:3  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
 modules.md#a-complete-example:4  fails  it imports queue and statistics, which fail above
 types.md#version-1:1  fails  record types with type members, and so signatures and sealing, are not implemented
 types.md#version-1:3  fails  record types with type members, and so signatures and sealing, are not implemented
 
 # Mixing surfaces
 modules.md#local-open:1  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
-surfaces.md#mixing-surfaces:1  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
-surfaces.md#mixing-surfaces:2  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
 surfaces.md#mixing-surfaces:3  fails  the prelude does not bind Lisp.Notation; a file opens (import "lisp/notation")
 surfaces.md#mixing-surfaces:4  fails  the prelude does not bind Standard.Notation
 surfaces.md#fallback:2  fails  the prelude does not bind Standard.Notation

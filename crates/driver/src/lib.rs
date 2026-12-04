@@ -75,6 +75,10 @@ const BUNDLED: &[(&str, &str)] = &[
         include_str!("../../../library/standard/prelude.mlisp"),
     ),
     (
+        "standard/packages",
+        include_str!("../../../library/standard/packages.mlisp"),
+    ),
+    (
         "standard/float",
         include_str!("../../../library/standard/float.mlisp"),
     ),
@@ -93,6 +97,10 @@ const BUNDLED: &[(&str, &str)] = &[
     (
         "lisp/notation",
         include_str!("../../../library/lisp/notation.mlisp"),
+    ),
+    (
+        "lisp/lisp",
+        include_str!("../../../library/lisp/lisp.mlisp"),
     ),
 ];
 
@@ -122,15 +130,20 @@ pub fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> std::io::Re
 }
 
 /// The starting scope of a project with `prelude = "lisp"`: the standard prelude's values with
-/// the Lisp layer's notation.  It is not a module of its own.
+/// the Lisp layer's notation, and the bundled packages by name.  It is not a module of its own.
 const LISP_PRELUDE: &str = "lisp/prelude";
 
 /// The starting scope of the Lisp layer itself: the kernel and the standard prelude's values.
 const LISP_STARTING: &str = "lisp/starting";
 
 /// The starting scope of a project with `prelude = "standard"`: the standard prelude's values
-/// and notation, with the shorthand spellings of its symbols.
+/// and notation, with the shorthand spellings of its symbols and the bundled packages by name.
 const STANDARD_STARTING: &str = "standard/starting";
+
+/// The starting scope of a module of the bundled library written in the standard surface, such
+/// as the Lisp layer's variadic operators: the standard starting scope without the packages,
+/// which import the Lisp layer and so cannot be in scope while it is compiled.
+const LIBRARY_STARTING: &str = "standard/library-starting";
 
 /// The modules a combined starting scope is made of, or `None` for a module.
 fn combined_parts(id: &str) -> Option<&'static [&'static str]> {
@@ -140,9 +153,16 @@ fn combined_parts(id: &str) -> Option<&'static [&'static str]> {
             "standard/notation",
             "lisp/notation",
             "standard/symbols",
+            "standard/packages",
         ]),
         LISP_STARTING => Some(&["standard/prelude"]),
-        STANDARD_STARTING => Some(&["standard/prelude", "standard/notation", "standard/symbols"]),
+        LIBRARY_STARTING => Some(&["standard/prelude", "standard/notation", "standard/symbols"]),
+        STANDARD_STARTING => Some(&[
+            "standard/prelude",
+            "standard/notation",
+            "standard/symbols",
+            "standard/packages",
+        ]),
         _ => None,
     }
 }
@@ -610,13 +630,22 @@ impl<'sources> Session<'sources> {
     /// The exports of a starting scope made of several modules, by its name.
     fn combined_starting(&self, id: &str) -> Outcome<Arc<ModuleExports>> {
         match id {
-            STANDARD_STARTING => {
+            STANDARD_STARTING | LIBRARY_STARTING => {
                 let standard = self.bundled_module("standard/prelude")?;
                 let notation = self.bundled_module("standard/notation")?;
                 let symbols = self.bundled_module("standard/symbols")?;
+                let packages = match id {
+                    STANDARD_STARTING => Some(self.bundled_module("standard/packages")?),
+                    _ => None,
+                };
+                let parts = [standard.exports(), notation.exports(), symbols.exports()]
+                    .into_iter()
+                    .chain(packages.as_ref().map(|packages| packages.exports()))
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<_>>();
                 Ok(Arc::new(combined(
-                    STANDARD_STARTING,
-                    &[standard.exports(), notation.exports(), symbols.exports()],
+                    id,
+                    &parts,
                     notation
                         .exports()
                         .notation
@@ -632,6 +661,7 @@ impl<'sources> Session<'sources> {
                 let notation = self.bundled_module("standard/notation")?;
                 let lisp = self.bundled_module("lisp/notation")?;
                 let symbols = self.bundled_module("standard/symbols")?;
+                let packages = self.bundled_module("standard/packages")?;
                 // The standard notation comes first, as when a standard-surface file opens
                 // the Lisp layer: the layer hides its tokens and rules, and its fixities stay
                 // with their spellings for surface conversion
@@ -642,6 +672,7 @@ impl<'sources> Session<'sources> {
                         notation.exports(),
                         lisp.exports(),
                         symbols.exports(),
+                        packages.exports(),
                     ],
                     notation
                         .exports()
@@ -711,7 +742,9 @@ impl<'sources> Session<'sources> {
                 self.combined_starting(LISP_STARTING).map(Starting::Prelude)
             }
             // The variadic operators are written in the standard surface
-            Origin::Bundled("lisp/variadic") => self.standard_starting(),
+            Origin::Bundled("lisp/variadic") => self
+                .combined_starting(LIBRARY_STARTING)
+                .map(Starting::Prelude),
             Origin::Bundled(_) => Ok(Starting::Kernel),
             Origin::File(_) if is_prelude => Ok(Starting::Kernel),
             Origin::File(_) => self.user_starting(),

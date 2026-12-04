@@ -902,7 +902,7 @@ spelling, so operators still parse the same way.  Inside a block that redefines
 ```haskell
 -- Saturating byte arithmetic for this function only
 mixColors a b =
-  x + y = minimum 255 (Standard.(x + y))
+  x + y = minimum 255 Standard.(x + y)
   { red = a.red + b.red, green = a.green + b.green, blue = a.blue + b.blue }
 ```
 

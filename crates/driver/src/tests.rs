@@ -1276,10 +1276,12 @@ fn the_library_formats() {
         ("standard/boolean", Surface::Standard),
         ("standard/notation", Surface::Standard),
         ("standard/prelude", Surface::Standard),
+        ("standard/packages", Surface::Standard),
         ("standard/float", Surface::Standard),
         ("standard/syntax", Surface::Standard),
         ("lisp/variadic", Surface::Standard),
         ("lisp/notation", Surface::Lisp),
+        ("lisp/lisp", Surface::Lisp),
     ]
     .iter()
     .for_each(|(name, surface)| {

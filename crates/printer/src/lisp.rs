@@ -9,15 +9,15 @@ use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Identifier,
-    KernelConstructor, Literal, Pattern, Resolution, Target, TypeSyntax,
+    KernelConstructor, Literal, ModuleId, Pattern, Resolution, Target, TypeSyntax,
 };
 use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
     Mode, Surface, Unit, WIDTH, canonical,
     comments::{rendered, start_in, with_unplaced},
-    cond, grouped, is_arrow, is_cond_fallthrough, local_open, opens_lisp_notation, operator,
-    print_module, target, unconvertible, without_empty_blocks, written_as_value,
+    cond, grouped, is_arrow, is_cond_fallthrough, local_open, operator, print_module, surface_step,
+    target, unconvertible, without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
@@ -367,8 +367,12 @@ impl Printer<'_> {
                 list([atom("import"), atom(text_literal(path))]),
             ]))),
             Fragment::Step {
-                form, syntax, span, ..
-            } => step(form, syntax, span.as_ref(), self.mode),
+                form,
+                syntax,
+                module,
+                span,
+                ..
+            } => step(form, syntax, module.as_ref(), span.as_ref(), self.mode),
         }
     }
 
@@ -501,8 +505,14 @@ impl Printer<'_> {
                 body,
                 span,
             } => {
-                let bindings = fragments
-                    .iter()
+                // A switch of surfaces is left out, as it is at the top level
+                let printed = fragments.iter().filter(|fragment| {
+                    !matches!(fragment, Fragment::Step { form, module, span, .. }
+                        if &**form == "%open"
+                            && surface_step(Surface::Lisp, module.as_ref(), self.mode, span.as_ref())
+                                .is_some_and(|outcome| outcome.is_ok()))
+                });
+                let bindings = printed
                     .map(|fragment| match fragment {
                         Fragment::Define { name, value, .. } => {
                             Ok(list([atom(&*name.name), self.expression(value)?]))
@@ -513,7 +523,11 @@ impl Printer<'_> {
                         )),
                     })
                     .collect::<Outcome<Vec<_>>>()?;
-                Ok(list([atom("let"), list(bindings), self.expression(body)?]))
+                if bindings.is_empty() {
+                    self.expression(body)
+                } else {
+                    Ok(list([atom("let"), list(bindings), self.expression(body)?]))
+                }
             }
             Expression::Record { fields, .. } => Ok(list(
                 std::iter::once(Ok(atom("record")))
@@ -805,10 +819,20 @@ fn arrow_parts(syntax: &TypeSyntax) -> Vec<&TypeSyntax> {
 
 /// A step in the Lisp surface's spelling.  Opening the Lisp notation is left out, since the
 /// whole file is now written in it.
-fn step(form: &str, syntax: &Syntax, span: Option<&Span>, mode: Mode) -> Outcome<Option<Sexp>> {
+fn step(
+    form: &str,
+    syntax: &Syntax,
+    opened: Option<&ModuleId>,
+    span: Option<&Span>,
+    mode: Mode,
+) -> Outcome<Option<Sexp>> {
+    if form == "%open"
+        && let Some(outcome) = surface_step(Surface::Lisp, opened, mode, span)
+    {
+        return outcome.map(|()| None);
+    }
     let items = syntax.as_group().unwrap_or_default();
     match (form, items) {
-        ("%open", [_, module]) if opens_lisp_notation(module) => Ok(None),
         ("%open", [_, module]) => Ok(Some(list([atom("open"), module_expression(module)]))),
         ("%fixity", [_, associativity, level, names @ ..]) => {
             let words = match associativity.as_name().map(|name| &**name) {
