@@ -38,7 +38,7 @@ code does today.
 | Lisp surface | `library/lisp/notation.mlisp`, selected with `prelude = "lisp"`, or with `open Lisp.Notation` or `Lisp.Notation.( ... )` in a standard-surface file, which `Standard.Notation` undoes |
 | Types | Hindley-Milner with levels, rows for records, equality types, rigid signature variables and polymorphic recursion through a signature, the definitions of a recursive group typed one strongly connected component at a time, so that independent definitions generalize separately, and `Lazy` elaborated during checking as [types](types.md#elaboration) describes: lazy parameters, which nested lambdas may take, lazy constructor fields, and partial applications that keep the lazy parameters they leave, so a call of one delays those arguments |
 | Patterns | Exhaustiveness and redundancy checks, with a missing case named in the error and a hint for a misspelled constructor; there are no record patterns, as the kernel has none |
-| Modules | `import`, `open`, notation export, cycle detection, parallel compilation of independent files, and a cache of interfaces and code under `build/` that later commands load imported modules from |
+| Modules | `import`, `open`, notation export, cycle detection, compilation in parallel of the files that `mlisp check` is given, and a cache of interfaces and code under `build/` that later commands load imported modules from |
 | Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, qualified calls such as `Debugging.debug`, an indented block as an argument and an expansion of several lines, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.location`, `Syntax.introduceAtUseSite`, `Context.isBound`, `isConstructor` and `sameBinding`, `...` in templates and the `Form` module for programs' rules |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
 | Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them |
@@ -804,6 +804,11 @@ corpus test compares the abort messages of the native programs too.
 
 - **No selective open.** `open M only name ...`, which
   [modules](modules.md#selective-open) describes, is not implemented.
+- **Files given together compile in parallel.**
+  [Implementation](implementation.md#driver-and-the-mlisp-tool) has version 1
+  compile modules one at a time, and lists parallel compilation as later work.
+  `mlisp check` compiles the prelude, then the files it is given in parallel;
+  the modules that a file imports compile as its reader finds them.
 - **The interface cache cuts off at interfaces.** Every command but
   `mlisp language-server` writes each module it compiles from source to
   `build/<path>.interface` and `build/<path>.code`, as
@@ -1062,6 +1067,35 @@ and a variadic `->`.
   A `prelude` key at the top level is read as well, and wins over the one in
   `[package]`.
 
+### Command line
+
+[Implementation](implementation.md#driver-and-the-mlisp-tool) lists the commands
+of `mlisp` in a table, which the tool follows with these differences.
+
+- **More commands.** `mlisp types` prints the type scheme of each field of a
+  file's record, and `mlisp language-server` serves an editor (see
+  [language server](#language-server)); the table has neither.
+- **Files are required.** `mlisp build` takes a file, where the table has
+  `mlisp build [file]`, and `mlisp check` and `mlisp format` take at least one,
+  where the table has `[files]`.  Only `mlisp run` falls back on the manifest's
+  `main`.
+- **Fewer options.** `mlisp expand` has no `--scopes`, which
+  [risks and mitigations](implementation.md#risks-and-mitigations) also names
+  for debugging hygiene.  `mlisp convert` takes `--to lisp` or
+  `--to standard`, not the path of a prelude, and prints to standard output,
+  without `--output`.
+- **Formatting prints by default.** `mlisp format` prints each file formatted,
+  rewrites the files with `--write`, and with `--check` reports each file that
+  is not formatted as an error.  The table has it rewrite the files, and
+  `--check` only list the files that would change.
+- **The manifest is found from the files.** A command looks for `mlisp.toml`
+  from the directory of the first file it is given, and from the current
+  directory only when it is given none, where the design searches upward from
+  the current directory.
+- **Exit status 2 for a bad command line.** The tool ends with status 2 when it
+  cannot parse its command line, as programs built with clap do, where the
+  design gives that status only to an aborted evaluation.
+
 ### Diagnostics
 
 - **One span per diagnostic.** A diagnostic has at most one span, which the
@@ -1219,11 +1253,17 @@ query framework and parses nothing incrementally.
 - **No syntax trees at run time.** Quotations and the primitives on trees abort
   with a message if a native program runs them; macros still run in the
   interpreter while compiling.
-- **Unix only.** `mlisp build` links with `clang -lm -lpthread -ldl`, which
-  works on GNU/Linux and macOS.  It finds the runtime library next to `mlisp`,
-  in the `lib` directory beside it, or where `MLISP_RUNTIME` says, and uses
-  `clang` from the path unless `MLISP_CLANG` names another; the Nix package sets
-  both.
+- **The runtime library and `clang` are found when a program is built.**
+  [Implementation](implementation.md#runtime-library) has the driver embed the
+  compiled runtime archive, so that `mlisp build` needs only `clang`, and lets
+  the manifest or a flag name the `clang` to use.  `mlisp build` finds the
+  runtime library next to `mlisp`, in the `lib` directory beside it, or where
+  `MLISP_RUNTIME` says, and uses `clang` from the path unless `MLISP_CLANG`
+  names another; the Nix package installs the library in its `lib` directory
+  and sets `MLISP_CLANG`.  It links with `clang -lm -lpthread -ldl`, for the
+  GNU/Linux and macOS targets that
+  [implementation](implementation.md#symbols-and-separate-compilation) names,
+  but nothing records a run on macOS.
 
 ### Kernel model
 
@@ -1300,6 +1340,10 @@ query framework and parses nothing incrementally.
   types, signatures as record types, and sealing, which
   [modules](modules.md#a-complete-example) uses to hide the representation of a
   queue.
+- Dependencies between packages: the `library` key and the `[dependencies]`
+  table of [modules](modules.md#the-manifest), and the Git dependencies that
+  [implementation](implementation.md#driver-and-the-mlisp-tool) checks out under
+  `build/dependencies/` (see [manifest](#manifest)).
 - A language server that reads and checks only what an edit changes, which
   [open questions](open-questions.md#language-server) asks about (see
   [language server](#language-server)).
