@@ -2098,7 +2098,7 @@ impl Module<'_> {
                 ))
             }
             (KernelForm::Quote, [head, item]) => {
-                // A qualified head such as `Form.quote` has no scopes of its own
+                // Qualified heads such as `Form.quote` have no scopes of their own
                 let kernel = match head.as_name() {
                     Some(_) => head.scopes.clone(),
                     None => kernel_scopes(&state),
@@ -2291,7 +2291,7 @@ impl Module<'_> {
     fn block_of_bindings(&self, syntax: &Syntax, state: &State, last: bool) -> Option<Vec<Syntax>> {
         match (self.head_form(syntax, state), syntax.as_group()) {
             (Some(KernelForm::Let), Some([_, earlier, later @ ..])) if !later.is_empty() => {
-                // A let of one fragment holds it directly
+                // One fragment of a let stands without a group around it
                 let earlier = match self.fragment_form(earlier, state) {
                     Some(_) => vec![earlier.clone()],
                     None => group_items(earlier),
@@ -2363,7 +2363,7 @@ impl Module<'_> {
 
     /// `(%clause (pattern ...) [(%when expression pattern)] body)`.
     fn clause(&self, syntax: &Syntax, state: State, path: Path) -> Outcome<(Clause, State)> {
-        // A clause can be a macro call, as `Form.clause` is
+        // Clauses can be macro calls, as `Form.clause` is
         let syntax = &self.expand_macros(syntax.clone(), &state, path.child("clause"), &[])?;
         let items = group_items(syntax);
         if self.head_form(syntax, &state) != Some(KernelForm::Clause) {
