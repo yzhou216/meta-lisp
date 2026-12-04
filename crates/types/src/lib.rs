@@ -65,13 +65,15 @@ pub fn check_module(
         ),
         |(inner, groups, elaborated_groups, state), group| {
             let (inner, typed, elaborated, state) = checker.group(group, &inner, 0, state)?;
+            // Pushed in place, since a module whose steps split it into many groups would
+            // otherwise copy both lists at each group
+            let (mut groups, mut elaborated_groups): (Vec<_>, Vec<_>) = (groups, elaborated_groups);
+            groups.push(typed);
+            elaborated_groups.push(elaborated);
             Ok::<_, Box<meta_lisp_diagnostics::Diagnostic>>((
                 inner,
-                groups.into_iter().chain([typed]).collect::<Vec<_>>(),
-                elaborated_groups
-                    .into_iter()
-                    .chain([elaborated])
-                    .collect::<Vec<_>>(),
+                groups,
+                elaborated_groups,
                 state,
             ))
         },

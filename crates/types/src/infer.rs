@@ -652,18 +652,13 @@ impl Checker<'_> {
             |(types, typed, elaborated, state), (label, value)| {
                 let (field, typed_field, elaborated_field, state) =
                     self.infer(value, environment, level, state)?;
-                Ok((
-                    types.into_iter().chain([(label.clone(), field)]).collect(),
-                    typed
-                        .into_iter()
-                        .chain([(label.clone(), typed_field)])
-                        .collect(),
-                    elaborated
-                        .into_iter()
-                        .chain([(label.clone(), elaborated_field)])
-                        .collect(),
-                    state,
-                ))
+                // Pushed in place, since a module's value is a record of every name it defines,
+                // and collecting the lists anew at each field would copy them each time
+                let (mut types, mut typed, mut elaborated) = (types, typed, elaborated);
+                types.push((label.clone(), field));
+                typed.push((label.clone(), typed_field));
+                elaborated.push((label.clone(), elaborated_field));
+                Ok((types, typed, elaborated, state))
             },
         )
     }
