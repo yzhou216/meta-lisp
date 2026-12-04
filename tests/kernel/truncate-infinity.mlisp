@@ -1,0 +1,9 @@
+(%token comment ";")
+; SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+;
+; SPDX-License-Identifier: GPL-3.0-or-later
+
+; An infinity has no integer part, so truncating one aborts the program with exit status 2.
+(%define infinity (%float.divide 1.0 (%float.subtract 1.0 1.0)))
+
+(%define main (%integer.add 1 (%float.truncate (%float.multiply infinity 2.0))))

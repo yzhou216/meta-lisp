@@ -1,0 +1,15 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/kernel/truncate-infinity.mlisp
+---
+status: Some(2)
+stderr:
+abort
+
+  error: evaluation aborted: inf has no integer part
+   ╭─[truncate-infinity.mlisp:9:32]
+ 8 │
+ 9 │ (%define main (%integer.add 1 (%float.truncate (%float.multiply infinity 2.0))))
+   ·                                ─────────────────────────────────────────────
+   ╰────
