@@ -385,13 +385,33 @@ fn format_one(
     }
 }
 
-/// Runs the command, and prints a failure of the tool itself, which ends it with its own exit
-/// status.
-fn main() -> ExitCode {
+/// The stack of the thread that runs the command.  Reading, expansion, checking and printing
+/// walk a program's trees recursively, so each level of nesting in the source takes a few
+/// kilobytes of stack, and the main thread's few megabytes would hold only about 2,000 levels.
+/// The memory is reserved, not used, until the nesting needs it.
+const STACK: usize = 1 << 30;
+
+/// Reads the command line and runs the command, and prints a failure of the tool itself, which
+/// ends it with its own exit status.
+fn run() -> ExitCode {
     let arguments = Arguments::parse();
     let appearance = Appearance::for_standard_error(arguments.diagnostics);
     execute(arguments.command, &appearance).unwrap_or_else(|failure| {
         appearance.print(&failure);
         ExitCode::from(TOOL_FAILURE)
     })
+}
+
+/// Runs the tool on a thread with a large stack, or on the main thread if the system cannot
+/// start one.
+fn main() -> ExitCode {
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(run)
+        .map(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+        .unwrap_or_else(|_| run())
 }

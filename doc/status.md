@@ -65,12 +65,16 @@ million for `read-standard`, 298,000 for `parse-standard` and 73,000 for
 `format-idempotent`, without a failure.  Fuzzing found a lexer panic on a
 fraction followed by a character of several bytes, and probing nested input
 found that each level of parentheses or brackets doubled the parser's time; both
-are fixed and tested.  Two problems remain.  About 2,000 levels of nested
-parentheses, a sum or a `∷` chain of 2,000 terms, or 2,000 nested kernel forms
-overflow the stack of the main thread, which the tool runs on.  An `else if`
-chain grows faster than linearly: 250 branches take 2 seconds to expand and
-1,000 take 27.  The benchmarks in `crates/driver/benches/front-end.rs` compile
-but have not been run, so this page records no numbers yet.
+are fixed and tested.  About 2,000 levels of nested parentheses, a sum or a `∷`
+chain of 2,000 terms, or 2,000 nested kernel forms overflowed the stack of the
+main thread, so the tool now runs its command on a thread with a 1 GiB stack,
+which has held 50,000 levels;
+`crates/command-line/tests/nesting.rs` runs 10,000.  Some of these programs take
+time that grows faster than their length.  An `else if` chain of 250 branches
+takes 2 seconds to expand and one of 1,000 takes 27, a sum of 50,000 terms takes
+13 seconds to compile, and 5,000 nested Lisp `(+ 1 ...)` forms take 16 seconds
+and 3.4 GB.  The benchmarks in `crates/driver/benches/front-end.rs` compile but
+have not been run, so this page records no numbers yet.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
