@@ -77,8 +77,9 @@ characters that take two UTF-16 code units, and for documents that do not
 check, with a document of 10,000 nested parentheses among them, and
 `crates/command-line/tests/language_server.rs` starts `mlisp language-server` as
 a child process.
-`nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
-formatting, and that groff draws the manual pages without a warning.
+`nix flake check` builds the tool, runs the tests, the model's checks and each
+fuzz target over its seed corpus, and checks clippy, REUSE, formatting, and that
+groff and mandoc read the manual pages without a warning.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
@@ -124,7 +125,8 @@ both surfaces.
 
 ### Performance
 
-Some of these programs took time or memory that grew faster than their length.
+Some long or deeply nested programs, such as those of `nesting.rs`, took time or
+memory that grew faster than their length.
 Each macro call changed the scopes of its arguments and of its result by copying
 them, so a call nested in another call's argument was copied once for each call
 around it.  The resolver and the type checker built the list of variables a term
@@ -253,6 +255,11 @@ after these changes:
 | Compile 10,000 nested parentheses | 19 ms | 17 ms |
 | Compile an `else if` chain of 250 branches | 194 ms | 144 ms |
 | Compile 1,000 nested Lisp macro calls | 176 ms | 94 ms |
+
+The medians before these changes differ from those after the changes of the
+first run by up to a quarter, more than the tenth that runs vary by: the Lisp
+surface read in 1.29 and then 1.44 seconds, and the nested macro calls compiled
+in 139 and then 176 ms.  So each table compares only its own two columns.
 
 Two more runs of the list benchmark, alternating the builds at a load average
 under 2, gave 155 and 153 ms before and 163 and 156 ms after, so the list is 3
@@ -427,8 +434,10 @@ corpus test compares the abort messages of the native programs too.
   `%string` in it, as a record of its fields, which the core checks like any
   other record.  The types that a module declares are not fields of its record
   (see [kernel](#kernel)), and type members, which would need more than records,
-  are later work in [implementation](implementation.md#milestones).  This is L2
-  as [implementation](implementation.md#milestones) defines it: the typing
+  are [not started](#not-started);
+  [implementation](implementation.md#milestones) lists first-class modules with
+  type members as later work.  This is L2 as
+  [implementation](implementation.md#milestones) defines it: the typing
   relation, the checker, the type safety proof, and certificate checking of
   every test module, of which every module that `mlisp` accepts checks.  What
   the core leaves out is a [departure](#kernel-model).
@@ -601,11 +610,11 @@ corpus test compares the abort messages of the native programs too.
   [surfaces](surfaces.md#the-shared-form-tree) does not exist yet.  The
   prelude's templates build kernel forms directly, so surface conversion and
   formatting work on kernel terms and the source around them (see below).  The
-  one named form is
-  `type`, which the prelude binds to `%data` with `%alias`: a data declaration
-  in either surface is `(type (Name parameter ...) constructor ...)`, so a macro
-  can recognize it by its head with `Context.sameBinding`.  The header is a
-  group even without parameters, `(type (Color) Red Green)`, where the table in
+  one named form that the prelude's rules produce is `type`, which the prelude
+  binds to `%data` with `%alias`: a data declaration in either surface is
+  `(type (Name parameter ...) constructor ...)`, so a macro can recognize it by
+  its head with `Context.sameBinding`.  The header is a group even without
+  parameters, `(type (Color) Red Green)`, where the table in
   [macros](macros.md#the-syntax-type) shows `(type Color Red Green)`, since
   `%data` reads a name followed by a group as a name and its parameters.
 - **A `Form` module for programs' rules.** The standard notation binds
@@ -693,7 +702,8 @@ corpus test compares the abort messages of the native programs too.
   docs' own examples need this rule.  Whether the joined line has become a
   complete binding is checked by reading it again after each line it takes, so
   a chain of n such lines is read n times and takes time that grows with the
-  square of n: an `else if` chain of 1,000 branches takes 2 to 3 seconds.
+  square of n: an `else if` chain of 1,000 branches took 2.0 seconds when
+  [performance](#performance) measured it.
 - **No rule tries.** The design merges the rules of a scope that share a key
   into tries, built once per scope change.  The parser instead makes, for each
   line it reads, a lookup of the scope's rules and operators by the spellings
@@ -794,9 +804,9 @@ corpus test compares the abort messages of the native programs too.
 
 - **No selective open.** `open M only name ...`, which
   [modules](modules.md#selective-open) describes, is not implemented.
-- **The interface cache cuts off at interfaces.** Every command writes each
-  module it compiles from source to `build/<path>.interface` and
-  `build/<path>.code`, as
+- **The interface cache cuts off at interfaces.** Every command but
+  `mlisp language-server` writes each module it compiles from source to
+  `build/<path>.interface` and `build/<path>.code`, as
   [implementation](implementation.md#incrementality-and-caching) describes, and
   loads an imported module from them when their key still matches; the files a
   command names always compile from source.  An importer's key records the
@@ -888,8 +898,8 @@ shared form tree.  `mlisp convert` prints in the other surface, and
 converts programs to the other surface and back, checks that every version
 computes the same `main`, and checks that a second conversion or formatting
 gives the same text.  A property test does the same for random well-typed Lisp
-programs, whose standard form needs the printer's parentheses; `PROPTEST_CASES`
-sets how many.
+programs, whose standard form needs the printer's parentheses: 64 of them, or as
+many as `PROPTEST_CASES` says.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that
   the standard rules produce: clause definitions, `if` chains, `match`, blocks,
@@ -968,15 +978,20 @@ sets how many.
 
 ### Standard prelude
 
-- **Three files, not ten.** [Prelude](prelude.md#two-layers) spreads the value
-  layer over `standard.mlisp` and eight files it re-exports, and starts the
-  syntax layer with `bootstrap.mlisp`.  Here `library/standard/notation.mlisp`
-  is the syntax layer, bootstrap included, and `library/standard/prelude.mlisp`
-  the value layer, which opens it on its first line and binds it to `Notation`.
-  `Boolean` is declared in `library/standard/boolean.mlisp`, which the notation
-  opens, since the guards of its clause rules compare with `True`, and which
-  the prelude passes on with aliases.  Since the prelude binds `Notation`, a
-  file sees `Notation` unqualified, as it sees `Float` and `Syntax`.
+- **Other files than the design's.** [Prelude](prelude.md#two-layers) spreads
+  the value layer over `standard.mlisp` and eight files it re-exports, and
+  starts the syntax layer, `syntax.mlisp`, with `bootstrap.mlisp`.  Here
+  `library/standard/notation.mlisp` is the syntax layer, bootstrap included, and
+  `library/standard/prelude.mlisp` the value layer, which opens it on its first
+  line and binds it to `Notation`.  `Boolean` is declared in
+  `library/standard/boolean.mlisp`, which the notation opens, since the guards
+  of its clause rules compare with `True`, and which the prelude passes on with
+  aliases.  `library/standard/float.mlisp` and `syntax.mlisp` are the modules
+  that the prelude binds to `Float` and `Syntax`, so `syntax.mlisp` is not the
+  syntax layer, `form.mlisp` is the one that the notation binds to `Form`, and
+  `symbols.mlisp` holds the ASCII shorthands.  Since the prelude binds
+  `Notation`, a file sees `Notation` unqualified, as it sees `Float` and
+  `Syntax`.
 - **The packages are bound by a file of their own.** `Standard` and `Lisp` are
   bound by `library/standard/packages.mlisp`, which both starting scopes
   include, and `Lisp` is `library/lisp/lisp.mlisp`, whose one field `Notation`
@@ -1016,7 +1031,7 @@ and a variadic `->`.
   prelude's fixities are part of the starting notation, as when a
   standard-surface file opens the Lisp layer.  Mixfix is off, so they do not
   change how Lisp text is read; conversion uses them.
-- **Variadic operators are macros.** `+`, `*`, `++`, `and` and `or` are the
+- **Variadic operators are macros.** `+`, `*`, `⧺`, `and` and `or` are the
   macros of `library/lisp/variadic.mlisp`, which the layer opens and passes on
   with aliases; they fold left and introduce the operator at the call, as
   [macros](macros.md#variadic-arithmetic-in-the-lisp-surface) describes.  As in
