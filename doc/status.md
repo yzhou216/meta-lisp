@@ -133,7 +133,12 @@ before and after the changes above:
 The check with a warm cache varied most: eight runs of `mlisp check` on the same
 project, alternating the two builds, took at best 2.43 seconds before and 2.42
 after.  A check against a warm cache takes nearly as long as one against an
-empty cache.
+empty cache.  Checking one large module also takes time that grows with the
+square of its size: the benchmarks' generated file of 2,500 lines takes 1.5
+seconds to check, of 5,000 lines 7 and of 10,000 lines 26, where reading and
+expanding the largest takes under a second.  Most of that time goes to the
+environments of the evaluator, which makes a recursive group's environment
+again, with every member, at each call of a member.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
