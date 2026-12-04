@@ -33,7 +33,7 @@ today.
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
-| Language server | `mlisp language-server`, which speaks the Language Server Protocol on standard input and output: after each change it checks every open document and publishes its errors and warnings, with columns in UTF-16 code units, the notes as related information and the hint in the message; it formats a document as `mlisp format` does, shows on hover the type scheme of a top-level, imported or local name and the expansion of a macro call, finds where a name was bound, and marks the head of each macro call as a semantic token |
+| Language server | `mlisp language-server`, which speaks the Language Server Protocol on standard input and output: after each change it checks every open document and publishes its errors and warnings, with columns in UTF-16 code units, the notes as related information and the hint in the message; it formats a document as `mlisp format` does, shows on hover the type scheme of a top-level, imported or local name and the expansion of a macro call, finds where a name was bound, classifies every token as a semantic token, by the notation each stretch of text was read with and by what each name refers to, lists a document's top-level declarations, and completes the names in scope and the fields of a module or record |
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
 | Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with a proof of type safety, whose checker type checks what `mlisp expand --typed` prints for every module the core covers (milestone L2) |
 
@@ -57,8 +57,10 @@ them, and that an importer loaded from the cache reports an abort where the
 edited module's new text has it.
 `crates/language-server/tests/protocol.rs` starts the language server on a pair
 of pipes and exchanges JSON-RPC messages with it as an editor does: it opens
-documents, edits them, and asks for formatting, hover, definitions and semantic
-tokens, with a document of 10,000 nested parentheses among them, and
+documents, edits them, and asks for formatting, hover, definitions, semantic
+tokens, document symbols and completion, in both surfaces, on lines with
+characters that take two UTF-16 code units, and for documents that do not
+check, with a document of 10,000 nested parentheses among them, and
 `crates/command-line/tests/language_server.rs` starts `mlisp language-server` as
 a child process.
 `nix flake check` builds the tool, runs the tests, and checks clippy, REUSE,
@@ -722,14 +724,57 @@ query framework and parses nothing incrementally.
   standard surface whatever the document's surface is.  The driver stops at a
   module's first error, so a document that does not check has no types,
   definitions or macro calls to show until it checks again.
-- **Semantic tokens and definitions.** The only semantic tokens are the heads of
-  macro calls, of the program's macros and of the bundled library's; every other
-  token keeps the editor's own highlighting, so a token rule or a syntax rule of
-  the program is not highlighted as the reader reads it.  Go to definition finds
-  the binding with a place in a file, so a name of the bundled library, which
-  has no file, has no definition to go to.  Renaming, which
-  [macros](macros.md#the-substitution-caveat) describes for refactoring tools,
-  does not exist.
+- **Semantic tokens.** The expander records each stretch of text it reads with
+  the notation it reads it with, and the server reads the document again stretch
+  by stretch, so comments, strings and numbers are classified as the reader read
+  them, after a line that changes the token rules and inside a group that a
+  local open reads with another surface's notation.  A name is classified by
+  what it refers to: a parameter, a local variable, a function or another value
+  by its type, a constructor, a type, a type parameter, a module, a field or a
+  macro, with `declaration` where it is bound and `defaultLibrary` where the
+  bundled library defines it.  A token that no binding accounts for is a keyword
+  when the notation in scope has it as a literal of a syntax rule or as a word
+  of a mixfix operator, and an operator when it is a symbol of a mixfix
+  operator; the token that starts an operator is classified the same way, so
+  `if` is a keyword although it names the function `if_then_else_`, and in the
+  Lisp surface, which calls operators in prefix position, `if` is a function.
+  Text that the expander reads only inside a template or a quoted block is read
+  with the notation of the line after it.  The result type of a macro's
+  definition is not in the expanded terms, so it is not classified, and neither
+  are the names inside a quotation.
+- **Documents that do not check.** The driver stops at a module's first error,
+  so a document that does not check is classified from what the reader alone
+  can tell and from the analysis before.  Its comments, strings and numbers are
+  read afresh, with the notation that the analysis before had where the edit
+  left the text alone, or with the notation the document starts in when it has
+  never checked, and the other tokens of the analysis before are kept on the
+  lines before the first change and after the last.  The outline keeps the
+  entries of the analysis before whose names the change left alone, and
+  completion the names that the analysis before knew, with their scopes moved
+  over the change.
+- **Document symbols.** The outline lists the top-level definitions, data types
+  with their constructors, aliases of types and of names, macros, syntax rules
+  and the names bound to imported modules, each with its type scheme where one
+  is known.  Definitions in blocks, fixity declarations and token rules are not
+  listed.  The protocol has no kind for a macro or a syntax rule, so a macro is
+  a function whose detail starts with `macro`, and a syntax rule is an operator
+  named by its pieces, with its category as its detail.
+- **Completion.** The names offered are those bound at the top level or
+  imported, as the scopes at the end of the module see them, when they are bound
+  before the cursor or outside the document, and the parameters and block
+  definitions whose scope holds the cursor.  A later definition of the same
+  recursive group is not offered before its line, and neither are keywords,
+  kernel names or the names of mixfix operators.  After a name and `.`, the
+  fields of the module or record it refers to are offered, from the module's
+  record type or the variable's type.  The protocol needs the character that
+  triggers completion before the server reads any notation, so the server knows
+  the spelling `.`, which the allow list of the nothing-reserved test names, but
+  it takes `.` as a separator only where the notation in scope makes it a
+  delimiter.
+- **Definitions.** Go to definition finds the binding with a place in a file, so
+  a name of the bundled library, which has no file, has no definition to go to.
+  Renaming, which [macros](macros.md#the-substitution-caveat) describes for
+  refactoring tools, does not exist.
 - **UTF-16 only.** Positions count UTF-16 code units, the protocol's default,
   and the server offers no other position encoding.
 

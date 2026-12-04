@@ -116,7 +116,7 @@ doc/           language and implementation documents
 | `printer` | Document algebra, derived printers, formatter, surface converter | `diagnostics`, `tree`, `notation` |
 | `driver` | Manifest, `ProjectSnapshot`, module graph, interface cache, `CompilerOptions`, the trait implementations | Every crate above |
 | `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics`, `language-server` |
-| `language-server` | The Language Server Protocol over two streams: diagnostics, formatting, hover, definitions and semantic tokens for open documents | `driver`, `diagnostics`, `expander`, `kernel`, `resolver`, `tree`, `types` |
+| `language-server` | The Language Server Protocol over two streams: diagnostics, formatting, hover, definitions, semantic tokens, document symbols and completion for open documents | `driver`, `diagnostics`, `reader`, `expander`, `kernel`, `resolver`, `tree`, `types` |
 
 Package names carry a `meta-lisp-` prefix so they stay unambiguous on crates.io.
 The binary crate is `command-line`, because `cli` would be an abbreviation.
