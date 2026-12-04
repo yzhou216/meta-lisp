@@ -275,10 +275,12 @@ impl Version {
 
     /// The version in another surface, from every file that this version's project expands.
     /// A file that does not expand is left out when this is the original, and is a failure
-    /// otherwise, since the printers wrote it.
+    /// otherwise, since the printers wrote it.  When the printer refuses a file, the files
+    /// of the program that it converts are refused as `unchecked`, since the program cannot
+    /// be read in the other surface without the refused file.
     fn converted(&self, program: &Program, target: Surface) -> Result<Version, Findings> {
         let session = self.session();
-        let converted = self
+        let outcomes = self
             .files
             .0
             .keys()
@@ -304,19 +306,51 @@ impl Version {
                     },
                 }
             })
-            .fold(Ok(Vec::new()), |gathered, outcome| {
-                match (gathered, outcome) {
-                    (Ok(files), Ok(file)) => Ok(files.into_iter().chain(file).collect()),
-                    (Ok(_), Err(findings)) | (Err(findings), Ok(_)) => Err(findings),
-                    (Err(earlier), Err(findings)) => Err(earlier.joined(findings)),
-                }
-            })?;
-        Ok(Version {
-            files: Files(converted.into_iter().collect()),
-            manifest: program.manifest_for(target),
-            surface: Some(target),
-            original: false,
-        })
+            .collect::<Vec<_>>();
+        let findings = outcomes
+            .iter()
+            .filter_map(|outcome| outcome.as_ref().err())
+            .fold(Findings::default(), |gathered, findings| {
+                gathered.joined(Findings {
+                    refused: findings.refused.clone(),
+                    failures: findings.failures.clone(),
+                })
+            });
+        if findings.refused.is_empty() && findings.failures.is_empty() {
+            return Ok(Version {
+                files: Files(outcomes.into_iter().flatten().flatten().collect()),
+                manifest: program.manifest_for(target),
+                surface: Some(target),
+                original: false,
+            });
+        }
+        let refused = findings
+            .refused
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let unchecked = outcomes
+            .iter()
+            .filter_map(|outcome| outcome.as_ref().ok().cloned().flatten())
+            .map(|(file, _)| {
+                (
+                    program.file_name(&file),
+                    (
+                        "unchecked".to_owned(),
+                        format!("converts, but its program cannot be read without {refused}"),
+                    ),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        Err(findings.joined(Findings {
+            refused: if refused.is_empty() {
+                BTreeMap::new()
+            } else {
+                unchecked
+            },
+            failures: Vec::new(),
+        }))
     }
 }
 

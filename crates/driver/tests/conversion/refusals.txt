@@ -3,8 +3,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Files under tests/ that mlisp convert refuses.  Each line names a file by its path under
-# tests/, gives the code of the refusal and gives the reason.  The test fails when a listed
-# file converts, or when a file that is not listed is refused, so this list only shrinks.
+# tests/, gives the code of the refusal and gives the reason.  A file that converts, but whose
+# program cannot be read in the other surface without a refused file, is `unchecked`.  The test
+# fails when a listed file converts, or when a file that is not listed is refused, so this list
+# only shrinks.
 
 # Macro definitions: the printers write neither a macro definition nor a quotation in another
 # surface
