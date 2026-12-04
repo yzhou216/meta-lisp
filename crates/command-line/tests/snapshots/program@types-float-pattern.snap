@@ -1,0 +1,17 @@
+---
+source: crates/command-line/tests/corpus.rs
+expression: "golden(&ran.run, ran.types.as_ref())"
+input_file: tests/types/float-pattern.mlisp
+---
+status: Some(1)
+stderr:
+float-pattern
+
+  error: a float literal cannot be a pattern
+   ╭─[float-pattern.mlisp:7:8]
+ 6 │ -- guard states which comparison is meant.
+ 7 │ isZero 0.0 = True
+   ·        ───
+ 8 │ isZero _ = False
+   ╰────
+  help: match a name and compare it in a guard, as in `x when x == 0.0`, which says whether negative zero and NaN count

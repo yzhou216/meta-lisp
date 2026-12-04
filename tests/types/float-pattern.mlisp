@@ -1,0 +1,10 @@
+-- SPDX-FileCopyrightText: 2026 Yiyu Zhou <yiyu@yiyuzhou.io>
+--
+-- SPDX-License-Identifier: GPL-3.0-or-later
+
+-- A float literal is not a pattern: IEEE 754 equality is not reflexive and has two zeros, so a
+-- guard states which comparison is meant.
+isZero 0.0 = True
+isZero _ = False
+
+main = isZero 0.0

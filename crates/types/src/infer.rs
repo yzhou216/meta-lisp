@@ -962,6 +962,16 @@ impl Checker<'_> {
                 let (type_, state) = state.fresh(level);
                 Ok((type_, Vec::new(), state))
             }
+            // IEEE 754 equality is not reflexive and has two zeros, so no float literal can
+            // stand for the floats a pattern should match
+            Pattern::Literal(Literal::Float(_), span) => Err(Box::new(
+                Diagnostic::error("float-pattern", "a float literal cannot be a pattern")
+                    .at_optional(span.clone())
+                    .with_hint(
+                        "match a name and compare it in a guard, as in `x when x == 0.0`, \
+                         which says whether negative zero and NaN count",
+                    ),
+            )),
             Pattern::Literal(literal, _) => Ok((literal_type(literal), Vec::new(), state)),
             Pattern::Constructor {
                 info,

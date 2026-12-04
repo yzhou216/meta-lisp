@@ -20,6 +20,7 @@ tests/standard/chained-equality.mlisp: rejected by mlisp
 tests/standard/missing-then.mlisp: rejected by mlisp
 tests/standard/mixed-associativity.mlisp: rejected by mlisp
 tests/types/equality-on-functions.mlisp: rejected by mlisp
+tests/types/float-pattern.mlisp: rejected by mlisp
 tests/types/recursive-value-through-function.mlisp: rejected by mlisp
 tests/types/recursive-value-through-lambda.mlisp: rejected by mlisp
 tests/types/recursive-value-through-lazy-field.mlisp: rejected by mlisp

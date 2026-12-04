@@ -425,12 +425,6 @@ that open a module the documents do not show.
 - **The interpreter tries clauses in order.** Native code matches through
   decision trees, but the interpreter tries one clause after another.
   Exhaustiveness and redundancy are checked at compile time either way.
-- **Float literal patterns.**
-  [Types](types.md#constructors-variables-and-pattern-types) rejects float
-  literal patterns, since IEEE 754 equality is not reflexive and has two zeros,
-  but the type checker accepts them.  The interpreter matches one by the total
-  order that `%compare` uses, so `0.0` does not match negative zero, and native
-  code by IEEE 754 equality, so it does.  No program of the corpus has one.
 - **A NaN's sign is the processor's.** The interpreter and native code compute
   floats with the processor's instructions, and an operation without a result,
   such as `0.0 / 0.0`, gives the processor's default NaN.  Its sign bit is set
@@ -1022,8 +1016,9 @@ corpus test compares the abort messages of the native programs too.
   shows a NaN only where its sign does not show, and
   `truncate-infinity.mlisp` aborts on the integer part of an infinity, with the
   same message in all three.  The generator of kernel programs makes no floats.
-  A float literal pattern matches the same float in the total order, as in the
-  interpreter.
+  The type checker rejects float literal patterns, as
+  [types](types.md#constructors-variables-and-pattern-types) specifies, so none
+  reaches the model.
 - **Eager `%lazy` parameters.** The untyped terms that `mlisp expand` prints
   come before the type checker's `Lazy` elaboration, so a `%lazy` parameter is
   evaluated eagerly there; the evaluator has `delay` and `force` for the typed
@@ -1123,8 +1118,8 @@ corpus test compares the abort messages of the native programs too.
   after `Lazy` elaboration and inference: the parameter and result types of
   every lambda, the scheme of every definition, and the instantiation of every
   polymorphic use, with each binding's name made unique.
-  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 74
-  modules, 58 check, every library module among them; `mlisp` rejects 16, the
+  `Model/Typed/Certificate.lean` reads it and checks it with `infer`.  Of the 75
+  modules, 58 check, every library module among them; `mlisp` rejects 17, the
   corpus's error tests; and none is skipped.
   `model/certificates.expected` lists the modules that are not checked, and the
   check fails when the list changes, so coverage changes in review.
@@ -1234,6 +1229,6 @@ corpus test compares the abort messages of the native programs too.
 
 Effects, and a language server that reads and checks only what an edit changes,
 which [open questions](open-questions.md#language-server) asks about.
-Certificate checking covers 58 of the 74
-modules under `tests/` and `library/`; the 16 that `mlisp` rejects are error
+Certificate checking covers 58 of the 75
+modules under `tests/` and `library/`; the 17 that `mlisp` rejects are error
 tests.
