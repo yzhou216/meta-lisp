@@ -317,8 +317,10 @@ fn evaluate_term(
             .get(&id)
             .or_else(|| context.globals.get(&id))
             .map(|value| give(value, continuation.clone()))
+            // The resolver computes each value of a group after every value that it can reach,
+            // so no well-formed program reads a value before it is computed
             .ok_or_else(|| {
-                abort(
+                internal(
                     format!("`{name}` is used before its value is computed"),
                     span.as_ref(),
                 )
