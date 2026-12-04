@@ -316,6 +316,18 @@ fn execute(command: Command, appearance: &Appearance) -> Outcome<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::LanguageServer => meta_lisp_language_server::serve(
+            std::io::BufReader::new(std::io::stdin()),
+            std::io::stdout(),
+        )
+        .map(|()| ExitCode::SUCCESS)
+        .map_err(|error| {
+            failure(
+                "language-server-failure",
+                "the language server stopped",
+                error,
+            )
+        }),
         Command::Expand {
             file,
             library,

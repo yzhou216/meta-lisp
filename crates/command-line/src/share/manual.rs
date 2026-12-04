@@ -540,7 +540,9 @@ fn exit_status() -> Roff {
                 bold("mlisp run"),
                 roman(" was given no file and the manifest names no "),
                 bold("main"),
-                roman(", or the C compiler could not run or failed."),
+                roman(", the C compiler could not run or failed, or an editor stopped "),
+                bold("mlisp language-server"),
+                roman(" without shutting it down first."),
             ],
         ),
         paragraph([

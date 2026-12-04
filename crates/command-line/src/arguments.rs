@@ -29,16 +29,18 @@ pub const LONG_ABOUT: &str = "\
 mlisp compiles programs in Meta Lisp, a pure functional language with ML
 semantics and Lisp structure.  It runs a program in its interpreter, checks
 files for errors, prints the types that a file exports, the kernel terms that it
-expands to, the same file in the other surface, or the file formatted, and
-compiles a program to a native executable through LLVM.
+expands to, the same file in the other surface, or the file formatted,
+compiles a program to a native executable through LLVM, and serves editors as a
+language server.
 
 Each command finds the package of the files that it is given: the nearest
 directory, from that of the first file upwards, or from the current directory
 when it is given none, that holds a manifest, mlisp.toml(5), which chooses the
 prelude and the directories that imports are looked up in.  A file outside any
-package starts in the standard prelude.  Every command keeps the interface and
-code of each module that it compiles under build/ next to the manifest, and
-loads an imported module from there while its source is unchanged.
+package starts in the standard prelude.  Every command but language-server keeps
+the interface and code of each module that it compiles under build/ next to the
+manifest, and every command loads an imported module from there while its
+source is unchanged.
 
 Errors and warnings go to standard error, drawn with the source around them or
 narrated in plain sentences, as --diagnostics chooses.";
@@ -171,6 +173,18 @@ pub enum Command {
         #[arg(value_name = "FILE", required = true, value_hint = ValueHint::FilePath)]
         files: Vec<PathBuf>,
     },
+    /// Serve an editor through the Language Server Protocol
+    ///
+    /// Speaks the Language Server Protocol on standard input and output, as an editor starts
+    /// it, until the editor shuts it down.  After each change to an open document, it checks
+    /// every open document as `check` does, but without evaluating it, and publishes the errors
+    /// and warnings of each.  Open documents are read as the editor holds them and every other
+    /// file from disk, and each document's package is found as for any other command.  It
+    /// formats a document as `format` does, shows the inferred type scheme of a name and the
+    /// expansion of a macro call on hover, finds where a name was bound, and marks the head of
+    /// each macro call as a semantic token.  It reads the cache under build/ but writes no
+    /// file.
+    LanguageServer,
 }
 
 /// The ways `mlisp` can draw a diagnostic.

@@ -19,6 +19,7 @@ path = "src/main.rs"
 clap = { workspace = true, features = ["env"] }
 meta-lisp-diagnostics.workspace = true
 meta-lisp-driver.workspace = true
+meta-lisp-language-server.workspace = true
 # The graphical handler and terminal detection, without the backtrace that only miette's panic
 # hook uses
 miette = { workspace = true, features = ["fancy-no-backtrace"] }

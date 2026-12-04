@@ -953,6 +953,7 @@ dependencies = [
  "meta-lisp-diagnostics",
  "meta-lisp-driver",
  "meta-lisp-generator",
+ "meta-lisp-language-server",
  "miette",
  "proptest",
  "terminal_size",

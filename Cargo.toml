@@ -62,6 +62,7 @@ meta-lisp-evaluator = { path = "crates/evaluator" }
 meta-lisp-expander = { path = "crates/expander" }
 meta-lisp-generator = { path = "crates/generator" }
 meta-lisp-kernel = { path = "crates/kernel" }
+meta-lisp-language-server = { path = "crates/language-server" }
 meta-lisp-lowering = { path = "crates/lowering" }
 meta-lisp-notation = { path = "crates/notation" }
 meta-lisp-patterns = { path = "crates/patterns" }
