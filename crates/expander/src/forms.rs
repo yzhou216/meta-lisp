@@ -1285,7 +1285,7 @@ impl Module<'_> {
                 ));
             }
         };
-        let category = require_name(category, "a category")?.name;
+        let category = require_name(category, "a category")?;
         let level = match level {
             None => Level::Number(0),
             Some(level) => match &level.kind {
@@ -1317,11 +1317,13 @@ impl Module<'_> {
             ));
         }
         let template = self.template(template, &state)?;
+        // The template was read with the scopes of the rule's line, which its category carries
+        // too; a name that another rule's template put in it has other scopes
         let rule = SyntaxRule {
-            category,
+            category: category.name,
             level,
             pieces: pieces.into(),
-            definition_scopes: template_scopes(&template),
+            definition_scopes: category.scopes,
             template,
             origin: span.cloned(),
         };
@@ -2501,23 +2503,6 @@ fn first_name_scopes(syntax: &Syntax) -> ScopeSet {
     match &syntax.kind {
         SyntaxKind::Group(items) => items.first().map(first_name_scopes).unwrap_or_default(),
         _ => syntax.scopes.clone(),
-    }
-}
-
-/// The scopes that names written directly in a template carry, which mark hole references.
-fn template_scopes(template: &Syntax) -> ScopeSet {
-    name_scopes(template)
-        .into_iter()
-        .min_by_key(ScopeSet::len)
-        .unwrap_or_default()
-}
-
-/// The scopes of every name and block in a tree.
-fn name_scopes(syntax: &Syntax) -> Vec<ScopeSet> {
-    match &syntax.kind {
-        SyntaxKind::Name(_) | SyntaxKind::Block(_) => vec![syntax.scopes.clone()],
-        SyntaxKind::Group(items) => items.iter().flat_map(name_scopes).collect(),
-        _ => Vec::new(),
     }
 }
 
