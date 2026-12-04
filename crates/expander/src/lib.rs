@@ -176,6 +176,18 @@ pub struct ExpandedModule {
     pub warnings: Vec<Diagnostic>,
 }
 
+impl ExpandedModule {
+    /// Whether the module starts in the prelude's starting scope, as every module of a project
+    /// with `prelude = "none"` does, so that it names the kernel's forms and primitives without
+    /// importing them.
+    pub fn starts_in_kernel(&self) -> bool {
+        matches!(
+            self.module_bindings.first(),
+            Some(ModuleBinding::Exports { module, span: None, .. }) if **module == *KERNEL_MODULE
+        )
+    }
+}
+
 /// A stretch of text and the notation the reader read it with.  Notation changes from one
 /// line to the next, and a block or a group can be read with notation of its own, so a tool
 /// that reads a module's text again, as an editor's highlighting does, takes the token rules
