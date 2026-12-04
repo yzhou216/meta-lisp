@@ -7,6 +7,7 @@
 //! scopes on the way.
 
 mod cursor;
+mod lookup;
 mod parser;
 mod pieces;
 mod template;

@@ -19,11 +19,12 @@ use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
 use meta_lisp_reader::{Item, NestedGroup, Token, TokenKind};
 use meta_lisp_tree::{
     Associativity, BlockReference, Fixity, Level, MixfixElement, NotationScope, Piece, Repeat,
-    ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, rule_continuation_index,
+    ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule,
 };
 
 use crate::{
     cursor::Cursor,
+    lookup::Lookup,
     template::{Bindings, Matched, instantiate},
 };
 
@@ -125,7 +126,7 @@ fn leading_literal(rule: &SyntaxRule) -> Option<&Symbol> {
 }
 
 /// The literals a rule can start with, or `None` for a rule that starts with a hole.
-fn starting_literals(rule: &SyntaxRule) -> Option<Stops> {
+pub(crate) fn starting_literals(rule: &SyntaxRule) -> Option<Stops> {
     match rule.pieces.first() {
         Some(Piece::Literal(_) | Piece::Group { .. }) => {
             let (literals, _) = first_literals(&rule.pieces);
@@ -133,10 +134,6 @@ fn starting_literals(rule: &SyntaxRule) -> Option<Stops> {
         }
         _ => None,
     }
-}
-
-fn starts_with_literal(rule: &SyntaxRule, spelling: &str) -> bool {
-    starting_literals(rule).is_some_and(|literals| literals.contains(spelling))
 }
 
 fn is_cover_rule(rule: &SyntaxRule) -> bool {
@@ -236,6 +233,8 @@ type GroupKey = (usize, usize, usize, Mode);
 
 pub(crate) struct Parser<'context> {
     context: &'context Context,
+    /// The scope's rules and operators by spelling
+    lookup: Lookup,
     /// Groups already read.  A group reads the same wherever it appears, since it starts a new
     /// expression with no stops from outside.  A rule that fails after reading the group it
     /// starts with leaves the next rule to read that group again, so without this record the
@@ -247,6 +246,7 @@ impl<'context> Parser<'context> {
     pub(crate) fn new(context: &'context Context) -> Self {
         Self {
             context,
+            lookup: Lookup::of(&context.scope),
             groups: RefCell::new(HashMap::new()),
         }
     }
@@ -328,43 +328,40 @@ impl<'context> Parser<'context> {
 
     // Classification of tokens
 
-    fn prefix_fixities(&self, spelling: &str) -> Vec<Fixity> {
-        if !self.scope().mixfix {
-            return Vec::new();
+    fn prefix_fixities(&self, spelling: &str) -> &[Fixity] {
+        if self.scope().mixfix {
+            self.lookup.prefix_operators(spelling)
+        } else {
+            &[]
         }
-        self.scope()
-            .fixities
-            .values()
-            .filter(|fixity| matches!(fixity.elements.first(), Some(MixfixElement::Part(part)) if &**part == spelling))
-            .cloned()
-            .collect()
     }
 
-    fn continuation_fixities(&self, spelling: &str) -> Vec<Fixity> {
-        if !self.scope().mixfix {
-            return Vec::new();
+    fn continuation_fixities(&self, spelling: &str) -> &[Fixity] {
+        if self.scope().mixfix {
+            self.lookup.continuation_operators(spelling)
+        } else {
+            &[]
         }
-        self.scope()
-            .fixities_indexed_by(spelling)
-            .filter(|fixity| fixity.starts_with_hole())
-            .cloned()
-            .collect()
     }
 
     /// Rules of a mode that start with a literal, most specific and most recent first.
     fn literal_rules(&self, mode: Mode, spelling: &str) -> Vec<Arc<SyntaxRule>> {
         self.ordered(
-            self.scope().rules.iter().filter(|rule| {
-                mode.includes(&rule.category) && starts_with_literal(rule, spelling)
-            }),
+            self.lookup
+                .starting_with(spelling)
+                .iter()
+                .filter(|rule| mode.includes(&rule.category)),
         )
     }
 
     /// Rules of a mode that start with a hole and are indexed by a literal.
     fn continuation_rules(&self, mode: Mode, spelling: &str) -> Vec<Arc<SyntaxRule>> {
-        self.ordered(self.scope().rules.iter().filter(|rule| {
-            mode.includes(&rule.category) && rule_continuation_index(rule) == Some(spelling)
-        }))
+        self.ordered(
+            self.lookup
+                .continued_by(spelling)
+                .iter()
+                .filter(|rule| mode.includes(&rule.category)),
+        )
     }
 
     /// Rules in order of preference: rules with a `group` hole last, since a more specific
@@ -549,7 +546,7 @@ impl<'context> Parser<'context> {
     /// expression with no stops from outside.
     fn parenthesized(&self, items: &Arc<[Item]>, span: &Span, mode: Mode) -> Result<Term, Failure> {
         let inner = Cursor::new(items.clone(), span.end().saturating_sub(1));
-        let rules = self.ordered(self.scope().rules.iter().filter(|rule| {
+        let rules = self.ordered(self.lookup.starting_with("(").iter().filter(|rule| {
             mode.includes(&rule.category)
                 && leading_literal(rule).is_some_and(|literal| &**literal == "(")
                 && matches!(rule.pieces.last(), Some(Piece::Literal(literal)) if &**literal == ")")
@@ -628,7 +625,7 @@ impl<'context> Parser<'context> {
         mode: Mode,
     ) -> Result<Term, Failure> {
         let inner = Cursor::new(items.clone(), close.span.start());
-        let rules = self.ordered(self.scope().rules.iter().filter(|rule| {
+        let rules = self.ordered(self.lookup.starting_with(&open.text).iter().filter(|rule| {
             mode.includes(&rule.category)
                 && leading_literal(rule).is_some_and(|literal| *literal == open.text)
                 && matches!(rule.pieces.last(), Some(Piece::Literal(literal)) if *literal == close.text)
@@ -1541,28 +1538,32 @@ impl<'context> Parser<'context> {
     /// Binding rules that could read a line: those indexed by its first token, then those that
     /// start with a hole.
     fn binding_rules(&self, cursor: &Cursor) -> Vec<Arc<SyntaxRule>> {
-        let first = cursor.peek_token();
-        let literal_led = self.ordered(self.scope().rules.iter().filter(|rule| {
-            &*rule.category == "binding"
-                && first.is_some_and(|token| {
-                    matches!(token.kind, TokenKind::Name | TokenKind::Delimiter)
-                        && starts_with_literal(rule, &token.text)
-                })
-        }));
-        let group_led = self.ordered(self.scope().rules.iter().filter(|rule| {
-            &*rule.category == "binding"
-                && match (cursor.peek(), leading_literal(rule)) {
-                    (Some(Item::Parenthesized { .. }), Some(literal)) => &**literal == "(",
-                    (Some(Item::Bracketed { open, .. }), Some(literal)) => *literal == open.text,
-                    _ => false,
-                }
-        }));
-        let hole_led = self.ordered(
-            self.scope()
-                .rules
+        let is_binding = |rule: &&Arc<SyntaxRule>| &*rule.category == "binding";
+        let first_literal = cursor
+            .peek_token()
+            .filter(|token| matches!(token.kind, TokenKind::Name | TokenKind::Delimiter))
+            .map(|token| &token.text);
+        let literal_led = self.ordered(
+            first_literal
+                .map_or(&[][..], |spelling| self.lookup.starting_with(spelling))
                 .iter()
-                .filter(|rule| &*rule.category == "binding" && starting_literals(rule).is_none()),
+                .filter(is_binding),
         );
+        let opening = match cursor.peek() {
+            Some(Item::Parenthesized { .. }) => Some("("),
+            Some(Item::Bracketed { open, .. }) => Some(&*open.text),
+            _ => None,
+        };
+        let group_led = self.ordered(
+            opening
+                .map_or(&[][..], |spelling| self.lookup.starting_with(spelling))
+                .iter()
+                .filter(is_binding)
+                .filter(|rule| {
+                    leading_literal(rule).is_some_and(|literal| Some(&**literal) == opening)
+                }),
+        );
+        let hole_led = self.ordered(self.lookup.hole_led().iter().filter(is_binding));
         literal_led
             .into_iter()
             .chain(group_led)
