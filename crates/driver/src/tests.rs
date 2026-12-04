@@ -531,6 +531,25 @@ main = 1";
 }
 
 #[test]
+fn a_starting_scope_made_of_several_modules_is_made_once() {
+    let memory = Memory::default();
+    let session = Session::new("/project", Manifest::default(), &memory);
+    let made = |id| {
+        session
+            .combined_starting(id)
+            .unwrap_or_else(|error| panic!("{}", error.render()))
+    };
+    [
+        STANDARD_STARTING,
+        LISP_PRELUDE,
+        LISP_STARTING,
+        LIBRARY_STARTING,
+    ]
+    .into_iter()
+    .for_each(|id| assert!(Arc::ptr_eq(&made(id), &made(id)), "{id} is made again"));
+}
+
+#[test]
 fn a_function_sees_the_values_of_its_block_computed_before_the_call() {
     let early = "after x = (| _ => later)\nearly = after 0\nlater = 5\nmain = early {}";
     assert_eq!(standard_error(early), "abort");

@@ -310,6 +310,8 @@ pub struct Session<'sources> {
     /// Where compiled modules are read from, when the session keeps a cache
     cache: Option<&'sources dyn Cache>,
     caching: Mutex<CacheState>,
+    /// The starting scopes made of several modules, by name, each made once
+    combined: Mutex<std::collections::HashMap<String, Arc<ModuleExports>>>,
 }
 
 /// A fault of the driver itself.
@@ -362,6 +364,7 @@ impl<'sources> Session<'sources> {
             warnings: Mutex::new(Vec::new()),
             cache: None,
             caching: Mutex::new(CacheState::default()),
+            combined: Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -673,8 +676,26 @@ impl<'sources> Session<'sources> {
         self.module(&Symbol::from(name), Origin::Bundled(name), None, None)
     }
 
-    /// The exports of a starting scope made of several modules, by its name.
+    /// The exports of a starting scope made of several modules, by its name.  Every module
+    /// that starts in it asks for it, so it is made once and kept, since joining the tables of
+    /// its modules takes time in proportion to their size.
     fn combined_starting(&self, id: &str) -> Outcome<Arc<ModuleExports>> {
+        let kept = lock(&self.combined).get(id).cloned();
+        match kept {
+            Some(exports) => Ok(exports),
+            // Made without the lock held, since making it can compile the modules it is
+            // made of
+            None => {
+                let exports = self.make_combined_starting(id)?;
+                Ok(lock(&self.combined)
+                    .entry(id.to_owned())
+                    .or_insert(exports)
+                    .clone())
+            }
+        }
+    }
+
+    fn make_combined_starting(&self, id: &str) -> Outcome<Arc<ModuleExports>> {
         match id {
             STANDARD_STARTING | LIBRARY_STARTING => {
                 let standard = self.bundled_module("standard/prelude")?;
