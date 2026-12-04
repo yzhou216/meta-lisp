@@ -1365,6 +1365,7 @@ impl<'context> Parser<'context> {
                     column: nested.column,
                     notation: self.context.scope.clone(),
                     bindings_only: &**category == "bindings",
+                    group: false,
                 };
                 let span = Span::new(nested.source.clone(), nested.start, nested.end);
                 Ok((
@@ -1409,6 +1410,33 @@ impl<'context> Parser<'context> {
                 match cursor.peek() {
                     Some(item) => Ok((self.raw(item)?, cursor.advance())),
                     None => self.fail(&cursor, "expected an item"),
+                }
+            }
+            "deferred" => {
+                let cursor = self.without_nested(cursor)?;
+                match cursor.peek() {
+                    Some(Item::Parenthesized { span, .. }) => {
+                        let text = span.source().text();
+                        let line_start = text[..span.start()].rfind('\n').map_or(0, |at| at + 1);
+                        let group = BlockReference {
+                            source: span.source().clone(),
+                            start: span.start(),
+                            end: span.end(),
+                            column: text[line_start..span.start()].chars().count(),
+                            notation: self.context.scope.clone(),
+                            bindings_only: false,
+                            group: true,
+                        };
+                        Ok((
+                            Syntax::new(
+                                SyntaxKind::Block(Arc::new(group)),
+                                Some(span.clone()),
+                                self.context.scopes.clone(),
+                            ),
+                            cursor.advance(),
+                        ))
+                    }
+                    _ => self.fail(&cursor, "expected a parenthesized group"),
                 }
             }
             other => match Mode::of(other) {

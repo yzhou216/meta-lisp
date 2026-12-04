@@ -17,10 +17,10 @@
 ; Projection and qualified names, as in Stack.push
 (%syntax expression application (record:expression "." field:name) (%field record field))
 
-; A local open: the module's names are in scope inside the group, as in Float.(* pi r r)
-(%syntax expression application
-  (module:expression "." "(" body:expression* ")")
-  (%let ((%open module)) (body)))
+; A local open: the module's names and notation are in scope inside the group, as in
+; Float.(* pi r r).  The group is read when the module is open, so Standard.Notation.( ... )
+; reads the standard surface.
+(%syntax expression application (module:expression "." body:deferred) (%let ((%open module)) body))
 
 ; Definitions: a value, a function with a parameter list, or a function by clauses with one
 ; bracketed pattern list per clause

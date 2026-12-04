@@ -119,7 +119,8 @@ pub(crate) fn next_line(
                     },
                 );
                 match &item.kind {
-                    SyntaxKind::Block(block) => {
+                    // A parenthesized group left unread is one item, not lines
+                    SyntaxKind::Block(block) if !block.group => {
                         let nested = after
                             .into_iter()
                             .chain([Source::of_block(block, item.scopes.clone())])

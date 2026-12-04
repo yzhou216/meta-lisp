@@ -1506,6 +1506,53 @@ fn macro_parameters_follow_their_annotations() {
 }
 
 #[test]
+fn a_local_open_reads_its_group_with_the_module_notation() {
+    let standard_text = "row = Lisp.Notation.((list 1 2 3))
+rates = Lisp.Notation.(
+  list
+    (pair \"low\" 0.5)
+    (pair \"high\" 2.0))
+
+main = (row, rates)";
+    assert_eq!(
+        standard(standard_text),
+        "([1, 2, 3], [(\"low\", 0.5), (\"high\", 2.0)])"
+    );
+    let lisp_text = "(define (scaled values) Standard.Notation.(map (x ⇒ x * 10) values))
+(define (sumOfSquares a b) Standard.Notation.(square a + square b where square x = x * x))
+(define main (pair (scaled (list 1 2)) (sumOfSquares 3 4)))";
+    assert_eq!(lisp(lisp_text), "([10, 20], 25)");
+    // The module's fixities apply inside the group too
+    let memory = Memory(HashMap::from([
+        (
+            PathBuf::from("/project/main.mlisp"),
+            "Tight = import \"./tight\"\nmain = (1 + 2 * 3, Tight.(1 + 2 * 3))".to_owned(),
+        ),
+        (
+            PathBuf::from("/project/tight.mlisp"),
+            "infix left 8 _+_\nx + y = Standard.(x + y)".to_owned(),
+        ),
+    ]));
+    let session = Session::new("/project", Manifest::default(), &memory);
+    let compiled = session
+        .compile_file(Path::new("main.mlisp"))
+        .unwrap_or_else(|error| panic!("{}", error.render()));
+    assert_eq!(main_value(&compiled.value).to_string(), "(7, 9)");
+}
+
+#[test]
+fn a_local_open_group_must_end_where_its_line_ended() {
+    // The Lisp line closes the group at the first parenthesis, and the standard notation reads
+    // that parenthesis as part of a comment
+    let program = "(define x
+  (list Standard.Notation.(1 -- )
+  2))
+(define main x)";
+    let error = lisp_program(program).expect_err("the readings differ");
+    assert!(error.starts_with("local-open-group"), "{error}");
+}
+
+#[test]
 fn local_open_brings_a_module_into_one_expression() {
     assert_eq!(
         standard("area r = Float.(pi * r * r)\nmain = (area 2.0, 1 + 2)"),

@@ -492,6 +492,11 @@ pub struct BlockReference {
     pub notation: Arc<NotationScope>,
     /// A block of bindings with no final expression, as a `bindings` hole reads it
     pub bindings_only: bool,
+    /// A parenthesized group from `start` to `end` rather than indented lines, as a `deferred`
+    /// hole reads the body of a local open.  The expander reads it as one expression, with
+    /// the notation in scope where it reaches the group rather than where the group starts,
+    /// so that the module a local open opens can change how its group reads.
+    pub group: bool,
 }
 
 /// A block as it is encoded, in the same layout that `BlockReference` decodes from.
@@ -504,6 +509,7 @@ struct EncodedBlock<'block> {
     column: usize,
     notation: &'block Arc<NotationScope>,
     bindings_only: bool,
+    group: bool,
 }
 
 /// A block is encoded by its place in its file, or by its text when positions are left out, so
@@ -516,6 +522,7 @@ impl Serialize for BlockReference {
                 self.column,
                 &self.notation,
                 self.bindings_only,
+                self.group,
             )
                 .serialize(serializer)
         } else {
@@ -526,6 +533,7 @@ impl Serialize for BlockReference {
                 column: self.column,
                 notation: &self.notation,
                 bindings_only: self.bindings_only,
+                group: self.group,
             }
             .serialize(serializer)
         }

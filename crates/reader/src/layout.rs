@@ -405,6 +405,46 @@ pub fn block_lines(
     .collect()
 }
 
+/// The parenthesized group that starts at `start`, read with the given token rules.  Newlines
+/// inside it are whitespace, as they are inside any group, and reading stops where the group
+/// closes, whatever follows it on its line.
+pub fn read_group(source: &Arc<SourceFile>, start: usize, rules: &TokenRules) -> Outcome<Item> {
+    let unclosed = || {
+        Box::new(
+            Diagnostic::error(
+                "unclosed-group",
+                "the file ends before this group is closed",
+            )
+            .at(Span::new(source.clone(), start, start)),
+        )
+    };
+    let folded = Lexer::new(source, start, rules).try_fold(
+        (0_i64, Vec::new()),
+        |(depth, tokens), lexeme| match lexeme {
+            Err(error) => ControlFlow::Break(Err(error)),
+            Ok(Lexeme::Newline(_)) => ControlFlow::Continue((depth, tokens)),
+            Ok(Lexeme::Token(token)) => {
+                let depth = depth + token.depth_change();
+                let tokens = pushed(tokens, token);
+                if depth <= 0 {
+                    ControlFlow::Break(Ok(tokens))
+                } else {
+                    ControlFlow::Continue((depth, tokens))
+                }
+            }
+        },
+    );
+    let tokens = match folded {
+        ControlFlow::Break(result) => result?,
+        ControlFlow::Continue(_) => return Err(unclosed()),
+    };
+    items_of(tokens, source, rules)?
+        .into_iter()
+        .next()
+        .filter(|item| matches!(item, Item::Parenthesized { .. }))
+        .ok_or_else(unclosed)
+}
+
 /// The items of an indented group read as continuation lines: the lines follow one another as
 /// if they were written on the line that owns the group, and each keeps its own indented group.
 pub fn read_continuation(nested: &NestedGroup, rules: &TokenRules) -> Outcome<Vec<Item>> {

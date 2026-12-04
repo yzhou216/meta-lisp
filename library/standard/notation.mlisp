@@ -62,9 +62,10 @@ syntax expression clauses:("|" patterns:pattern+ guard:("when" condition:express
 -- Projection and qualified names bind tighter than application
 syntax expression level application record:expression "." field:name = %field record field
 
--- A local open: the module's names are in scope inside the parentheses, as in `Float.(a * b)`
-syntax expression level application module:expression "." "(" body:expression ")" =
-  %let (%open module) body
+-- A local open: the module's names and notation are in scope inside the parentheses, as in
+-- `Float.(a * b)`.  The group is read when the module is open, so `Lisp.Notation.( ... )` reads
+-- Lisp.
+syntax expression level application module:expression "." body:deferred = %let (%open module) body
 
 -- Token rules, spelled without the kernel's `%`
 syntax binding "token" kind:name spellings:group+ = %token kind spellings

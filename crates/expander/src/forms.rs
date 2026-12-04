@@ -15,7 +15,8 @@ use meta_lisp_kernel::{
     KernelForm, Literal, MacroShape, ModuleId, Pattern, Resolution, Target, TypeId, TypeSyntax,
     TypeTarget, VariableId,
 };
-use meta_lisp_notation::parse_pieces;
+use meta_lisp_notation::{Context, parse_expression, parse_pieces};
+use meta_lisp_reader::read_group;
 use meta_lisp_tree::{
     Associativity, BlockReference, Fixity, Level, MixfixElement, NotationBinding, NotationScope,
     Scope, ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, TokenRule, mixfix_elements,
@@ -1808,6 +1809,10 @@ impl Module<'_> {
                 Expression::Literal(Literal::Text(value.clone()), span),
                 state,
             )),
+            SyntaxKind::Block(block) if block.group => {
+                let read = self.read_group(block, &syntax.scopes, &state.notation)?;
+                self.expression(&read, state, path)
+            }
             SyntaxKind::Block(block) => {
                 if block.bindings_only {
                     return Err(error(
@@ -2087,6 +2092,12 @@ impl Module<'_> {
         found: Vec<Syntax>,
     ) -> Outcome<(Syntax, Vec<Syntax>)> {
         if let SyntaxKind::Block(block) = &syntax.kind
+            && block.group
+        {
+            let read = self.read_group(block, &syntax.scopes, &block.notation)?;
+            return self.unquotes(&read, kernel, state, depth, found);
+        }
+        if let SyntaxKind::Block(block) = &syntax.kind
             && !block.bindings_only
         {
             let read = self.quoted_block(block, &syntax.scopes, kernel, state)?;
@@ -2125,6 +2136,34 @@ impl Module<'_> {
             }
             _ => Ok((syntax.clone(), found)),
         }
+    }
+
+    /// A parenthesized group that a `deferred` hole left unread, read as one expression with
+    /// the given notation: the one in scope where the expander reaches the group, which for
+    /// the body of a local open includes the notation of the module it opens.  The group must
+    /// end where it ended when its line was read, since the text after it was read then.
+    fn read_group(
+        &self,
+        block: &BlockReference,
+        scopes: &ScopeSet,
+        notation: &Arc<NotationScope>,
+    ) -> Outcome<Syntax> {
+        let item = read_group(&block.source, block.start, &notation.tokens)?;
+        if item.span().end() != block.end {
+            return Err(error(
+                "local-open-group",
+                "with the notation of the module it opens, this group ends somewhere else",
+                Some(&item.span()),
+            )
+            .map_note("the line was read with the notation before the open, which closed the group at another parenthesis")
+            .map_hint("move the text that the notations read differently, such as a comment, out of the group"));
+        }
+        let context = Context {
+            scope: notation.clone(),
+            scopes: scopes.clone(),
+            source: block.source.clone(),
+        };
+        parse_expression(Arc::from([item]), block.end, &context)
     }
 
     /// A quoted indented block as the form `(%let (line ...) last)` of its lines, which the

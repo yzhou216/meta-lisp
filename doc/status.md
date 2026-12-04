@@ -79,7 +79,7 @@ have not been run, so this page records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 23 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 18 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -159,11 +159,20 @@ are fragments that open a module the documents do not show.
 - **The open warning is shorter.** An `open` that changes a spelling's fixity
   warns with the old and new fixity, but does not name the module the old one
   came from or show how an expression now groups.
-- **A local open brings in names, not notation.** `Float.(pi * r * r)` and the
-  Lisp `Float.(* pi r r)` expand to `%let (%open Float) body`, so the module's
-  names are in scope inside the parentheses.  The parentheses are read before
-  the open, in the notation around them, so a local open of another surface's
-  notation, as in `Standard.Notation.( ... )`, does not switch surfaces.
+- **A local open's group is a `deferred` hole.**
+  [Prelude](prelude.md#projection-and-local-open) writes the local open rule
+  with a `group` hole and a shared form that reads the group.  Here a `group`
+  hole gives the raw tree that the bootstrap's rules take apart, so the local
+  open rules of both surfaces use a hole of category `deferred`, which takes one
+  parenthesized group and leaves it unread, as an indented block is left.  The
+  rules expand to `%let (%open module) body`, and the expander reads the group
+  as one expression when it reaches it, after the open, with the notation then
+  in scope.  So `Lisp.Notation.( ... )` and `Standard.Notation.( ... )` switch
+  surfaces, and a module's fixities apply inside its local open.  The line
+  around the group was read before, with the notation outside it, so the group
+  must close at the same parenthesis in both readings, or the error is
+  `local-open-group`, as when only one of the notations reads a comment there.
+  A local open inside a quotation is read with the notation of the quotation.
 - **Steps after the body of a `%let`.** A step, such as a fixity declaration or
   an `open`, whose line comes after the body of its `%let` in the source is the
   `misplaced-form` error that [notation](notation.md#forward-only-notation-scope)
