@@ -6,7 +6,9 @@
 //! read and expand a generated file of 10,000 lines, one in each surface, with the prelude
 //! compiled before the measurement starts.  Two check a generated project of 100 modules as
 //! `mlisp check` does, once against an empty cache and once against a cache that a first
-//! check filled, so that every imported module is loaded from its interface.
+//! check filled, so that every imported module is loaded from its interface.  Five compile
+//! programs of one long or deeply nested line each, whose time once grew faster than their
+//! length.
 //!
 //! `cargo bench --package meta-lisp-driver` runs them; `cargo test` leaves them out.
 
@@ -18,8 +20,8 @@ use std::{
     time::Duration,
 };
 
-use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
-use meta_lisp_driver::{Cache, Manifest, PreludeChoice, Session, Sources};
+use criterion::{BatchSize, Criterion, criterion_group};
+use meta_lisp_driver::{Cache, Manifest, PreludeChoice, Session, Sources, with_large_stack};
 
 /// Lines in each generated file that the reading benchmarks expand.
 const LINES: usize = 10_000;
@@ -251,6 +253,69 @@ fn check_project(criterion: &mut Criterion) {
     group.finish();
 }
 
+/// A sum, a list, nested parentheses, an else-if chain and nested Lisp macro calls, each of a
+/// size that the code before they were made quick still compiled in under a second.
+fn long_programs() -> [(&'static str, PreludeChoice, String); 5] {
+    let terms = |count: usize| vec!["1"; count];
+    let chain: Vec<String> = std::iter::once("  if score ≥ 250 then 250".to_owned())
+        .chain(
+            (1..250)
+                .rev()
+                .map(|branch| format!("  else if score ≥ {branch} then {branch}")),
+        )
+        .chain(["  else 0".to_owned()])
+        .collect();
+    [
+        (
+            "sum of 10,000 terms",
+            PreludeChoice::Standard,
+            format!("main = {}\n", terms(10_000).join(" + ")),
+        ),
+        (
+            "list of 10,000 elements",
+            PreludeChoice::Standard,
+            format!("main = {} ∷ []\n", terms(10_000).join(" ∷ ")),
+        ),
+        (
+            "10,000 nested parentheses",
+            PreludeChoice::Standard,
+            format!("main = {}1{}\n", "(".repeat(10_000), ")".repeat(10_000)),
+        ),
+        (
+            "else-if chain of 250 branches",
+            PreludeChoice::Standard,
+            format!("grade score =\n{}\n\nmain = grade 5\n", chain.join("\n")),
+        ),
+        (
+            "1,000 nested Lisp macro calls",
+            PreludeChoice::Lisp,
+            format!(
+                "(define main {}0{})\n",
+                "(+ 1 ".repeat(1_000),
+                ")".repeat(1_000)
+            ),
+        ),
+    ]
+}
+
+/// Compiles each long program, with the prelude compiled beforehand.
+fn compile_long_programs(criterion: &mut Criterion) {
+    let memory = Memory::project([]);
+    let mut group = criterion.benchmark_group("compile one long line");
+    long_programs()
+        .into_iter()
+        .for_each(|(name, prelude, text)| {
+            let session = Session::new("/project", manifest(prelude), &memory);
+            if let Err(diagnostic) = session.compile_text("main", &text) {
+                panic!("the program `{name}` compiles: {}", diagnostic.render());
+            }
+            group.bench_function(name, |bencher| {
+                bencher.iter(|| black_box(session.compile_text("main", black_box(&text))))
+            });
+        });
+    group.finish();
+}
+
 /// Few samples over a long time, since one iteration takes a large part of a second.
 fn configured() -> Criterion {
     Criterion::default()
@@ -262,6 +327,15 @@ fn configured() -> Criterion {
 criterion_group! {
     name = benchmarks;
     config = configured();
-    targets = read_standard, read_lisp, check_project
+    targets = read_standard, read_lisp, check_project, compile_long_programs
 }
-criterion_main!(benchmarks);
+
+/// The benchmarks run on a thread with the stack the tool gives its command, which the deeply
+/// nested programs need: the main thread's overflows at about 2,000 levels.
+fn main() {
+    with_large_stack(|| {
+        benchmarks();
+        Criterion::default().configure_from_args().final_summary();
+    })
+    .expect("the benchmark thread starts");
+}

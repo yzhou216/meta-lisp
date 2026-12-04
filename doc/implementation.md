@@ -1515,8 +1515,11 @@ finds becomes a test of the crate it fails in, so `cargo test` keeps it.
 `criterion` benchmarks in `crates/driver/benches/front-end.rs` expand a
 generated 10,000-line file in each surface, with the prelude compiled before the
 measurement, and check a generated 100-module project as `mlisp check` does,
-against an empty cache and against a warm one. `cargo bench` runs them, and
-`cargo test` leaves them out.
+against an empty cache and against a warm one.  They also compile five programs
+of one long or deeply nested line each, a sum, a `∷` list, nested parentheses,
+an `else if` chain and nested Lisp macro calls, whose time once grew faster than
+their length.  They run on a thread with the tool's large stack. `cargo bench`
+runs them, and `cargo test` leaves them out.
 
 ## Kernel model in Lean
 
