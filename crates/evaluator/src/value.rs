@@ -12,13 +12,13 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use imbl::{HashMap, OrdMap};
+use imbl::OrdMap;
 use malachite::Integer;
-use meta_lisp_kernel::{ConstructorId, ConstructorInfo, KernelConstructor, Primitive, VariableId};
+use meta_lisp_kernel::{ConstructorId, ConstructorInfo, KernelConstructor, Primitive};
 use meta_lisp_resolver::Lambda;
 use meta_lisp_tree::{Symbol, float_literal, text_literal};
 
-pub type Environment = HashMap<VariableId, Value>;
+use crate::environment::{Environment, GroupInstance};
 
 #[derive(Clone)]
 pub enum Value {
@@ -56,7 +56,7 @@ impl Drop for Thunk {
 
 /// Part of a thunk, closure or group whose dropping is put off.
 #[allow(dead_code, reason = "a part is only held until it is dropped")]
-enum Part {
+pub(crate) enum Part {
     Environment(Environment),
     Value(Option<Value>),
     Arguments(Arc<[Value]>),
@@ -76,7 +76,7 @@ thread_local! {
 /// its parts, and the outermost drop releases them in a loop, so a chain of environments, each
 /// holding a thunk or closure that holds the next, is freed without recursing once per link
 /// and overflowing the stack.
-fn release<const COUNT: usize>(parts: [Part; COUNT]) {
+pub(crate) fn release<const COUNT: usize>(parts: [Part; COUNT]) {
     let outermost = DEFERRED
         .try_with(|deferred| {
             let mut deferred = deferred.borrow_mut();
@@ -179,45 +179,6 @@ impl Function {
                 arguments,
             } => function.arity() - arguments.len(),
         }
-    }
-}
-
-/// One evaluation of a recursive group.
-pub struct GroupInstance {
-    pub environment: Environment,
-    pub functions: Arc<[(VariableId, Arc<Lambda>)]>,
-    pub values: Arc<[(VariableId, OnceLock<Value>)]>,
-}
-
-/// A group's surroundings can hold the group evaluated before it, as a thunk's can.
-impl Drop for GroupInstance {
-    fn drop(&mut self) {
-        release([Part::Environment(std::mem::take(&mut self.environment))]);
-    }
-}
-
-impl GroupInstance {
-    /// The environment a member's body runs in: the group's surroundings, its functions, and
-    /// whichever of its values are already computed.
-    pub fn environment(self: &Arc<Self>) -> Environment {
-        let functions = self.functions.iter().enumerate().map(|(index, (id, _))| {
-            (
-                *id,
-                Value::Function(Arc::new(Function::Member {
-                    group: self.clone(),
-                    index,
-                })),
-            )
-        });
-        let values = self
-            .values
-            .iter()
-            .filter_map(|(id, slot)| slot.get().map(|value| (*id, value.clone())));
-        functions
-            .chain(values)
-            .fold(self.environment.clone(), |environment, (id, value)| {
-                environment.update(id, value)
-            })
     }
 }
 
@@ -415,6 +376,8 @@ impl fmt::Debug for Value {
 
 #[cfg(test)]
 mod tests {
+    use meta_lisp_kernel::VariableId;
+
     use super::*;
 
     /// Links in each chain, far more than the stack could hold as nested drops.

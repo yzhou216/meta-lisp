@@ -21,8 +21,9 @@ use meta_lisp_resolver::{Group, Lambda, Pattern, Term};
 use meta_lisp_tree::{Integer, ScopeSet, Symbol, Syntax, SyntaxKind};
 
 use crate::{
+    environment::{Environment, GroupInstance},
     primitives::{self, Failure},
-    value::{Environment, Function, GroupInstance, Thunk, Value, compare},
+    value::{Function, Thunk, Value, compare},
 };
 
 /// Why evaluation stopped without a value.  Nothing in a program can catch it.
@@ -243,9 +244,9 @@ pub fn run_groups(
 }
 
 fn instance(group: &Group, environment: Environment) -> Arc<GroupInstance> {
-    Arc::new(GroupInstance {
+    GroupInstance::new(
         environment,
-        functions: group
+        group
             .functions
             .iter()
             .map(|definition| match &definition.value {
@@ -253,12 +254,12 @@ fn instance(group: &Group, environment: Environment) -> Arc<GroupInstance> {
                 _ => unreachable!("the resolver puts only lambdas among a group's functions"),
             })
             .collect(),
-        values: group
+        group
             .values
             .iter()
             .map(|definition| (definition.id, OnceLock::new()))
             .collect(),
-    })
+    )
 }
 
 enum Step {
@@ -315,7 +316,6 @@ fn evaluate_term(
         Term::Variable { id, name, span } => environment
             .get(&id)
             .or_else(|| context.globals.get(&id))
-            .cloned()
             .map(|value| give(value, continuation.clone()))
             .ok_or_else(|| {
                 abort(

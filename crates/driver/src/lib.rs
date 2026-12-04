@@ -1092,7 +1092,7 @@ impl ModuleLoader for Session<'_> {
             })),
             ..lock(&self.runtime).clone()
         };
-        let function = context.globals.get(&function).cloned().ok_or_else(|| {
+        let function = context.globals.get(&function).ok_or_else(|| {
             Box::new(
                 Diagnostic::error("internal", "the macro's function has no value")
                     .at_optional(span.clone()),
