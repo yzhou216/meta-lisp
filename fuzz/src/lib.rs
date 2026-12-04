@@ -242,45 +242,12 @@ fn check_lossless(
     tokens: &[Token],
     comments: &[meta_lisp_reader::Comment],
 ) {
-    tokens.iter().for_each(|token| {
-        check_span(&token.span);
-        let written = token.span.text();
-        let aliased = matches!(token.kind, TokenKind::Name | TokenKind::Delimiter)
-            && rules
-                .aliases
-                .get(written)
-                .is_some_and(|target| *target == token.text);
-        assert!(
-            *token.text == *written || aliased,
-            "the token `{}` was read from `{written}`",
-            token.text
-        );
-    });
-    let mut pieces = tokens
-        .iter()
-        .map(|token| (token.span.start(), token.span.end()))
-        .chain(comments.iter().map(|comment| (comment.start, comment.end)))
-        .collect::<Vec<_>>();
-    pieces.sort_unstable();
-    let rebuilt = pieces.iter().fold(0, |position, &(start, end)| {
-        assert!(
-            position <= start && start <= end && end <= text.len(),
-            "the piece {start}..{end} overlaps the one before it, which ends at {position}"
-        );
-        let gap = &text[position..start];
-        assert!(
-            gap.chars()
-                .all(|character| matches!(character, ' ' | '\t' | '\n' | '\r')),
-            "the text {gap:?} at {position} is neither a token, a comment nor whitespace"
-        );
-        end
-    });
-    let rest = &text[rebuilt..];
-    assert!(
-        rest.chars()
-            .all(|character| matches!(character, ' ' | '\t' | '\n' | '\r')),
-        "the text {rest:?} at the end is neither a token, a comment nor whitespace"
-    );
+    tokens.iter().for_each(|token| check_span(&token.span));
+    if let Err(problem) =
+        meta_lisp_reader::check_lossless(text, 0..text.len(), rules, tokens, comments)
+    {
+        panic!("{problem}");
+    }
 }
 
 /// Expands a module of the standard surface and checks every span its kernel terms and

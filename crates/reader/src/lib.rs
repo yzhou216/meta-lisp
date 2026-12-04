@@ -8,12 +8,14 @@
 
 mod layout;
 mod lexer;
+mod lossless;
 
 pub use layout::{
     BlockShape, Item, Line, LineStart, NestedGroup, block_lines, next_block_line, peek_line,
     read_continuation, read_group, read_line,
 };
 pub use lexer::{Comment, Token, TokenKind, comments, tokens};
+pub use lossless::check_lossless;
 
 #[cfg(test)]
 mod tests {
