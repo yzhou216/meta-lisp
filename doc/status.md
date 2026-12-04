@@ -6,14 +6,26 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 # Implementation status
 
-The compiler and interpreter in `crates/` implement milestones M0 to M3 of
-[implementation](implementation.md#milestones), the Lisp surface, mixing,
-surface conversion and the formatter from M4, the procedural macros of M5 with
-the limits listed below, the native code of M6, and the Lean model's milestones
-L1, L2 and L3.  This page lists what works and every place
-where the code departs from the design documents.  Where it departs, the
-documents describe the target, and the entries below say what the code does
-today.
+The compiler and interpreter in `crates/` and the Lean model in `model/` meet
+every criterion of milestones M1, M3, L1, L2 and L3 of
+[implementation](implementation.md#milestones), and every criterion of M0, M2,
+M4, M5 and M6 but those that the table below names.  Every
+milestone also asks that its tests pass in continuous integration, which the
+repository does not have (see [testing](#testing)).  This page lists what works
+and every place where the code departs from the design documents.  Where it
+departs, the documents describe the target, and the entries below say what the
+code does today.
+
+| Milestone | Criteria that are not met |
+|---|---|
+| M0 | `tests/kernel/even-odd.mlisp` makes a million mutually recursive tail calls in the interpreter rather than ten million, since the interpreter's debug build would take minutes over ten million; the native tests make ten million.  No test reads back what `mlisp expand` prints for every file under `tests/`: the model reads it back for the programs under `tests/kernel/` |
+| M1 | None |
+| M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows.  `mlisp types` prints the row variable of `greet` as `a`, not `rest` (see [types and evaluation](#types-and-evaluation)) |
+| M3 | None |
+| M4 | `mlisp convert` refuses 28 of the 55 files under `tests/` that expand: the kernel programs, whose raw kernel forms neither surface writes, and the programs that define or call macros or syntax rules of their own (see [surface conversion](#surface-conversion-and-formatting)).  No test converts the files under `tests/`, and the property test of conversion is not the one per syntax rule with 10,000 cases that the milestone asks for (see [testing](#testing)) |
+| M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
+| M6 | Nothing records a run of the native tests on AArch64, so ten million tail calls in a constant stack are shown on x86-64 alone |
+| L1, L2, L3 | None |
 
 ## What works
 
@@ -35,7 +47,7 @@ today.
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
 | Language server | `mlisp language-server`, which speaks the Language Server Protocol on standard input and output: after each change it checks every open document and publishes its errors and warnings, with columns in UTF-16 code units, the notes as related information and the hint in the message; it formats a document as `mlisp format` does, shows on hover the type scheme of a top-level, imported or local name and the expansion of a macro call, finds where a name was bound, classifies every token as a semantic token, by the notation each stretch of text was read with and by what each name refers to, lists a document's top-level declarations, and completes the names in scope and the fields of a module or record |
 | Diagnostics | Every error and warning, the tool's own failures included, drawn through `miette`: graphically with the source around the span, colored on a terminal, or narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses |
-| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1) and on generated kernel programs, and an explicitly typed core with floats, a checker proved to agree with its typing relation and a proof of type safety, which type checks what `mlisp expand --typed` prints for every module that `mlisp` accepts (milestone L2) |
+| Kernel model | `model/`, a Lean 4 project with the untyped kernel's syntax and a big-step evaluator with fuel, which agrees with the interpreter on every program under `tests/kernel/` (milestone L1), and with the interpreter and native code on those programs and on generated ones (milestone L3), and an explicitly typed core with floats, a checker proved to agree with its typing relation and a proof of type safety, which type checks what `mlisp expand --typed` prints for every module that `mlisp` accepts (milestone L2) |
 
 ### Tests
 
@@ -77,12 +89,18 @@ in `crates/driver/tests/documentation/known-failures.txt`.
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
-Besides the departures below, the known failures show these gaps: the `where`
-example of [notation](notation.md#examples) uses the kernel's `%let` in a
-program's own template, where kernel forms are bound only in the prelude's
-starting scope and by `import "kernel"`.
-`open M only name ...` is not implemented either; its examples are fragments
-that open a module the documents do not show.
+The six known failures are departures that this page lists.  Four examples of
+[types](types.md#version-1) and [modules](modules.md#a-complete-example) need
+type members, which are [not started](#not-started), and one example of
+[types](types.md#functions-with-lazy-parameters-as-values) fails with the
+shorter error that [types and evaluation](#types-and-evaluation) describes.  The
+sixth, the `where` example of [notation](notation.md#examples), uses the
+kernel's `%let` in a program's own template, where
+[kernel](kernel.md#the-preludes-starting-scope) binds kernel forms only in the
+prelude's starting scope and through `import "kernel"`, as the code does.  The
+examples of `open M only name ...` are fragments, since they open a module that
+the documents do not show, and the form is not implemented (see
+[modules](#modules)).
 
 The four fuzz targets of [implementation](implementation.md#testing) are under
 `fuzz/`, and `nix flake check` runs each over its seed corpus.  Nothing fuzzes
@@ -260,9 +278,10 @@ known or not.  The tests in `crates/command-line/tests/native.rs` build programs
 and compare them with the interpreter, check that no object is alive at exit,
 run ten million mutually recursive tail calls in constant memory and a
 million-element list natively, and check that a second build compiles no module
-whose code did not change. `tests/kernel/even-odd.mlisp` makes a million calls
-rather than the ten million of the milestone, since the interpreter's debug
-build would take minutes over ten million.
+whose code did not change.  `crates/driver/src/tests/intermediate.rs` compares
+with golden files the IR of a saturated call, a partial application, a decision
+tree, a thunk and its force, a call within a recursive group, and the symbols of
+two modules.
 
 - **Objects cached by their IR.** Each module, the bundled library's included,
   compiles to `build/<path>.ll` and `build/<path>.o` next to the manifest,
@@ -780,6 +799,8 @@ corpus test compares the abort messages of the native programs too.
 
 ### Modules
 
+- **No selective open.** `open M only name ...`, which
+  [modules](modules.md#selective-open) describes, is not implemented.
 - **The interface cache cuts off at interfaces.** Every command writes each
   module it compiles from source to `build/<path>.interface` and
   `build/<path>.code`, as
@@ -1238,10 +1259,34 @@ query framework and parses nothing incrementally.
   terms and printing are `partial` definitions, which proofs cannot unfold; they
   terminate on the finite input they are given.
 
+### Testing
+
+- **Golden files by program, not by stage.**
+  [Implementation](implementation.md#testing) gives each stage of the compiler a
+  directory of golden tests under `tests/golden/`, one snapshot per input file.
+  There is no such directory.  `insta` snapshots hold the output, diagnostics
+  and schemes of the programs under `tests/`, the decision trees of a few
+  matches in `crates/lowering`, and the IR and the typed terms of a few small
+  programs in `crates/driver`.
+- **One round-trip property test.** The design generates shared forms from the
+  pieces of every syntax rule of both layers and reads them back, and M4 asks
+  for 10,000 cases per rule.  The one property test is the conversion of random
+  Lisp programs that [surface conversion](#surface-conversion-and-formatting)
+  describes.  That reading any text gives it back from its tokens is checked by
+  the fuzz targets instead (see [tests](#tests)).
+- **No continuous integration.** The milestones, and
+  [implementation](implementation.md#calls) for native tail calls on every
+  target, assume continuous integration, which the repository does not have.
+  `nix flake check` runs the tests when someone runs it, and long fuzzing runs
+  on a runner of its own.
+
 ## Not started
 
-Effects, and a language server that reads and checks only what an edit changes,
-which [open questions](open-questions.md#language-server) asks about.
-Certificate checking covers 58 of the 75
-modules under `tests/` and `library/`; the 17 that `mlisp` rejects are error
-tests.
+- Effects.
+- The type members of [types](types.md#version-1): record types that declare
+  types, signatures as record types, and sealing, which
+  [modules](modules.md#a-complete-example) uses to hide the representation of a
+  queue.
+- A language server that reads and checks only what an edit changes, which
+  [open questions](open-questions.md#language-server) asks about (see
+  [language server](#language-server)).
