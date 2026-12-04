@@ -7,7 +7,9 @@
 //! since the reader keeps no other concrete tree.  The parser and formatter targets expand the
 //! input with a session that compiled the bundled library once, when the target started.  Every
 //! target checks that each span a diagnostic or a kernel term carries lies inside its file and
-//! on character boundaries, and draws each diagnostic as `mlisp` would.
+//! on character boundaries, and draws each diagnostic as `mlisp` would.  Each check runs on a
+//! thread with the stack that `mlisp` gives the compiler, so that the targets reach the nesting
+//! the tool handles instead of overflowing the smaller stack of libFuzzer's thread.
 
 use std::{
     iter,
@@ -16,12 +18,17 @@ use std::{
 };
 
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
-use meta_lisp_driver::{Manifest, PreludeChoice, Session, Sources, kernel_terms};
+use meta_lisp_driver::{Manifest, PreludeChoice, Session, Sources, kernel_terms, with_large_stack};
 use meta_lisp_expander::ExpandedModule;
 use meta_lisp_kernel::{Clause, Expression, Fragment, Identifier, Pattern, TypeSyntax};
 use meta_lisp_reader::{BlockShape, Item, Line, Token, TokenKind, block_lines, comments, tokens};
 use meta_lisp_tree::{Syntax, SyntaxKind, TokenRules};
 use miette::{GraphicalReportHandler, GraphicalTheme, NarratableReportHandler};
+
+/// Runs a check on a thread with the compiler's stack.
+fn on_compiler_stack(check: impl FnOnce() + Send) {
+    with_large_stack(check).expect("a thread with a large stack starts");
+}
 
 /// Path of the input in a session.  An import path always gets the `.mlisp` extension, so no
 /// import can name the input, and no state that one input leaves in a session reaches another.
@@ -125,34 +132,36 @@ fn check_outcome<T>(outcome: &Outcome<T>) {
 /// Reads a whole file with fixed token rules, and checks the lines that layout makes of it and
 /// the tokens and comments that the lexer finds in it.
 pub fn check_reading(text: &str, rules: &TokenRules) {
-    let source = SourceFile::new("input.mlisp", text);
-    let end = text.len();
-    let lexed = tokens(&source, 0, end, rules);
-    let found = comments(&source, 0, end, rules);
-    let laid_out = lines_of_block(&source, 0, BlockShape::file(&source), rules);
-    check_outcome(&lexed);
-    check_outcome(&found);
-    check_outcome(&laid_out);
-    if let (Ok(lexed), Ok(found), Ok(laid_out)) = (lexed, found, laid_out) {
-        laid_out.iter().for_each(|line| check_line(line, end));
-        let tokens_laid_out = laid_out
-            .iter()
-            .flat_map(|line| line.items.iter())
-            .flat_map(item_tokens)
-            .collect::<Vec<_>>();
-        let starts = |tokens: &[Token]| {
-            tokens
+    on_compiler_stack(|| {
+        let source = SourceFile::new("input.mlisp", text);
+        let end = text.len();
+        let lexed = tokens(&source, 0, end, rules);
+        let found = comments(&source, 0, end, rules);
+        let laid_out = lines_of_block(&source, 0, BlockShape::file(&source), rules);
+        check_outcome(&lexed);
+        check_outcome(&found);
+        check_outcome(&laid_out);
+        if let (Ok(lexed), Ok(found), Ok(laid_out)) = (lexed, found, laid_out) {
+            laid_out.iter().for_each(|line| check_line(line, end));
+            let tokens_laid_out = laid_out
                 .iter()
-                .map(|token| (token.span.start(), token.span.end()))
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            starts(&tokens_laid_out),
-            starts(&lexed),
-            "layout and the lexer find different tokens"
-        );
-        check_lossless(text, rules, &lexed, &found);
-    }
+                .flat_map(|line| line.items.iter())
+                .flat_map(item_tokens)
+                .collect::<Vec<_>>();
+            let starts = |tokens: &[Token]| {
+                tokens
+                    .iter()
+                    .map(|token| (token.span.start(), token.span.end()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                starts(&tokens_laid_out),
+                starts(&lexed),
+                "layout and the lexer find different tokens"
+            );
+            check_lossless(text, rules, &lexed, &found);
+        }
+    });
 }
 
 /// Every line of a block, and of every block nested in it, in the order of the text.
@@ -277,11 +286,13 @@ fn check_lossless(
 /// Expands a module of the standard surface and checks every span its kernel terms and
 /// diagnostics carry.
 pub fn check_parsing(text: &str) {
-    let expanded = expand_in(&STANDARD, text);
-    check_outcome(&expanded);
-    if let Ok(module) = expanded {
-        check_module(&module);
-    }
+    on_compiler_stack(|| {
+        let expanded = expand_in(&STANDARD, text);
+        check_outcome(&expanded);
+        if let Ok(module) = expanded {
+            check_module(&module);
+        }
+    });
 }
 
 fn check_module(module: &ExpandedModule) {
@@ -295,18 +306,20 @@ fn check_module(module: &ExpandedModule) {
 /// A module that does not read, or that the formatter refuses because the result would expand
 /// differently, is left alone, as `mlisp format` leaves it.
 pub fn check_formatting(text: &str) {
-    [&*STANDARD, &*LISP].into_iter().for_each(|session| {
-        let formatted = format_in(session, text);
-        check_outcome(&formatted);
-        if let Ok(once) = formatted {
-            match format_in(session, &once) {
-                Ok(twice) => assert_eq!(once, twice, "formatting again changes the text"),
-                Err(diagnostic) => panic!(
-                    "the formatted text cannot be formatted again: {}",
-                    diagnostic.render()
-                ),
+    on_compiler_stack(|| {
+        [&*STANDARD, &*LISP].into_iter().for_each(|session| {
+            let formatted = format_in(session, text);
+            check_outcome(&formatted);
+            if let Ok(once) = formatted {
+                match format_in(session, &once) {
+                    Ok(twice) => assert_eq!(once, twice, "formatting again changes the text"),
+                    Err(diagnostic) => panic!(
+                        "the formatted text cannot be formatted again: {}",
+                        diagnostic.render()
+                    ),
+                }
             }
-        }
+        });
     });
 }
 

@@ -23,7 +23,9 @@ use arguments::{Arguments, Command, SurfaceName};
 use clap::Parser;
 use failure::{failure, unreadable, unwritable};
 use meta_lisp_diagnostics::{Diagnostic, Outcome};
-use meta_lisp_driver::{Cache, Manifest, Session, Sources, Surface, kernel_terms, main_value};
+use meta_lisp_driver::{
+    Cache, Manifest, Session, Sources, Surface, kernel_terms, main_value, with_large_stack,
+};
 use reporting::Appearance;
 
 /// Rewriting files is a side effect of `format --write`, and only of it.
@@ -385,12 +387,6 @@ fn format_one(
     }
 }
 
-/// The stack of the thread that runs the command.  Reading, expansion, checking and printing
-/// walk a program's trees recursively, so each level of nesting in the source takes a few
-/// kilobytes of stack, and the main thread's few megabytes would hold only about 2,000 levels.
-/// The memory is reserved, not used, until the nesting needs it.
-const STACK: usize = 1 << 30;
-
 /// Reads the command line and runs the command, and prints a failure of the tool itself, which
 /// ends it with its own exit status.
 fn run() -> ExitCode {
@@ -402,16 +398,8 @@ fn run() -> ExitCode {
     })
 }
 
-/// Runs the tool on a thread with a large stack, or on the main thread if the system cannot
-/// start one.
+/// Runs the tool on a thread with the stack that deeply nested programs need, or on the main
+/// thread if the system cannot start one.
 fn main() -> ExitCode {
-    std::thread::Builder::new()
-        .stack_size(STACK)
-        .spawn(run)
-        .map(|thread| {
-            thread
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
-        .unwrap_or_else(|_| run())
+    with_large_stack(run).unwrap_or_else(|_| run())
 }

@@ -88,8 +88,30 @@ const BUNDLED: &[(&str, &str)] = &[
     ),
 ];
 
-/// The stack of the thread that lowers a program and generates its code.
-const NATIVE_STACK: usize = 1 << 30;
+/// The stack that compiling a program needs room for.  Reading, expansion, checking, lowering
+/// and code generation walk a program's trees recursively, so each level of nesting in the
+/// source takes a few kilobytes of stack, and the few megabytes of a main thread hold only
+/// about 2,000 levels.  The memory is reserved, not used, until the nesting needs it.
+pub const STACK: usize = 1 << 30;
+
+/// Runs `work` on a thread with a stack of [`STACK`] bytes and returns its result, or the error
+/// of a system that cannot start such a thread.  A panic in `work` continues in the caller.
+///
+/// # Errors
+///
+/// The error says why the thread could not start.
+pub fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> std::io::Result<T> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(scope, work)
+            .map(|thread| {
+                thread
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+    })
+}
 
 /// The starting scope of a project with `prelude = "lisp"`: the standard prelude's values with
 /// the Lisp layer's notation.  It is not a module of its own.

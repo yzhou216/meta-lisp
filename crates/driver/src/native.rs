@@ -19,7 +19,7 @@ use meta_lisp_lowering::{BUNDLED_PACKAGE, ModuleName, ModuleSymbols, lower_modul
 use meta_lisp_resolver::ResolvedModule;
 use meta_lisp_tree::NotationBinding;
 
-use crate::{NATIVE_STACK, Session, bundled, normalized};
+use crate::{Session, bundled, normalized, with_large_stack};
 
 /// The package of a project whose manifest names none.
 const UNNAMED_PACKAGE: &str = "program";
@@ -127,19 +127,12 @@ impl Session<'_> {
             .collect::<Vec<_>>();
         // A module's code nests one level for each of its top-level definitions, and lowering
         // and code generation walk it recursively, so they run with room for deep nesting
-        std::thread::scope(|scope| {
-            std::thread::Builder::new()
-                .stack_size(NATIVE_STACK)
-                .spawn_scoped(scope, || self.native_modules(&modules))
-                .map_err(|error| {
-                    Box::new(Diagnostic::error(
-                        "internal",
-                        format!("the native compiler's thread could not start: {error}"),
-                    ))
-                })?
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-        })
+        with_large_stack(|| self.native_modules(&modules)).map_err(|error| {
+            Box::new(Diagnostic::error(
+                "internal",
+                format!("the native compiler's thread could not start: {error}"),
+            ))
+        })?
     }
 
     /// The IR of a program's modules, in the order they are initialized, and of its entry.
