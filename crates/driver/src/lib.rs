@@ -983,6 +983,7 @@ impl<'sources> Session<'sources> {
             modules,
             globals,
             call_site: None,
+            deepest_continuation: runtime.deepest_continuation.clone(),
         };
         Ok(value)
     }

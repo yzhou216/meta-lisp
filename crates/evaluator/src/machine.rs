@@ -9,7 +9,10 @@
 use std::{
     fmt,
     ops::ControlFlow,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use imbl::{HashMap, OrdMap};
@@ -41,6 +44,18 @@ pub struct Context {
     pub modules: HashMap<ModuleId, Value>,
     pub globals: Environment,
     pub call_site: Option<Arc<dyn CallSite>>,
+    /// When present, each evaluation raises it to the most frames that its continuation held at
+    /// once, so that a test can check that tail calls take no frames
+    pub deepest_continuation: Option<Arc<AtomicUsize>>,
+}
+
+impl Context {
+    /// Records how deep the continuation of one evaluation grew, when someone asked.
+    fn record_depth(&self, deepest: usize) {
+        if let Some(recorded) = &self.deepest_continuation {
+            recorded.fetch_max(deepest, Ordering::Relaxed);
+        }
+    }
 }
 
 /// The scope at a macro call, which answers what names mean there.  The driver gives it to the
@@ -156,21 +171,32 @@ enum Frame {
     },
 }
 
-/// The continuation: frames to return through, as a persistent list.
+/// The continuation: frames to return through, as a persistent list, and how many it holds.
 #[derive(Clone)]
-struct Continuation(Option<Arc<(Frame, Continuation)>>);
+struct Continuation {
+    frames: Option<Arc<(Frame, Continuation)>>,
+    depth: usize,
+}
 
 impl Continuation {
     fn empty() -> Self {
-        Self(None)
+        Self {
+            frames: None,
+            depth: 0,
+        }
     }
 
     fn push(&self, frame: Frame) -> Self {
-        Self(Some(Arc::new((frame, self.clone()))))
+        Self {
+            frames: Some(Arc::new((frame, self.clone()))),
+            depth: self.depth + 1,
+        }
     }
 
     fn pop(&self) -> Option<(Frame, Continuation)> {
-        self.0.as_ref().map(|link| (link.0.clone(), link.1.clone()))
+        self.frames
+            .as_ref()
+            .map(|link| (link.0.clone(), link.1.clone()))
     }
 }
 
@@ -213,15 +239,35 @@ pub fn run(term: &Term, environment: Environment, context: &Context) -> Result<V
         control: Control::Evaluate(term.clone(), environment),
         continuation: Continuation::empty(),
     };
-    let finished =
-        std::iter::repeat(()).try_fold(start, |machine, ()| match step(machine, context) {
-            Ok(Step::Continue(next)) => ControlFlow::Continue(next),
-            Ok(Step::Done(value)) => ControlFlow::Break(Ok(value)),
-            Err(error) => ControlFlow::Break(Err(error)),
-        });
-    finished
+    drive(start, context, std::iter::repeat(()))
         .break_value()
         .expect("an endless fold only stops by breaking")
+}
+
+/// Steps a machine until it finishes or the budget runs out, one step for each item of the
+/// budget, and records in the context the most frames that its continuation held at once.  It
+/// gives the result, or the machine as it was when the budget ran out.
+fn drive(
+    start: Machine,
+    context: &Context,
+    budget: impl IntoIterator,
+) -> ControlFlow<Result<Value, Abort>, Machine> {
+    let stopped = budget
+        .into_iter()
+        .try_fold((start, 0), |(machine, deepest), _| {
+            let deepest = machine.continuation.depth.max(deepest);
+            match step(machine, context) {
+                Ok(Step::Continue(next)) => ControlFlow::Continue((next, deepest)),
+                Ok(Step::Done(value)) => ControlFlow::Break((Ok(value), deepest)),
+                Err(error) => ControlFlow::Break((Err(error), deepest)),
+            }
+        });
+    let (stopped, deepest) = match stopped {
+        ControlFlow::Break((result, deepest)) => (ControlFlow::Break(result), deepest),
+        ControlFlow::Continue((machine, deepest)) => (ControlFlow::Continue(machine), deepest),
+    };
+    context.record_depth(deepest);
+    stopped
 }
 
 /// Evaluates the groups of a block in order, and returns the environment they build.
@@ -1082,13 +1128,8 @@ pub fn apply_value(
         continuation: Continuation::empty(),
     };
     let steps = limit.unwrap_or(u64::MAX);
-    let finished = (0..steps).try_fold(start, |machine, _| match step(machine, context) {
-        Ok(Step::Continue(next)) => ControlFlow::Continue(next),
-        Ok(Step::Done(value)) => ControlFlow::Break(Ok(value)),
-        Err(error) => ControlFlow::Break(Err(Stopped::Aborted(error))),
-    });
-    match finished {
-        ControlFlow::Break(result) => result,
+    match drive(start, context, 0..steps) {
+        ControlFlow::Break(result) => result.map_err(Stopped::Aborted),
         ControlFlow::Continue(_) => Err(Stopped::OutOfSteps(steps)),
     }
 }
