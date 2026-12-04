@@ -7,6 +7,7 @@
 //! call in tail position pushes no frame at all.
 
 use std::{
+    fmt,
     ops::ControlFlow,
     sync::{Arc, OnceLock},
 };
@@ -17,7 +18,7 @@ use meta_lisp_kernel::{
     ConstructorId, ConstructorInfo, KernelConstructor, KernelType, Literal, ModuleId, Primitive,
 };
 use meta_lisp_resolver::{Group, Lambda, Pattern, Term};
-use meta_lisp_tree::{ScopeSet, Symbol, Syntax, SyntaxKind};
+use meta_lisp_tree::{Integer, ScopeSet, Symbol, Syntax, SyntaxKind};
 
 use crate::{
     primitives::{self, Failure},
@@ -32,11 +33,53 @@ pub struct Abort {
 }
 
 /// What every evaluation can reach besides its environment: the records of compiled modules and
-/// the top-level values of every module, which templates from one module may refer to.
+/// the top-level values of every module, which templates from one module may refer to, and,
+/// while a macro runs, the scope at its call.
 #[derive(Clone, Debug, Default)]
 pub struct Context {
     pub modules: HashMap<ModuleId, Value>,
     pub globals: Environment,
+    pub call_site: Option<Arc<dyn CallSite>>,
+}
+
+/// The scope at a macro call, which answers what names mean there.  The driver gives it to the
+/// evaluation of a macro, and the primitives on a `Context` ask it.
+pub trait CallSite: fmt::Debug + Send + Sync {
+    /// Whether the name resolves at the call
+    fn is_bound(&self, name: &Syntax) -> bool;
+    /// Whether the name resolves to a constructor at the call
+    fn is_constructor(&self, name: &Syntax) -> bool;
+    /// Whether both names resolve to the same binding at the call
+    fn same_binding(&self, first: &Syntax, second: &Syntax) -> bool;
+}
+
+/// A primitive that asks the scope at the macro call, which only a running macro has.
+fn call_site_primitive(
+    primitive: Primitive,
+    arguments: &[Value],
+    context: &Context,
+) -> Option<Result<Value, Failure>> {
+    let answer = |holds: bool| Ok(Value::Integer(Arc::new(Integer::from(u8::from(holds)))));
+    let call_site = || {
+        context.call_site.as_ref().ok_or_else(|| {
+            Failure::Abort(format!(
+                "`{}` describes a macro call, so it only works while a macro runs",
+                primitive.name()
+            ))
+        })
+    };
+    match (primitive, arguments) {
+        (Primitive::IsBound, [_, Value::Syntax(name)]) => {
+            Some(call_site().and_then(|site| answer(site.is_bound(name))))
+        }
+        (Primitive::IsConstructor, [_, Value::Syntax(name)]) => {
+            Some(call_site().and_then(|site| answer(site.is_constructor(name))))
+        }
+        (Primitive::SameBinding, [_, Value::Syntax(first), Value::Syntax(second)]) => {
+            Some(call_site().and_then(|site| answer(site.same_binding(first, second))))
+        }
+        _ => None,
+    }
 }
 
 #[derive(Clone)]
@@ -251,7 +294,7 @@ fn step(machine: Machine, context: &Context) -> Result<Step, Abort> {
             function,
             arguments,
             span,
-        } => apply(function, arguments, span, continuation),
+        } => apply(function, arguments, span, continuation, context),
         Control::Match {
             lambda,
             base,
@@ -682,6 +725,7 @@ fn apply(
     arguments: Vec<Value>,
     span: Option<Span>,
     continuation: Continuation,
+    context: &Context,
 ) -> Result<Step, Abort> {
     let Value::Function(function) = function else {
         return Err(internal(
@@ -708,7 +752,7 @@ fn apply(
             span: span.clone(),
         })
     };
-    saturated(&function, now.to_vec(), span, continuation)
+    saturated(&function, now.to_vec(), span, continuation, context)
 }
 
 /// Applies a function to exactly as many arguments as it takes.
@@ -717,6 +761,7 @@ fn saturated(
     arguments: Vec<Value>,
     span: Option<Span>,
     continuation: Continuation,
+    context: &Context,
 ) -> Result<Step, Abort> {
     match &**function {
         Function::Closure {
@@ -742,7 +787,8 @@ fn saturated(
             },
             continuation,
         })),
-        Function::Primitive(primitive) => primitives::apply(*primitive, &arguments)
+        Function::Primitive(primitive) => call_site_primitive(*primitive, &arguments, context)
+            .unwrap_or_else(|| primitives::apply(*primitive, &arguments))
             .map(|value| give(value, continuation))
             .map_err(|failure| match failure {
                 Failure::Abort(message) => abort(message, span.as_ref()),
@@ -763,6 +809,7 @@ fn saturated(
             earlier.iter().cloned().chain(arguments).collect(),
             span,
             continuation,
+            context,
         ),
     }
 }

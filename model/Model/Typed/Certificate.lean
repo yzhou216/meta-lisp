@@ -59,8 +59,9 @@ trees, and the checker checks it as it checks any term.  The model's trees leave
 scopes that the interpreter's trees carry, so `%introduce`, which gives a tree the scopes of a
 macro call, is read as the function that gives its tree as it is.  `%render`, which writes a
 tree as standard-surface text, and `%location`, which gives the place in the source where a
-tree starts, are opaque like the float primitives, functions of their types that abort.  A
-template that holds a block of bindings, which the certificate shows only by its position in the
+tree starts, are opaque like the float primitives, functions of their types that abort, and so
+are `%isBound`, `%isConstructor` and `%sameBinding`, which answer from the scope at a macro call.
+A template that holds a block of bindings, which the certificate shows only by its position in the
 source, stays outside the core.
 
 A module's body, the record of what it exports, uses its polymorphic values at type variables
@@ -254,11 +255,17 @@ def introduce : Term :=
   .lambda [treeType, treeType] treeType [.plain [.wildcard, .variable "tree"] (.variable "tree" [])]
 
 /-- The primitives on syntax trees: `%introduce`, and `%render` and `%location`, which the
-model does not compute, since its trees hold no places in the source. -/
+model does not compute, since its trees hold no places in the source, and `%isBound`,
+`%isConstructor` and `%sameBinding`, which answer from the scope at a macro call, which the model
+does not have. -/
 def treePrimitive : String → Option Term
   | "%introduce" => some introduce
   | "%render" => some (opaquePrimitive "%render" [treeType] .string)
   | "%location" => some (opaquePrimitive "%location" [treeType] .string)
+  | "%isBound" => some (opaquePrimitive "%isBound" [treeType, treeType] .integer)
+  | "%isConstructor" => some (opaquePrimitive "%isConstructor" [treeType, treeType] .integer)
+  | "%sameBinding" =>
+    some (opaquePrimitive "%sameBinding" [treeType, treeType, treeType] .integer)
   | _ => none
 
 mutual
@@ -718,6 +725,9 @@ def evaluate (text : String) : String :=
 #guard fails "(%let () (%integer.add (%render (%name \"x\")) 1))"
 #guard checks "(%let () (%string.append (%location (%name \"x\")) \"!\"))"
 #guard fails "(%let () (%location \"text\"))"
+#guard checks "(%let () (%integer.add (%sameBinding (%name \"c\") (%name \"x\") (%name \"y\"))
+  (%isBound (%name \"c\") (%name \"x\"))))"
+#guard fails "(%let () (%isConstructor (%name \"c\") \"x\"))"
 
 -- A splice of a list of trees checks against the type of lists of trees, and only that
 #guard checks "(%let () (%quote \"(f (%spliceList 0) x)\" ((%at %cons %tree) (%name \"a\") (%at %nil %tree))))"

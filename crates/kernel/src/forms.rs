@@ -196,10 +196,18 @@ pub enum Primitive {
     Render,
     /// `%location tree`: `"path:line:column"` of where the tree starts in the source
     Location,
+    /// `%isBound context name`: 1 when the name resolves at the macro call, 0 otherwise
+    IsBound,
+    /// `%isConstructor context name`: 1 when the name resolves to a constructor at the macro
+    /// call, 0 otherwise
+    IsConstructor,
+    /// `%sameBinding context first second`: 1 when both names resolve to the same binding at
+    /// the macro call, 0 otherwise
+    SameBinding,
 }
 
 impl Primitive {
-    pub const ALL: [Primitive; 24] = [
+    pub const ALL: [Primitive; 27] = [
         Primitive::IntegerAdd,
         Primitive::IntegerSubtract,
         Primitive::IntegerMultiply,
@@ -224,6 +232,9 @@ impl Primitive {
         Primitive::Introduce,
         Primitive::Render,
         Primitive::Location,
+        Primitive::IsBound,
+        Primitive::IsConstructor,
+        Primitive::SameBinding,
     ];
 
     /// The record a primitive belongs to and its field name in it, if it belongs to one.
@@ -252,7 +263,10 @@ impl Primitive {
             | Primitive::Abort
             | Primitive::Introduce
             | Primitive::Render
-            | Primitive::Location => None,
+            | Primitive::Location
+            | Primitive::IsBound
+            | Primitive::IsConstructor
+            | Primitive::SameBinding => None,
         }
     }
 
@@ -265,6 +279,9 @@ impl Primitive {
             (None, Primitive::Introduce) => "%introduce".to_owned(),
             (None, Primitive::Render) => "%render".to_owned(),
             (None, Primitive::Location) => "%location".to_owned(),
+            (None, Primitive::IsBound) => "%isBound".to_owned(),
+            (None, Primitive::IsConstructor) => "%isConstructor".to_owned(),
+            (None, Primitive::SameBinding) => "%sameBinding".to_owned(),
             (None, _) => "%abort".to_owned(),
         }
     }
@@ -281,7 +298,7 @@ impl Primitive {
             | Primitive::Abort
             | Primitive::Render
             | Primitive::Location => 1,
-            Primitive::StringSlice => 3,
+            Primitive::StringSlice | Primitive::SameBinding => 3,
             _ => 2,
         }
     }

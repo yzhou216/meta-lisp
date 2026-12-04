@@ -776,7 +776,7 @@ impl Module<'_> {
             match self.head_macro(&syntax, state) {
                 None => ControlFlow::Break(Ok(syntax)),
                 Some((module, function, shape)) => {
-                    match self.expand_call(&syntax, &module, function, shape, path, &chain) {
+                    match self.expand_call(&syntax, &module, function, shape, path, &chain, state) {
                         Ok(result) => {
                             let name = syntax
                                 .head_name()
@@ -797,6 +797,7 @@ impl Module<'_> {
     /// One expansion of a macro call.  The macro runs on its arguments with a fresh
     /// introduction scope, which is flipped on its result: names the macro introduces get the
     /// scope, and names from the call lose it, so neither can capture the other.
+    #[allow(clippy::too_many_arguments)]
     fn expand_call(
         &self,
         syntax: &Syntax,
@@ -805,6 +806,7 @@ impl Module<'_> {
         shape: MacroShape,
         path: Path,
         chain: &Vector<Symbol>,
+        state: &State,
     ) -> Outcome<Syntax> {
         if *module == self.id {
             let head = syntax
@@ -880,6 +882,7 @@ impl Module<'_> {
             context: shape.context.then(|| head.clone()),
             fixed: arguments[..shape.fixed].to_vec(),
             rest: shape.rest.then(|| arguments[shape.fixed..].to_vec()),
+            bindings: state.bindings.clone(),
         };
         Ok(self
             .loader

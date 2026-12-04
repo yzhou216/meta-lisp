@@ -84,6 +84,15 @@ x == y = match (%equal x y)
 
 x ≠ y = not (x == y)
 
+-- What a macro that takes a `Context` can ask about the scope at its call: whether a name is
+-- bound there, whether it is bound to a constructor, and whether two names are bound to the
+-- same thing, as a head is to a form
+Context = { isBound, isConstructor, sameBinding }
+  where
+    isBound context name = %isBound context name == 1
+    isConstructor context name = %isConstructor context name == 1
+    sameBinding context first second = %sameBinding context first second == 1
+
 compare x y = match (%compare x y)
   | 0 ⇒ Equal
   | 1 ⇒ Greater

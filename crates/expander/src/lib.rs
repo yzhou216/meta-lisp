@@ -63,6 +63,8 @@ pub struct MacroCall {
     pub fixed: Vec<meta_lisp_tree::Syntax>,
     /// The remaining trees, for a macro with a final `List Syntax` parameter
     pub rest: Option<Vec<meta_lisp_tree::Syntax>>,
+    /// The bindings at the call, which a `Context` answers from
+    pub bindings: BindingTable,
 }
 
 /// What another module needs from a compiled module in order to expand code that uses it.

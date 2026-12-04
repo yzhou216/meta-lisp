@@ -28,11 +28,11 @@ use std::{
 };
 
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
-use meta_lisp_evaluator::{Abort, Context, Environment, Stopped, Value, run, run_groups};
+use meta_lisp_evaluator::{Abort, CallSite, Context, Environment, Stopped, Value, run, run_groups};
 use meta_lisp_expander::{
     ExpandedModule, MacroCall, ModuleExports, ModuleLoader, Starting, expand_module, kernel_exports,
 };
-use meta_lisp_kernel::ModuleId;
+use meta_lisp_kernel::{BindingTable, Identifier, ModuleId, Resolution, Target};
 use meta_lisp_patterns::{Universe, check_module, module_data};
 use meta_lisp_printer::{convert, format};
 use meta_lisp_resolver::{Group, ResolvedModule, Term, resolve_module};
@@ -903,7 +903,11 @@ impl<'sources> Session<'sources> {
         let mut runtime = lock(&self.runtime);
         let modules = runtime.modules.update(id.clone(), value.clone());
         let globals = runtime.globals.clone().union(environment);
-        *runtime = Context { modules, globals };
+        *runtime = Context {
+            modules,
+            globals,
+            call_site: None,
+        };
         Ok(value)
     }
 
@@ -1032,11 +1036,17 @@ impl ModuleLoader for Session<'_> {
                 ran.push(module.clone());
             }
         }
-        let context = lock(&self.runtime).clone();
         let defining = lock(&self.modules).done(module).cloned();
         let scopes = match defining {
             Some(Ok(loaded)) => loaded.exports().final_scopes.clone(),
             _ => meta_lisp_tree::ScopeSet::empty(),
+        };
+        let context = Context {
+            call_site: Some(Arc::new(CallBindings {
+                bindings: call.bindings.clone(),
+                defining: scopes.clone(),
+            })),
+            ..lock(&self.runtime).clone()
         };
         let function = context.globals.get(&function).cloned().ok_or_else(|| {
             Box::new(
@@ -1124,6 +1134,62 @@ fn added_types(after: &TypeEnvironment, before: &TypeEnvironment) -> TypeEnviron
         admission: added(&after.admission, &before.admission),
         arities: added(&after.arities, &before.arities),
         modules: added(&after.modules, &before.modules),
+    }
+}
+
+/// The scope at a macro call, which the bindings there describe.  A name that the macro built
+/// from text carries no scopes yet; it resolves with those of the top level of the macro's
+/// module, as it will in the macro's result.
+#[derive(Debug)]
+struct CallBindings {
+    bindings: BindingTable,
+    defining: meta_lisp_tree::ScopeSet,
+}
+
+impl CallBindings {
+    /// What a name refers to at the call: `Ok` with its binding's target, or `Err` with its
+    /// spelling when it is unbound.  A tree that is not a name, and an ambiguous name, refer
+    /// to nothing.
+    fn meaning(&self, name: &meta_lisp_tree::Syntax) -> Option<Result<Target, Symbol>> {
+        let spelling = name.as_name()?;
+        let scopes = if name.scopes.is_empty() {
+            self.defining.clone()
+        } else {
+            name.scopes.clone()
+        };
+        match self
+            .bindings
+            .resolve(&Identifier::new(spelling.clone(), scopes, None))
+        {
+            Resolution::Found(binding) if binding.target != Target::Hidden => {
+                Some(Ok(binding.target.clone()))
+            }
+            Resolution::Found(_) | Resolution::Unbound => Some(Err(spelling.clone())),
+            Resolution::Ambiguous(_) => None,
+        }
+    }
+}
+
+impl CallSite for CallBindings {
+    fn is_bound(&self, name: &meta_lisp_tree::Syntax) -> bool {
+        matches!(self.meaning(name), Some(Ok(_)))
+    }
+
+    fn is_constructor(&self, name: &meta_lisp_tree::Syntax) -> bool {
+        matches!(self.meaning(name), Some(Ok(Target::Constructor(_))))
+    }
+
+    /// Names that resolve to bindings with the same target are the same binding, so an alias
+    /// means what it names, and two unbound names are the same when they are spelled alike.
+    fn same_binding(
+        &self,
+        first: &meta_lisp_tree::Syntax,
+        second: &meta_lisp_tree::Syntax,
+    ) -> bool {
+        match (self.meaning(first), self.meaning(second)) {
+            (Some(first), Some(second)) => first == second,
+            _ => false,
+        }
     }
 }
 
