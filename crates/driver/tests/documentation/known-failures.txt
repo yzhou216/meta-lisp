@@ -24,7 +24,6 @@ prelude.md#type-declarations:1  fails  templates have no ... repetition; the ker
 prelude.md#match-is-a-function:2  fails  there is no Form module of shared form constructors
 prelude.md#overriding-the-prelude:4  fails  there is no Form module of shared form constructors
 notation.md#examples:4  fails  user code cannot reach kernel forms, so a %let in a user's template is not bound
-notation.md#forward-only-notation-scope:1  fails  a %let, which where expands to, accepts a fixity declaration instead of rejecting it
 
 # Modules
 modules.md#files-are-modules:3  fails  a nested block that ends in bindings is rejected instead of being a module

@@ -90,12 +90,37 @@ pub(crate) struct Module<'loader> {
     pub(crate) loader: &'loader dyn ModuleLoader,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum BlockKind {
     /// A file, which may end in a binding
     File,
     /// A block that ends in an expression
     Expression,
+    /// The fragments and body of a `%let`, with the body's place in the source.  A step
+    /// written after the body, as a `where` writes its bindings, could not apply to it, since
+    /// notation applies only to the text after it.
+    Let { body: Option<Span> },
+}
+
+/// Whether a span starts after another in the same source.
+fn follows(span: &Span, other: &Span) -> bool {
+    Arc::ptr_eq(span.source(), other.source()) && span.start() > other.start()
+}
+
+/// The error for a step written after the body of its `%let`.
+fn step_after_body(form: KernelForm, span: Option<&Span>) -> Box<Diagnostic> {
+    let written = span
+        .and_then(|span| span.text().split_whitespace().next())
+        .unwrap_or(form.name());
+    error(
+        "misplaced-form",
+        format!("`{written}` cannot come after the expression it would apply to"),
+        span,
+    )
+    .map_note(
+        "notation applies only to text after it, and the expression of this block comes before it",
+    )
+    .map_hint("move the declaration above the expression")
 }
 
 /// A name that a block defines, which a file exports when it is still visible at the end.
@@ -410,6 +435,13 @@ impl Module<'_> {
             };
             match self.fragment_form(&line.syntax, &state) {
                 Some(form) => {
+                    let line_span = line.span.as_ref().or(line.syntax.span.as_ref());
+                    if let BlockKind::Let { body: Some(body) } = &kind
+                        && !form.is_value_fragment()
+                        && line_span.is_some_and(|span| follows(span, body))
+                    {
+                        return Err(step_after_body(form, line_span));
+                    }
                     let step_scope = path.child(("step", scope_steps)).scope("step");
                     let outcome =
                         self.fragment(form, &line.syntax, state, step_scope, line_path, &naming)?;
@@ -473,7 +505,7 @@ impl Module<'_> {
                             span: line.span.clone(),
                         });
                     }
-                    if is_last && kind == BlockKind::Expression {
+                    if is_last && kind != BlockKind::File {
                         return Err(error(
                             "block-ends-in-binding",
                             "this block ends in a binding, but a block must end in an expression",
@@ -1846,8 +1878,10 @@ impl Module<'_> {
                     items: fragments.into_iter().chain([body.clone()]).collect(),
                     index: 0,
                 }];
-                let (steps, after) =
-                    self.steps(sources, state.clone().nested(), path, BlockKind::Expression)?;
+                let kind = BlockKind::Let {
+                    body: body.span.clone(),
+                };
+                let (steps, after) = self.steps(sources, state.clone().nested(), path, kind)?;
                 let body = steps
                     .body
                     .ok_or_else(|| error("malformed-let", "`%let` needs a body", span.as_ref()))?;

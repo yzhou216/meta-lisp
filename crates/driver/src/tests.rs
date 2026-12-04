@@ -341,6 +341,29 @@ main = (sumOfSquares 3 4, average [2, 4, 9])";
 }
 
 #[test]
+fn where_takes_no_notation_or_other_steps() {
+    // Notation applies to the text after it, and the body of `where` comes before it
+    let fixity = "weighted a b c = a + b * c
+  where infix left 7 _+_
+
+main = weighted 1 2 3";
+    assert_eq!(standard_error(fixity), "misplaced-form");
+    let open = "area r = pi * r * r
+  where
+    pi = 3.0
+    open Float
+
+main = area 2.0";
+    assert_eq!(standard_error(open), "misplaced-form");
+    // A local open in a `where` binding is a `%let` of its own, whose open comes first
+    let local = "area r = Float.(pi * square)
+  where square = Float.(r * r)
+
+main = area 2.0";
+    assert_eq!(standard(local), "12.566370614359172");
+}
+
+#[test]
 fn blocks_are_nested_lets() {
     let program = "greet person =
   title = if person.formal then \"Dr. \" else \"\"

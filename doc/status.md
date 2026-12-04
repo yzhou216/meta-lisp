@@ -79,7 +79,7 @@ have not been run, so this page records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 32 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 31 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -88,15 +88,14 @@ names with a reason.
 Besides the departures below, the known failures show these gaps: the prelude
 binds no `Standard`, `Lisp.Notation` or `Standard.Notation` and has no `List`
 module; templates repeat with `%each`, not `...`; a nested block that ends in
-bindings is rejected instead of being a module; a fixity declaration inside
-`where` is accepted; the module that `import "kernel"` returns has no record
-type, so `Kernel.%integer.add` does not type check, and binding it at the top of
-a file aborts with an internal error; user code cannot reach kernel forms such
-as `%let`, so a template of a program's own that uses one does not resolve;
-`unquoteSplice` and the Lisp layer's `'` and `,` do not exist; and
-`mlisp format` moves a comment at the end of a line inside a Lisp form to the
-end of the form.  `open M only name ...` is not implemented either; its examples
-are fragments that open a module the documents do not show.
+bindings is rejected instead of being a module; the module that
+`import "kernel"` returns has no record type, so `Kernel.%integer.add` does not
+type check, and binding it at the top of a file aborts with an internal error;
+user code cannot reach kernel forms such as `%let`, so a template of a program's
+own that uses one does not resolve; `unquoteSplice` and the Lisp layer's `'` and
+`,` do not exist; and `mlisp format` moves a comment at the end of a line inside
+a Lisp form to the end of the form.  `open M only name ...` is not implemented
+either; its examples are fragments that open a module the documents do not show.
 
 ## Departures from the design
 
@@ -156,6 +155,12 @@ are fragments that open a module the documents do not show.
   names are in scope inside the parentheses.  The parentheses are read before
   the open, in the notation around them, so a local open of another surface's
   notation, as in `Standard.Notation.( ... )`, does not switch surfaces.
+- **Steps after the body of a `%let`.** A step, such as a fixity declaration or
+  an `open`, whose line comes after the body of its `%let` in the source is the
+  `misplaced-form` error that [notation](notation.md#forward-only-notation-scope)
+  gives for one inside `where`.  The compiler knows the kernel form, not the
+  rule, so the message names the step's first word and says that it comes after
+  the expression it would apply to, without naming `where`.
 - **Missing forms.** Destructuring bindings such as `(low, high) = bounds` are
   not implemented.  There are no record patterns, which matches the kernel.
 
