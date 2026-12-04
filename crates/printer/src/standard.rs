@@ -1663,6 +1663,9 @@ impl Printer<'_> {
                     ),
                     position != Position::Line,
                 )),
+                _ if self.type_operator(head, arguments.len()).is_some() => {
+                    self.operator_type(head, arguments, position)
+                }
                 _ => {
                     let words = std::iter::once(self.type_syntax(head, Position::Argument))
                         .chain(
@@ -1696,6 +1699,58 @@ impl Printer<'_> {
                 Err(unconvertible("an open record type", span.as_ref()))
             }
         }
+    }
+
+    /// The spelling and fixity of a type operator applied to as many types as it has holes,
+    /// such as the pair type `_,_`.
+    fn type_operator<'syntax>(
+        &'syntax self,
+        head: &'syntax TypeSyntax,
+        operands: usize,
+    ) -> Option<(&'syntax Symbol, &'syntax Fixity, Vec<MixfixElement>)> {
+        match head {
+            TypeSyntax::Name(name) => self
+                .fixity(&name.name, operands)
+                .map(|(fixity, elements)| (&name.name, fixity, elements)),
+            _ => None,
+        }
+    }
+
+    /// A type operator applied in its mixfix form, as `(a, List a)` is, with parentheses
+    /// where its neighbors need them and always around a pair.
+    fn operator_type(
+        &self,
+        head: &TypeSyntax,
+        arguments: &[TypeSyntax],
+        position: Position,
+    ) -> Outcome<String> {
+        let (spelling, fixity, elements) = self
+            .type_operator(head, arguments.len())
+            .ok_or_else(|| unconvertible("this type", None))?;
+        let is_pair = &**spelling == "_,_";
+        let strength = Strength::of(fixity);
+        let neighbors = match position {
+            Position::Operand(neighbors) => neighbors,
+            _ => Neighbors::default(),
+        };
+        let needs = match position {
+            Position::Line | Position::Delimited | Position::Clause => is_pair,
+            Position::Argument => true,
+            Position::Operand(neighbors) => {
+                (is_pair && !neighbors.in_tuple) || !fits(&elements, strength, neighbors)
+            }
+        };
+        let inside = if needs {
+            Neighbors::default()
+        } else {
+            neighbors
+        };
+        let operands = arguments
+            .iter()
+            .zip(hole_positions(&elements, strength, spelling, inside))
+            .map(|(argument, position)| self.type_syntax(argument, position))
+            .collect::<Outcome<Vec<_>>>()?;
+        Ok(wrapped(mixfix(&elements, operands), needs))
     }
 }
 

@@ -79,7 +79,7 @@ have not been run, so this page records no numbers yet.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 33 of those that run are listed
+of 219 blocks, 179 run and 40 are fragments, and 32 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -87,16 +87,16 @@ names with a reason.
 
 Besides the departures below, the known failures show these gaps: the prelude
 binds no `Standard`, `Lisp.Notation` or `Standard.Notation` and has no `List`
-module; a pair type cannot be written `(a, b)`; templates repeat with `%each`,
-not `...`; a nested block that ends in bindings is rejected instead of being a
-module; a fixity declaration inside `where` is accepted; the module that
-`import "kernel"` returns has no record type, so `Kernel.%integer.add` does not
-type check, and binding it at the top of a file aborts with an internal error;
-user code cannot reach kernel forms such as `%let`, so a template of a program's
-own that uses one does not resolve; `unquoteSplice` and the Lisp layer's `'` and
-`,` do not exist; and `mlisp format` moves a comment at the end of a line inside
-a Lisp form to the end of the form.  `open M only name ...` is not implemented
-either; its examples are fragments that open a module the documents do not show.
+module; templates repeat with `%each`, not `...`; a nested block that ends in
+bindings is rejected instead of being a module; a fixity declaration inside
+`where` is accepted; the module that `import "kernel"` returns has no record
+type, so `Kernel.%integer.add` does not type check, and binding it at the top of
+a file aborts with an internal error; user code cannot reach kernel forms such
+as `%let`, so a template of a program's own that uses one does not resolve;
+`unquoteSplice` and the Lisp layer's `'` and `,` do not exist; and
+`mlisp format` moves a comment at the end of a line inside a Lisp form to the
+end of the form.  `open M only name ...` is not implemented either; its examples
+are fragments that open a module the documents do not show.
 
 ## Departures from the design
 

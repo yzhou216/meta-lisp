@@ -128,6 +128,7 @@ type Context = %tree
 Syntax = import "standard/syntax"
 
 type Pair a b = | _,_ a b
+type _,_ a b = Pair a b
 type Option a = | None | Some a
 type Result error value = | Failure error | Success value
 type Ordering = | Less | Equal | Greater

@@ -16,7 +16,6 @@ kernel.md#the-kernel-module:1  fails  the kernel module has no record type, so K
 prelude.md#overriding-the-prelude:1  fails  the prelude is not bound as Standard, so Standard.(x + y) cannot reach it
 prelude.md#float-arithmetic:1  fails  there is no List module; the list functions are only unqualified
 tour.md#lists-and-records:1  fails  there is no List module; the list functions are only unqualified
-types.md#signatures-and-annotations:2  fails  a pair type cannot be written (a, b); only Pair a b works
 types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
 
 # Syntax rules
