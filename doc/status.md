@@ -769,6 +769,10 @@ corpus test compares the abort messages of the native programs too.
   out.  A projection such as `Kernel.%integer` is the kernel's value itself.
 - **A block that binds nothing is its expression.** A right side on lines of its
   own expands to the expression, not to a `%let` with no bindings.
+- **No warning for shadowing in a block.** A definition in a later recursive
+  group of a block that hides one of an earlier group, as `x = 2` after
+  `x = 1` and a fixity line does, compiles without a warning, where
+  [kernel](kernel.md#duplicate-definitions-and-shadowing) has the compiler warn.
 - **`%let` takes one fragment directly.** `(%let (%open Float) body)` is a let
   of one fragment, since a template in the standard surface cannot write the two
   pairs of parentheses around it; parentheses there only group.
