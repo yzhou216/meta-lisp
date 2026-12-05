@@ -156,15 +156,21 @@ operators:
 | `(and p q r)` | `(_∧_ (_∧_ p q) r)` |
 | `(or p q)` | `(_∨_ p q)` |
 | `(+ a)` | `a` |
-| `(+)`, `(*)`, `(⧺)`, `(and)`, `(or)` | `0`, `1`, `""`, `True`, `False` |
+| `(+)`, `(*)`, `(and)`, `(or)` | `0`, `1`, `True`, `False` |
 
-They are recursive template rules, so they are invertible and the converter can
-print `a + b + c` as `(+ a b c)`.  The `+`, `*` and `⧺` rules take the operator
-from the call itself, so it resolves at the use site:
+`(⧺)` is an error, since the empty value depends on the type.  The five forms
+are procedural macros of `library/lisp/variadic.mlisp`, which `Lisp.Notation`
+opens and passes on
+([macros](macros.md#variadic-arithmetic-in-the-lisp-surface)).  A transformer
+cannot be inverted, but the converter knows these five, so it prints `a + b + c`
+as `(+ a b c)` and `(+ a b c)` as `a + b + c`.  Each macro introduces its
+operator at the call, so the operator resolves at the use site:
 `Float.(* pi radius radius)` multiplies floats. `and` and `or` expand to `_∧_`
 and `_∨_`, which keep their `Lazy` right operand, so
-`(and (> n 0) (< (/ 100 n) 5))` never divides by zero.  Every other operator is
-binary: `(- a b)`, `(/ a b)`, `(== a b)`.
+`(and (> n 0) (< (/ 100 n) 5))` never divides by zero.  A macro receives its
+arguments before they are expanded, so a macro given `(+ 1 2)` sees a call of
+`+`, not the tree of `1 + 2` ([macros](macros.md#the-syntax-type)).  Every other
+operator is binary: `(- a b)`, `(/ a b)`, `(== a b)`.
 
 ### Definitions
 
@@ -520,8 +526,10 @@ size tree = match tree
     ((Node left _ right) (+ (size left) 1 (size right)))))
 ```
 
-Both read into this shared form tree. `a + b + c` is left-associative and
-`(+ a b c)` folds to the left, so both give the same nesting:
+The standard version reads into this shared form tree.  The Lisp version reads
+into the same tree except for its sum, which is a call of the variadic macro
+`+`, `(+ (size left) 1 (size right))`.  `a + b + c` is left-associative and
+`(+ a b c)` folds to the left, so the macro's expansion has the same nesting:
 
 <!-- example: skip -->
 ```scheme
@@ -787,9 +795,10 @@ The steps are:
 5. `cond` expands to nested `if_then_else_` applications.  The standard surface
    has no `cond` rule, and the shared tree is the `if` chain, so the printer
    writes `if ... else if ... else`.
-6. `(> reading limit)` resolved to `_>_` and `(⧺ "high: " (show reading))` to
-   `_⧺_` when the Lisp file was read, and the standard printer writes them
-   infix, adding parentheses only where precedence requires them.
+6. `(> reading limit)` resolved to `_>_` when the Lisp file was read, and the
+   variadic `(⧺ "high: " (show reading))` expands to `_⧺_`.  The standard
+   printer writes both infix, adding parentheses only where precedence requires
+   them.
 
 Converting the result back with `mlisp convert --to lisp` gives the original
 file, except for the parameter name `then1`.  The `if` chain now carries trivia

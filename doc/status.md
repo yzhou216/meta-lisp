@@ -1268,13 +1268,6 @@ and a variadic `->`.
   prelude's fixities are part of the starting notation, as when a
   standard-surface file opens the Lisp layer.  Mixfix is off, so they do not
   change how Lisp text is read; conversion uses them.
-- **Variadic operators are macros.** `+`, `*`, `⧺`, `and` and `or` are the
-  macros of `library/lisp/variadic.mlisp`, which the layer opens and passes on
-  with aliases; they fold left and introduce the operator at the call, as
-  [macros](macros.md#variadic-arithmetic-in-the-lisp-surface) describes.  As in
-  the design, they have no value, so `(foldLeft _+_ 0 numbers)` names the
-  operator.  The converter writes a left-nested chain of one of these operators
-  as one call.
 - **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair`
   means `_,_`.
 - **Short quotation spellings.** `'`, `,` and `,@` are delimiters and token
