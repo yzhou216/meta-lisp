@@ -1753,7 +1753,7 @@ fn formatting_keeps_aliases_as_written() {
     assert_eq!(assert_formats(Surface::Standard, program), program);
     assert_eq!(
         converted(&compiled_in(Surface::Standard, program), Surface::Lisp),
-        "(alias Yes True)\n(alias plus _+_)\n(define main (pair True (_+_ 1 2)))\n"
+        "(alias Yes True)\n(alias plus _+_)\n(define main (pair True (+ 1 2)))\n"
     );
 }
 
@@ -1834,6 +1834,14 @@ fn variadic_calls_convert_both_ways() {
         program
     );
     assert_round_trip(Surface::Lisp, program);
+    // A conversion spells an alias of an operator by the operator, which the Lisp layer writes
+    // as the macro
+    let aliased = "alias plus _+_\nmain = plus (plus 1 2) 3\n";
+    assert_eq!(
+        converted(&compiled_in(Surface::Standard, aliased), Surface::Lisp),
+        "(alias plus _+_)\n(define main (+ 1 2 3))\n"
+    );
+    assert_round_trip(Surface::Standard, aliased);
 }
 
 #[test]
