@@ -1162,17 +1162,13 @@ converts smaller programs the same way, and the property tests of
   `Float.( ... )`.  The Lisp printer writes `-`, `negate`, `pair` and `Cons`
   only where the operator or constructor means what the layer binds them to,
   and its mixfix name, such as `_-_`, elsewhere.
-- **Clashing names are parenthesized, and renamed only in Lisp patterns.** A
-  name spelled like a literal of the standard rules or a part of an operator is
-  written `(then)`.  A pattern variable spelled like one of the Lisp layer's
-  aliases of constructors, `otherwise`, `pair` or `Cons`, would read as the
-  constructor in the Lisp surface, so a conversion to it renames the variable
-  and its uses with the smallest number that no name of the module has, as in
-  `otherwise1`, whether or not the round-trip check would fail, where
-  [surfaces](surfaces.md#renaming-clashing-locals) renames any local that fails
-  it.  In the Lisp surface, an operator is written by its first part, such as
-  `+`, unless that spelling means something else where it is used; a program
-  that defines its own `pair` gets `_,_` for the pair operator.
+- **`otherwise` is renamed in Lisp patterns too.** `otherwise` is another name
+  for `True` here (see [Lisp surface](#lisp-surface)), so a pattern variable
+  spelled `otherwise` would read as the constructor in the Lisp surface, and a
+  conversion to it renames the variable as it renames one spelled `pair` or
+  `Cons` ([surfaces](surfaces.md#renaming-clashing-locals)), as in
+  `otherwise1`.  In the Lisp surface, an operator is written by its first part,
+  such as `+`, unless that spelling means something else where it is used.
 - **Names follow their meaning.** In a conversion, an alias that only the
   source surface has, such as the Lisp layer's `pair`, `negate`, `-` and
   `otherwise`, is printed as the operator or constructor it stands for.

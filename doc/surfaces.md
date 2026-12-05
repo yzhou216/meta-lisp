@@ -750,14 +750,19 @@ reports each node it cannot print with the error `unconvertible`:
 
 ### Renaming clashing locals
 
-A bound local can clash with the target surface's notation.  A Lisp parameter
-called `then` is fine in Lisp, but in the standard surface
-`if flag then then else ...` does not parse, because `then` is a part of
-`if_then_else_`.  The converter renames such a local by appending the smallest
-number that makes it free (`then1`), and only when the round-trip check fails
-with the original name.  Exported names are never renamed.  If an exported name
-clashes, the converter prints that use through the fallback and reports a
-warning.
+A name can clash with the target surface's notation.  A Lisp parameter called
+`then` is fine in Lisp, but in the standard surface `if flag then then else ...`
+does not parse, because `then` is a part of `if_then_else_`.  The converter
+writes such a name in parentheses, `(then)`, where the literals of the enclosing
+rule do not apply ([notation](notation.md#contextual-literal-tokens)), so the
+name stays the same, whether it is a local or exported.
+
+In the Lisp surface, `pair` and `Cons` name the constructors `_,_` and `_∷_` in
+every pattern, so a pattern variable spelled like one of them would read as the
+constructor.  A conversion to the Lisp surface renames such a variable and its
+uses by appending the smallest number that no name of the module has, as in
+`pair1`.  A definition of the module called `pair` keeps its name, and the
+converter then writes the pair constructor as `_,_`.
 
 ### The round-trip check
 
@@ -805,10 +810,10 @@ A Lisp source file:
 ```haskell
 -- Classify a reading.  Readings above the limit are reported.
 classify : Integer → Integer → Option String → Option String
-classify reading limit then1 =
+classify reading limit (then) =
   if reading > limit then Some ("high: " ⧺ show reading)
   else if reading < 0 then Some "negative"
-  else then1 -- Parameter then holds the default answer
+  else (then) -- Parameter then holds the default answer
 ```
 
 The steps are:
@@ -819,9 +824,10 @@ The steps are:
    arrow, printed with the type-level `_→_`.
 3. `(define (classify reading limit then) ...)` is a `define` with one clause of
    three patterns, which the standard printer writes as a definition line.
-4. The parameter `then` fails the round-trip check, because the printed branch
-   `else then` does not parse.  It is a local, so it becomes `then1` everywhere
-   it is bound or used. `classify` is exported and keeps its name.
+4. The parameter `then` would not read back, because the branch `else then`
+   does not parse.  The printer writes it `(then)` everywhere it is bound or
+   used, where the literal `then` of `if_then_else_` does not apply, and the
+   parameter keeps its name.
 5. `cond` expands to nested `if_then_else_` applications.  The standard surface
    has no `cond` rule, and the shared tree is the `if` chain, so the printer
    writes `if ... else if ... else`.
@@ -831,7 +837,7 @@ The steps are:
    them.
 
 Converting the result back with `mlisp convert --to lisp` gives the original
-file, except for the parameter name `then1`.  The `if` chain now carries trivia
-from a standard-surface read, which names no Lisp rule, so the Lisp printer
-falls back to its most specific rule for an `if` whose else branch is another
-`if`, which is `cond`.
+file, apart from the spaces before the last comment.  The `if` chain now carries
+trivia from a standard-surface read, which names no Lisp rule, so the Lisp
+printer falls back to its most specific rule for an `if` whose else branch is
+another `if`, which is `cond`.
