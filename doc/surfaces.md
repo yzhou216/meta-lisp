@@ -691,12 +691,18 @@ it is defined.  When several rules can print the same form, the printer uses the
 rule recorded in the trivia if it belongs to the target surface, and otherwise
 the most specific rule.
 
-Procedural macro calls are printed unexpanded, as ordinary applications in the
-target surface: `debug (1 + 2)` becomes `(debug (+ 1 2))`.  A procedural macro
-receives its argument as a shared form tree, which is the same whichever surface
-wrote it, so the conversion cannot change what the macro sees. `Syntax.render`
-prints the standard surface by default, so `debug` produces `"1 + 2 = 3"` from
-both spellings ([macros](macros.md)).
+Calls of a program's procedural macros are printed unexpanded, as ordinary
+applications in the target surface, with each argument written so that the
+target surface reads it as the same tree.  A procedural macro receives its
+arguments as shared form trees, which are the same whichever surface wrote them,
+except where the Lisp surface calls a variadic macro: `(+ 1 2)` is a call of
+`+`, which the macro receives unexpanded, while `1 + 2` is `(_+_ 1 2)`.  So
+`debug (1 + 2)` becomes `(debug (_+_ 1 2))`, and the conversion does not change
+what the macro sees.  `Syntax.render` always prints the standard surface, so
+`debug` produces `"1 + 2 = 3"` from both spellings
+([macros](macros.md#surface-conversion)).  The variadic macros themselves are
+printed as the operators they fold, as [variadic arithmetic and
+logic](#variadic-arithmetic-and-logic) describes.
 
 ### Fallback
 

@@ -572,16 +572,22 @@ note names one level, innermost first.
 
 ## Surface conversion
 
-The surface converter prints a procedural macro call unexpanded, with its
-arguments printed in the target surface, because a transformer cannot be
-inverted.  `main = debug (1 + 2)` converts to `(define main (debug ...))` with
-the argument in Lisp spelling ([surfaces](surfaces.md)).  A call whose macro has
-no spelling in the target surface stays in its source surface through a local
-open, so Lisp `(+ a b c)` converts to `Lisp.Notation.((+ a b c))` in a
-standard-surface file.
+The surface converter prints a call of a program's procedural macro unexpanded,
+because a transformer cannot be inverted.  It writes each argument so that the
+target surface reads it as the same tree, so `main = debug (1 + 2)` converts to
+`(define main (debug (_+_ 1 2)))`, since the Lisp `(+ 1 2)` would hand `debug` a
+call of the variadic `+`.  A call whose arguments the target surface cannot
+write as the same trees stays in its source surface through a local open, so the
+Lisp `(define main (debug (+ 1 2)))` converts to
+`main = Lisp.Notation.(debug (+ 1 2))` in the standard surface
+([surfaces](surfaces.md#fallback)).  The Lisp layer's variadic macros are the
+exception to printing calls unexpanded: the converter knows their expansions, so
+the Lisp `(+ a b c)` converts to `a + b + c`, and `a + b + c` converts back to
+`(+ a b c)`.
 
-Conversion keeps every tree the same, so `Syntax.render` gives the same text
-before and after: the converted `debug` call still prints `1 + 2 = 3`.
+Conversion keeps every tree that a macro receives the same, so `Syntax.render`
+gives the same text before and after: the converted `debug` call still evaluates
+to `"1 + 2 = 3"`.
 `Syntax.location` is the one helper that looks at how the source is laid out, so
 conversion and `mlisp format` can change the line and column it reports.
 `mlisp convert` lists every macro call that uses `Syntax.location`, so those
