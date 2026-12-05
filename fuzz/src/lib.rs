@@ -264,7 +264,14 @@ pub fn check_parsing(text: &str) {
 
 fn check_module(module: &ExpandedModule) {
     expression_spans(&module.body).iter().for_each(check_span);
-    module.macro_calls.iter().for_each(check_span);
+    module.expansions.iter().for_each(|expansion| {
+        check_span(&expansion.call);
+        expansion.head.span.iter().for_each(check_span);
+    });
+    module
+        .rule_uses
+        .iter()
+        .for_each(|used| [&used.line, &used.span].into_iter().for_each(check_span));
     module.warnings.iter().for_each(check_diagnostic);
     let _ = kernel_terms(module);
 }
