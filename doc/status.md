@@ -992,8 +992,8 @@ corpus test compares the abort messages of the native programs too.
   block, as lines of its recursive group, each located at the call.
 - **A macro's function sees the group after it.** The function of
   `macro name ... = body` is a value of the recursive group that starts after
-  the macro's line, so it can call the helpers defined below it, as the deriving
-  example of [macros](macros.md#deriving-a-show-function) does.
+  the macro's line, so it can call the helpers defined below it, as
+  [macros](macros.md#defining-and-using-macros) describes.
   [Kernel](kernel.md#recursive-groups) makes `%macro` a step of its own, whose
   scope is what follows it, and says nothing of what its function can see.
 - **A small `Syntax` module.** `Syntax.name`, `integer`, `float`, `text`,

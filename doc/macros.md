@@ -255,6 +255,15 @@ receives every argument of that application, so `debug x y` is an arity error;
 `(debug x) y` applies the expansion to `y`.  A macro is not a value, and a macro
 name anywhere other than the head of an application is an error.
 
+A `macro` line is a step of its block, as `%macro` is
+([kernel](kernel.md#recursive-groups)), but the macro's function also sees the
+recursive group that starts on the next line: the value bindings after the
+macro, up to the next step.  The function can therefore call helpers defined
+below it, as `deriveShow` calls `showDeclaration` in the
+[worked example](#deriving-a-show-function).  Another `macro` line is a step
+that ends the group, so helpers that several macros share are defined above the
+first of them.
+
 <!-- example: file debugging.mlisp -->
 ```haskell
 -- debugging.mlisp
