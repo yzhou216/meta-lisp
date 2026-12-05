@@ -9,7 +9,6 @@
 # reason.  The test fails when a listed example starts to pass, so this list only shrinks.
 
 # Kernel and prelude
-types.md#functions-with-lazy-parameters-as-values:2  fails  the error is lazy-type-variable, where the design has type-mismatch
 
 # Syntax rules
 

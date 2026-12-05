@@ -20,10 +20,10 @@ target, and the entries below say what the code does today.
 |---|---|
 | M0 | What `mlisp expand` prints for 2 of the 55 files under `tests/` that expand does not read back to the same kernel terms in the kernel's starting scope: `macros/features/forms.mlisp` and `macros/hygiene/logic.mlisp`, which quote a block of two lines, whose tree holds a group of one item that is itself a group, which no kernel text gives back (see [tests](#tests)) |
 | M1 | None |
-| M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows (see [types and evaluation](#types-and-evaluation)) |
+| M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started) |
 | M3 | None |
 | M4 | `mlisp convert` refuses 3 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 2 that define macros which quote a block, which the Lisp surface cannot write as the same tree and the fallback cannot hold, and `macros/lisp-quotes/quoting.mlisp`, whose quotation names the Lisp layer's variadic `⧺`, which the standard surface can neither write nor bind.  It converts the 3 files that call those macros, but their programs cannot be checked without the refused files (see [surface conversion](#surface-conversion-and-formatting)).  The property tests convert programs of every rule of both layers but the 8 whose forms the other surface cannot write, which they check are refused instead (see [tests](#tests)) |
-| M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
+| M5 | `crates/driver/tests/documentation/known-failures.txt` lists 4 examples, which [tests](#tests) accounts for |
 | M6 | None |
 | L1, L2, L3 | None |
 
@@ -158,19 +158,17 @@ as printed.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 222 blocks, 182 run and 40 are fragments, and 5 of those that run are listed
+of 224 blocks, 184 run and 40 are fragments, and 4 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
-The five known failures are departures that this page lists.  Four examples of
-[types](types.md#version-1) and [modules](modules.md#a-complete-example) need
-type members, which are [not started](#not-started), and one example of
-[types](types.md#functions-with-lazy-parameters-as-values) fails with the
-shorter error that [types and evaluation](#types-and-evaluation) describes.  The
-examples of `open M only name ...` are fragments, since they open a module that
-the documents do not show, and the form is not implemented (see
+The four known failures are examples of [types](types.md#version-1) and
+[modules](modules.md#a-complete-example) that need type members, which are
+[not started](#not-started).  The examples of
+`open M only name ...` are fragments, since they open a module that the
+documents do not show, and the form is not implemented (see
 [modules](#modules)).
 
 The four fuzz targets of [implementation](implementation.md#testing) are under
@@ -849,22 +847,14 @@ corpus test compares the abort messages of the native programs too.
   `Lazy t` cannot be compared or shown, where
   [types](types.md#equality-and-ordering) lets it admit equality when `t` does
   and has the comparison force the thunk.
-- **Another error for laziness used as an ordinary function.** Passing `_∧_`
-  where a function that takes its arguments evaluated is expected, or the other
-  way around, is reported by the rule it breaks.  Where a type variable of the
-  expected type would stand for the lazy type, as `b` of `foldRight` would for
-  `Lazy Boolean` in `foldRight _∧_ True list`, the error is
-  `lazy-type-variable`, "a type variable cannot stand for the lazy type Lazy
-  Boolean".  Where the expected type has another type there, it is
-  `type-mismatch`, "this has type Lazy Boolean, but Boolean was expected".  Both
-  come with the same note and hint, and point at the function passed.  Which
-  one a mistake gets depends on the order in which unification meets the types,
-  so a fold that takes its initial value before its function gives
-  `type-mismatch` for the same `_∧_`.
+- **Laziness used as an ordinary function gets one of two errors.**
   [Types](types.md#functions-with-lazy-parameters-as-values) shows
-  `type-mismatch`, with a message that names the function and the argument it
-  takes lazily, the type expected and the type variable, and a help that writes
-  the lambda with the call's own arguments.
+  `lazy-type-variable` for `foldRight _∧_ True list`, where `b` of `foldRight`
+  would stand for `Lazy Boolean`.  Which error a mistake gets depends on the
+  order in which unification meets the types, so a fold that takes its initial
+  value before its function has already fixed `b` to `Boolean` when it meets
+  `_∧_`, and gives `type-mismatch`, "this has type Lazy Boolean, but Boolean was
+  expected", with the same note and help, where the rule broken is the same.
 - **Record updates keep the types of fields.** An update
   `{ record with field = value }` needs `value` to have the type of the field,
   as [kernel](kernel.md#records) and

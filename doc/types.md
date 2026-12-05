@@ -698,18 +698,24 @@ all list = foldRight _∧_ True list
 ```
 
 ```text
-type-mismatch
+lazy-type-variable
 
-  error: _∧_ takes its second argument lazily and cannot be used as an ordinary function here
+  error: a type variable cannot stand for the lazy type Lazy Boolean
    ╭─[source/example.mlisp:1:22]
  1 │ all list = foldRight _∧_ True list
    ·                      ─┬─
-   ·                       ╰─┤ foldRight expects a function of type a → b → b.
-   ·                         │ _∧_ has type Boolean → Lazy Boolean → Boolean, and b cannot stand for Lazy Boolean.
+   ·                       ╰── a function with lazy parameters cannot stand for one without them, nor the other way around
    ╰────
-  help: pass a lambda, which receives both arguments evaluated:
-          foldRight (left right ⇒ left ∧ right) True list
+  help: pass a lambda that calls the function, since a lambda takes its parameters as the type expected of it gives them; a function that its own recursive group calls before its type is known needs a signature to take lazy parameters
 ```
+
+`foldRight` expects a function of type `a → b → b`, and `_∧_` has the type
+`Boolean → Lazy Boolean → Boolean`, so `b` would have to stand for
+`Lazy Boolean`.  No type variable may stand for a `Lazy` type
+([elaboration](#elaboration)), since polymorphic code would then receive a thunk
+where it expects a value.  A lambda passed instead, as in
+`foldRight (left right ⇒ left ∧ right) True list`, receives both arguments
+evaluated.
 
 ## Recursion
 
