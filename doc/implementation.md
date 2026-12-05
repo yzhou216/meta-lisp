@@ -27,7 +27,7 @@ even though the meaning of each token depends on the lines before it.
 
 | Stage | Crate | Consumes | Produces |
 |---|---|---|---|
-| Load | `command-line` | Project directory | `ProjectSnapshot` |
+| Load | `command-line` | Project directory | `Manifest`, and source text and cache files through the `Sources` and `Cache` traits |
 | Read | `reader` | `SourceText`, `TokenRules` | Tokens with trivia, layout events |
 | Parse notation | `notation` | Tokens, `NotationScope` | `ConcreteTree`, `Syntax` shared forms |
 | Expand | `expander` | `Syntax`, `BindingTable` | Kernel `Expression` and `BindingFragment` values |
@@ -38,7 +38,7 @@ even though the meaning of each token depends on the lines before it.
 | Evaluate | `evaluator` | `LoweredModule` | `Value` or `Abort` |
 | Generate code | `code-generation` | `LoweredModule` | LLVM IR text, one `.ll` file per module |
 | Link | `command-line` | `.ll` files, runtime library | Native executable, through `clang` |
-| Save | `command-line` | `Outcome` | Cache files, formatted files, standard output |
+| Save | `command-line` | What a `Session` produced | Cache files, formatted files, objects and executables, standard output |
 
 Reading, parsing and expansion run one line at a time.  After each binding line
 the driver computes the notation scope for the next line, because that scope
@@ -46,13 +46,14 @@ decides how the next line is lexed and parsed
 ([reading interleaved with name resolution](#reading-interleaved-with-name-resolution)
 has the details).  From the resolver on, each stage works on a whole module.
 Every stage is a function from immutable inputs to an immutable output and a
-list of diagnostics, and only the `command-line` crate touches files.
+list of diagnostics.  The `command-line` and `language-server` crates read
+files, and only `command-line` writes them.
 
 ```text
  mlisp.toml, .mlisp sources, cached interfaces
-   |  ProjectSnapshot::load (the only reads)
+   |  Sources and Cache, read when a command or an import names a file
    v
- ProjectSnapshot
+ Session
    |  driver: prelude first, then each module when an import names it
    v
  SourceText  <--------------------------------------------+
@@ -79,7 +80,7 @@ list of diagnostics, and only the `command-line` crate touches files.
    |  tail calls (macros, mlisp run)            |  (mlisp build)
    v                                            v
  Value or Abort                               .ll files
-   |  Outcome::save (the only writes)           |  Outcome::save runs clang with
+   |  command-line (the only writes)            |  command-line runs clang with
    v                                            v  the runtime library
  Standard output, cache files,                Native executable
  formatted files
@@ -115,7 +116,7 @@ doc/           language and implementation documents
 | `code-generation` | LLVM IR printing: value layout, calls, decision trees, reference counting operations, symbols | `diagnostics`, `lowering` |
 | `runtime` | Static library linked into native programs: allocation, reference counting, bignums, strings, thunks, generic application, printing, aborts | None; built as a `staticlib` |
 | `printer` | Document algebra, derived printers, formatter, surface converter | `diagnostics`, `tree`, `notation` |
-| `driver` | Manifest, `ProjectSnapshot`, module graph, interface cache, `CompilerOptions`, the trait implementations | Every crate above |
+| `driver` | Manifest, `Session`, module graph, interface cache, native programs, the trait implementations | Every crate above |
 | `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics`, `language-server` |
 | `generator` | Random well-typed kernel programs, as a `proptest` strategy and the `generate-kernel-programs` binary, for differential tests | None |
 | `language-server` | The Language Server Protocol over two streams: diagnostics, formatting, hover, definitions, semantic tokens, document symbols and completion for open documents | `driver`, `diagnostics`, `reader`, `expander`, `kernel`, `resolver`, `tree`, `types` |
@@ -141,9 +142,9 @@ spelling suggestions, and `clap` for arguments.  Tests add `insta`, `proptest`,
 `library/standard/` holds the `Standard` value layer and the `Standard.Notation`
 layer, `library/lisp/` holds `Lisp.Notation`, and `library/unicode/` holds the
 optional `Unicode` module; [prelude](prelude.md) decides how each directory
-splits into files.  The driver embeds `library/` in the binary through a build
-script that generates `include_str!` entries, so `mlisp` needs no installed
-library. `prelude = "<path>"` in the manifest reads one from disk.
+splits into files.  The driver embeds `library/` in the binary through a table
+of `include_str!` entries, so `mlisp` needs no installed library.
+`prelude = "<path>"` in the manifest reads one from disk.
 
 ## Reader
 
@@ -1268,29 +1269,32 @@ be parsed, and 3 when the tool itself fails, for example on an unreadable file.
 `mlisp check` ends with the status of the first file, in the order given, that
 has an error.
 
-The driver works on a `ProjectSnapshot`: the parsed manifest, the text of every
-`.mlisp` file in the package's source directories and in its dependencies, the
-embedded library, and the files under `build`.  Git dependencies are checked out
-under `build/dependencies/` at their pinned commits, and fetching a missing one
-is part of loading.  Import paths resolve inside the snapshot as
-[modules](modules.md) specifies.  Compilation is a pure function from the
-snapshot and `CompilerOptions` to an `Outcome`, which holds diagnostics, text
-for standard output, cache files to write and files to reformat.  Reads happen
-in `ProjectSnapshot::load` and every write happens in `Outcome::save`, and only
-the `command-line` crate calls them:
+The driver works through a `Session`, which holds the project's root, its parsed
+manifest and every module compiled so far.  It reads source text through the
+`Sources` trait and the files under `build/` through the `Cache` trait, each
+when a command or an import names it, and it collects the cache files it would
+write instead of writing them.  The `command-line` crate implements both traits
+over the file system, the language server reads open documents from memory and
+other files from disk, and tests compile programs held in memory.  Import paths
+resolve as [modules](modules.md) specifies.  Git dependencies are to be checked
+out under `build/dependencies/` at their pinned commits, with fetching a missing
+one part of loading, but neither is built yet.  Only the `command-line` crate
+writes files: the cache files that a session produced, formatted files, and the
+objects and executable of `mlisp build`.
 
 ```rust
-/// Runs one command.  Loading the project and saving the outcome are the only side effects,
-/// and both happen here.
-fn execute(arguments: &Arguments) -> std::io::Result<ExitCode> {
-    let root = arguments.project_root();
-    let snapshot = ProjectSnapshot::load(&root)?;
-    let outcome = CompilerOptions::from_manifest(&snapshot.manifest)
-        .warnings_as_errors(arguments.warnings_as_errors)
-        .compiler()
-        .execute(&arguments.command, &snapshot);
-    outcome.save(&root)?;
-    Ok(outcome.exit_status())
+/// A session over the file system that keeps the cache of compiled modules under `build/`.
+fn session(root: PathBuf, manifest: Manifest) -> Session<'static> {
+    Session::new(root, manifest, &FileSystem).with_cache(&FileSystem)
+}
+
+/// Writes the cache files of every module a session compiled from source.  The cache only
+/// saves work, so a file that cannot be written, as in a read-only source tree, is left out
+/// without an error, and the next command compiles that module from source again.
+fn keep_cache(session: &Session) {
+    session.cache_files().iter().for_each(|file| {
+        let _ = build::write_into_place(&file.path, &file.bytes);
+    });
 }
 ```
 
