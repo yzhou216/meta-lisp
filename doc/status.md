@@ -723,11 +723,10 @@ corpus test compares the abort messages of the native programs too.
   `record`, `field`, `update`, `list`, `open`, `hide`, `alias`, `fixity`,
   `import`, `syntax`, `quote` and `unquote`.  `clause`, `define`, `block`,
   `where`, `localOpen`, `type`, `constructor` and `typeAlias` are macros that
-  expand to kernel forms.  A template splices what a repeated hole matched, as
-  [notation](notation.md#templates) says, so a form takes the parts of a
-  repetition in sequence, as `(Form.clause pattern ... body)` does, and
-  `Form.clause` takes no guard, since a guard and a pattern cannot be told apart
-  in sequence.  `destructure` and `macro` do not exist.  The expander resolves
+  expand to kernel forms.  `destructure` and `macro` do not exist, and
+  `Form.define` always builds a `%lambda`, so the clause without patterns that
+  the definition rule of [prelude](prelude.md#definitions) gives it for a plain
+  value is the error `malformed-clause`.  The expander resolves
   a qualified head such as `Form.clause` to the form or macro that the module
   exports, and expands a macro call where `%lambda` expects a clause.  A line
   that uses a program's rule is kept as written when formatting, which the

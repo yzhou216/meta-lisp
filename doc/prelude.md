@@ -115,10 +115,11 @@ example.  Templates build shared forms with constructors from `Form`
 (`Form.lambda`, `Form.define`, and so on).  Shared forms are the tree that both
 surfaces produce, and each one has a fixed expansion into kernel terms;
 [surfaces](surfaces.md#the-shared-form-tree) lists them, and
-[implementation](implementation.md) describes the expansion pass.  A hole name
-that belongs to a repeated group stands for the whole repetition, and `...`
-after a sub-template repeats it once per match, in the style of Scheme's
-`syntax-rules`.
+[implementation](implementation.md) describes the expansion pass.  A repeated
+hole, such as `patterns` in `patterns:pattern+`, splices its items into the
+template in sequence ([notation](notation.md#templates)).  A hole name that
+belongs to a repeated group stands for the whole repetition, and `...` after a
+sub-template repeats it once per match, in the style of Scheme's `syntax-rules`.
 
 Literal tokens in these rules and the inner parts of mixfix names are
 contextual. `where`, `with`, `when`, `type` and the `then` of `if_then_else_`
@@ -147,20 +148,27 @@ first = (a, _) ⇒ a
 total items = foldLeft (sum item ⇒ sum + item.price) 0 items
 ```
 
-`x ⇒ x * 2` becomes the shared form `(Form.lambda (Form.clause (x) (_*_ x 2)))`
-and the kernel term `(%lambda (%clause (x) (_*_ x 2)))`.  A lambda with two
-patterns is one function of two arguments, curried in the usual ML sense.
+`x ⇒ x * 2` becomes the shared form `(Form.lambda (Form.clause x (_*_ x 2)))`
+and the kernel term `(%lambda (%clause (x) (_*_ x 2)))`.  `Form.clause` takes
+the patterns in sequence and the body last, and the kernel's `%clause` holds the
+patterns in one group.  A lambda with two patterns is one function of two
+arguments, curried in the usual ML sense.
 
 ### Multi-clause lambda
 
 ```haskell
 syntax expression
-  clauses:("|" patterns:pattern+ ("when" guard:expression)? "⇒" body:block)+ =
-  Form.lambda (Form.clause patterns guard body) ...
+  clauses:("|" patterns:pattern+ guard:("when" condition:expression)? "⇒" body:block)+ =
+  %lambda (%each clauses (%clause (patterns) (%each guard (%when condition True)) body))
 ```
 
 A sequence of `|` clauses is one anonymous function with several clauses, like
-OCaml's `function`.  Each clause may have a `when` guard.  A clause body ends at
+OCaml's `function`.  Each clause may have a `when` guard.  `Form.clause` cannot
+hold a guard, since it takes the patterns in sequence and could not tell a guard
+from a pattern, so this rule builds the kernel's `%lambda`, `%clause` and
+`%when`, which the prelude's starting scope binds, and repeats them with `%each`
+([notation](notation.md#templates)).  A clause without `when` matched `guard`
+zero times, so its `%each guard` produces nothing.  A clause body ends at
 the next `|` that belongs to this rule, so a nested multi-clause lambda inside a
 body needs parentheses.  As with Haskell's `BlockArguments` extension, a `|`
 expression may be the last argument of an application without parentheses, which
@@ -191,14 +199,15 @@ misses a case is a compile error ([types](types.md)).
 ### Definitions
 
 ```haskell
-syntax binding function:name patterns:pattern* ("when" guard:expression)? "=" body:block =
-  Form.define function (Form.clause patterns guard body)
+syntax binding function:name patterns:pattern* guard:("when" condition:expression)? "=" body:block =
+  Form.define function (%clause (patterns) (%each guard (%when condition True)) body)
 ```
 
 A definition line names a function, lists one pattern per parameter, and gives a
-body.  With no patterns it defines a plain value.  The body is a `block`, so it
-can be one expression on the same line or an indented block of bindings that
-ends in an expression.
+body.  As in the multi-clause lambda, the clause is the kernel's `%clause`,
+since it may have a guard.  With no patterns it defines a plain value.  The body
+is a `block`, so it can be one expression on the same line or an indented block
+of bindings that ends in an expression.
 
 ```haskell
 type Shape = | Circle Float | Rectangle Float Float
@@ -592,8 +601,10 @@ syntax expression "lambda" patterns:pattern+ "⇒" body:block =
 square = lambda x ⇒ x * x
 ```
 
-The rule produces the same shared form as `x ⇒ x * x`, so the two spellings are
-interchangeable and the surface converter prints either one.  With the optional
+The hole `patterns` splices its patterns, so `lambda x ⇒ x * x` builds
+`(Form.lambda (Form.clause x (_*_ x x)))`, the same shared form as `x ⇒ x * x`,
+and the two spellings are interchangeable and the surface converter prints
+either one.  With the optional
 `Unicode` module, `%token alias "λ" "lambda"` makes `λ x ⇒ x * x` read the same
 way.
 

@@ -534,14 +534,16 @@ into the same tree except for its sum, which is a call of the variadic macro
 <!-- example: skip -->
 ```scheme
 (Form.define size
-  (Form.clause (tree)
+  (Form.clause tree
     (match tree
       (Form.lambda
-        (Form.clause (Leaf) 0)
-        (Form.clause ((Node left _ right)) (_+_ (_+_ (size left) 1) (size right)))))))
+        (Form.clause Leaf 0)
+        (Form.clause (Node left _ right) (_+_ (_+_ (size left) 1) (size right)))))))
 ```
 
-The expander turns it into kernel terms:
+`Form.clause` takes its patterns in sequence and its body last
+([prelude](prelude.md#lambda)).  The expander turns the tree into kernel terms,
+where `%clause` holds the patterns in one group:
 
 <!-- example: skip -->
 ```scheme
