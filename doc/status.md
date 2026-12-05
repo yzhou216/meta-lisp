@@ -1235,8 +1235,11 @@ and a variadic `->`.
   prelude's fixities are part of the starting notation, as when a
   standard-surface file opens the Lisp layer.  Mixfix is off, so they do not
   change how Lisp text is read; conversion uses them.
-- **Spelling settlements.** `-` means `_-_`, `negate` means `-_`, and `pair`
-  means `_,_`.
+- **Spelling settlements are ordinary aliases.** `-` means `_-_`, `negate`
+  means `-_`, and `pair` means `_,_`, bound with `%alias` where
+  [surfaces](surfaces.md#operators-and-mixfix-names) settles `-` and `negate`
+  with token aliases, so `-` keeps the integer operator inside `Float.( ... )`,
+  and `Float.(- 2.5 1.0)` is a type error.
 - **Short quotation spellings.** `'`, `,` and `,@` are delimiters and token
   aliases of `quote`, `unquote` and `unquoteSplice`, and rules at
   `level application` read each name with one datum after it, as
