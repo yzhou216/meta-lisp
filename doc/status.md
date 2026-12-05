@@ -889,13 +889,6 @@ corpus test compares the abort messages of the native programs too.
   diagnostics and hover write `Integer → Boolean` in a file of the Lisp surface
   too, where [types](types.md#type-error-messages) writes `(→ Integer Boolean)`
   there.
-- **Recursive values are reported in other words.** A value that needs its own
-  value, such as `ones = 1 ∷ ones`, is "`ones` needs its own value to be
-  computed, so it has none", with a note that names the cycle when it passes
-  through other definitions, such as "`total` refers to `sum`, which refers to
-  `total`", where [types](types.md#recursive-values) says that `ones` is defined
-  in terms of itself but is not a function, and suggests a function of the
-  length.
 - **The interpreter tries clauses in order.** Native code matches through
   decision trees, but the interpreter tries one clause after another.
   Exhaustiveness and redundancy are checked at compile time either way.

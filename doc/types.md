@@ -772,17 +772,42 @@ itself, every definition must be a function, meaning its right-hand side expands
 to a `%lambda`, possibly under an annotation.  Clause-style definitions are
 functions.  A partial application such as `f = compose f g` is not.
 
+```haskell
+ones = 1 ∷ ones
+```
+
 ```text
 recursive-value
 
-  error: ones is defined in terms of itself, but it is not a function
+  error: `ones` needs its own value to be computed, so it has none
    ╭─[source/example.mlisp:1:1]
  1 │ ones = 1 ∷ ones
    · ───────┬───────
-   ·        ╰─┤ Evaluation is strict, so ones would be needed before it exists.
-   ·          │ Only functions may refer to themselves or to each other in a cycle.
+   ·        ╰── evaluation is strict, so only functions may refer to themselves or to each other in a cycle
    ╰────
-  help: build the value with a function that takes the length as an argument.
+```
+
+A value that calls a function of its group is in a cycle when the function
+refers back to it, and the note names the cycle:
+
+```haskell
+total = sum [1, 2]
+sum list = match list
+  | [] ⇒ total
+  | first ∷ rest ⇒ first + sum rest
+```
+
+```text
+recursive-value
+
+  error: `total` needs its own value to be computed, so it has none
+   ╭─[source/example.mlisp:1:1]
+ 1 │ total = sum [1, 2]
+   · ─────────┬────────
+   ·          ╰─┤ `total` refers to `sum`, which refers to `total`
+   ·            │ evaluation is strict, so only functions may refer to themselves or to each other in a cycle
+ 2 │ sum list = match list
+   ╰────
 ```
 
 The rule applies to lazy constructor fields too, so `ones = More 1 ones` is

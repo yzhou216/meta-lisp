@@ -398,11 +398,17 @@ Data types belong to groups in the same way, so mutually recursive types go on
 consecutive lines, and a function in the group can use constructors declared
 after it.
 
-Functions in a group may be mutually recursive.  A non-function value may use
-any function of its group, but a value that refers to itself without passing
-through a `%lambda`, such as `ones = 1 ∷ ones`, is rejected
-([types](types.md)).  The non-function values of a group are evaluated in
-dependency order.
+Functions in a group may be mutually recursive, but a value that is not a
+function may not need itself, directly or through other definitions.  The rule
+is stated on the strongly connected components of the group's references,
+counting references inside a `%lambda` too.  In a component with a cycle, which
+is more than one definition or one definition that refers to itself, every
+definition must be a function: a `%define` whose expression is a `%lambda`,
+possibly inside `%annotate`.  So `ones = 1 ∷ ones` is rejected, and so is a
+value that calls a function of its group that refers back to the value
+([types](types.md#recursive-values)).  The functions of a group are created
+first, and its other values are then evaluated in dependency order, and in text
+order where they are independent.
 
 ### Clause merging
 
