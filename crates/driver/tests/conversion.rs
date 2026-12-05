@@ -7,7 +7,8 @@
 //!
 //! Every file that `mlisp` accepts is converted to the other surface, back, and to the other
 //! surface again.  Each version of a program must compute the value that the original
-//! computes, or fail with the same error, the third conversion must give the text of the first,
+//! computes, apart from the places in files that `Syntax.location` gives, which conversion may
+//! change, or fail with the same error, the third conversion must give the text of the first,
 //! so that the printers reach a fixed point, and every version must keep the comments of the
 //! original, written with its own surface's marker.  A program in raw kernel forms has no
 //! surface, so it goes through two such chains, one that starts in the standard surface and
@@ -187,9 +188,39 @@ enum Observed {
     Error { code: String, message: String },
 }
 
+/// A value with the line and column of each place in a file that it shows, such as
+/// `main.mlisp:12:41`, left out.  Only `Syntax.location` gives such a place, and the macros
+/// document lets conversion change it, since it looks at how the source is laid out.
+fn without_places(value: &str) -> String {
+    const EXTENSION: &str = ".mlisp:";
+    let digits = |text: &str| {
+        text.len()
+            - text
+                .trim_start_matches(|character: char| character.is_ascii_digit())
+                .len()
+    };
+    value
+        .split(EXTENSION)
+        .enumerate()
+        .fold(String::new(), |text, (index, piece)| {
+            let line = digits(piece);
+            let column = piece[line..]
+                .strip_prefix(':')
+                .map(digits)
+                .filter(|column| line > 0 && *column > 0);
+            match (index, column) {
+                (0, _) => piece.to_owned(),
+                (_, Some(column)) => {
+                    format!("{text}{EXTENSION}_:_{}", &piece[line + 1 + column..])
+                }
+                (_, None) => format!("{text}{EXTENSION}{piece}"),
+            }
+        })
+}
+
 fn observed(session: &Session, main: &Path) -> Observed {
     match session.compile_file(main) {
-        Ok(compiled) => Observed::Value(main_value(&compiled.value).to_string()),
+        Ok(compiled) => Observed::Value(without_places(&main_value(&compiled.value).to_string())),
         Err(diagnostic) => Observed::Error {
             code: diagnostic.code.to_owned(),
             message: diagnostic.message,
