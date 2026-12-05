@@ -1423,18 +1423,14 @@ query framework and parses nothing incrementally.
   intrinsics that report overflow, and so are `%equal` of two words without
   objects and `%compare` of two small integers; anything else, overflow
   included, calls the runtime.
-- **Direct calls of known functions.** A call of a function that a recursive
+- **Direct calls only within a group.** A call of a function that a recursive
   group of the same module defines, with as many arguments as the function
-  takes, calls the function's code directly.  A member of a group calls the
-  group's other members with its own closure, since they share one environment,
-  so such a call allocates nothing.  Any other call goes through a generated
-  `ml_apply.N` function, which checks what it was given, handles partial and
-  excess application, and tail calls the callee, so tail calls take no stack
-  whether the callee is known or not.  A call of another module's function is
-  such a call, since a module's functions have internal linkage and only its
-  globals have symbols.  [Implementation](implementation.md#calls) calls every
-  known function at its arity directly, and has the runtime's `apply1` to
-  `apply4` for the other calls.
+  takes, calls the function's code directly.  Any other call goes through
+  `ml_apply.N`, where [implementation](implementation.md#calls) calls every
+  known function at its arity directly.  A call of another module's function is
+  such a call, as
+  [symbols](implementation.md#symbols-and-separate-compilation) has it, since a
+  module's functions have internal linkage and only its globals have symbols.
 - **Decision trees.** A match compiles to a decision tree in the manner of
   Maranget, so each constructor and literal is tested once.  A constructor test
   is one `switch` on the constructor's position in its type, a test of small

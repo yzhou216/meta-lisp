@@ -1058,12 +1058,17 @@ target.
 
 Curried functions use the eval/apply model from Marlow and Peyton Jones, "Making
 a Fast Curry: Push/Enter vs. Eval/Apply for Higher-order Languages".  A call to
-a known function with exactly its arity is a direct call.  Any other call goes
-through runtime entry points `apply1` to `apply4`, which handle partial and
-over-saturated application, so `add 1 2` allocates nothing.  A function value is
-a heap object with a code pointer, an arity and its captured values.  The
-members of a recursive group share one environment object, as in the
-interpreter, and each member's code receives a pointer to it.
+a known function with exactly its arity is a direct call, so `add 1 2`
+allocates nothing.  Any other call goes through a helper `ml_apply.N` for N
+arguments, which checks what it was given, handles partial and over-saturated
+application, and tail calls the callee.  The helpers are generated LLVM IR that
+uses `tailcc` throughout, rather than functions of the runtime library, so a
+call in tail position is a jump however many applications it passes through.
+Each module emits the helpers it uses with `linkonce_odr` linkage.  A function
+value is a heap object with a code pointer, an arity and its captured values.
+The members of a recursive group share one environment object, as in the
+interpreter, and each member's code receives a pointer to it, so a member calls
+the others with its own closure.
 
 ### Pattern matching, thunks and aborts
 
@@ -1087,19 +1092,20 @@ native milestone.
 
 The `runtime` crate is a Rust `staticlib` linked into every native program.  It
 exports C-ABI functions for allocation and freeing, bignum arithmetic (with
-`num-bigint`, as in the interpreter), strings, thunk forcing, generic
-application, `%equal`, `%compare` and `%show` over the object layout, and
-`abort`.  Freeing uses an explicit work list, so dropping a long list does not
-recurse.  The runtime also provides the program's entry point, which runs the
-module initializers in import order and prints `main` in the main module's
-surface, as `mlisp run` does.  `mlisp build` finds the archive,
-`libmeta_lisp_runtime.a`, where the environment variable `MLISP_RUNTIME` says,
-or else next to the `mlisp` executable or in the `lib` directory beside the
-directory that holds it.  The Nix package installs the archive in its `lib`
-directory, and its wrapper sets `MLISP_CLANG` to the `clang` it was tested with
-unless the environment names another.  The objects and the archive are linked
-with `clang -lm -lpthread -ldl`.  `runtime` is the one crate allowed to use
-`unsafe`, and each `unsafe` block has a comment that says why it is sound.
+`num-bigint`, as in the interpreter), strings, thunk forcing, the parts of
+application that inspect a function value or build a partial application,
+`%equal`, `%compare` and `%show` over the object layout, and `abort`.  Freeing
+uses an explicit work list, so dropping a long list does not recurse.  The
+runtime also provides the program's entry point, which runs the module
+initializers in import order and prints `main` in the main module's surface, as
+`mlisp run` does.  `mlisp build` finds the archive, `libmeta_lisp_runtime.a`,
+where the environment variable `MLISP_RUNTIME` says, or else next to the `mlisp`
+executable or in the `lib` directory beside the directory that holds it.  The
+Nix package installs the archive in its `lib` directory, and its wrapper sets
+`MLISP_CLANG` to the `clang` it was tested with unless the environment names
+another.  The objects and the archive are linked with
+`clang -lm -lpthread -ldl`.  `runtime` is the one crate allowed to use `unsafe`,
+and each `unsafe` block has a comment that says why it is sound.
 
 ### Symbols and separate compilation
 
