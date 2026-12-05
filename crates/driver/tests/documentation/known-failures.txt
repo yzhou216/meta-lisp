@@ -14,7 +14,7 @@
 
 # Modules
 modules.md#a-complete-example:2  fails  record types with type members, and so signatures and sealing, are not implemented
-modules.md#a-complete-example:4  fails  it imports queue and statistics, which fail above
+modules.md#a-complete-example:4  fails  it imports queue, which fails above
 types.md#version-1:1  fails  record types with type members, and so signatures and sealing, are not implemented
 types.md#version-1:3  fails  record types with type members, and so signatures and sealing, are not implemented
 
