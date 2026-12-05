@@ -197,7 +197,8 @@ fn indentation(indent: usize) -> String {
 }
 
 /// Whether an expression can refer to a name, judged by spelling alone and so erring towards
-/// yes.
+/// yes.  A quotation refers to names only through the expressions it unquotes, since the
+/// names of its tree are data.
 fn mentions(expression: &Expression, name: &Symbol) -> bool {
     match expression {
         Expression::Name(identifier) => &identifier.name == name,
@@ -229,7 +230,7 @@ fn mentions(expression: &Expression, name: &Symbol) -> bool {
             mentions(record, name) || fields.iter().any(|(_, value)| mentions(value, name))
         }
         Expression::Annotate { expression, .. } => mentions(expression, name),
-        Expression::Quote { .. } => true,
+        Expression::Quote { splices, .. } => splices.iter().any(|splice| mentions(splice, name)),
     }
 }
 

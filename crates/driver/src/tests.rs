@@ -1430,6 +1430,12 @@ fn the_lisp_layers_aliases_are_written_only_for_what_they_name() {
 fn quotations_convert_as_the_same_trees() {
     assert_round_trip(Surface::Standard, "main = show (quote (x + f (g y) 1))");
     assert_round_trip(Surface::Lisp, "(define main (show '(f (g x) \"text\")))");
+    // The names of a quoted tree are not references, so a `let` of several bindings that
+    // quotes the name of a later one is written as `where` lines
+    assert_round_trip(
+        Surface::Lisp,
+        "(define main (let ((tree '(f count ,(quote g))) (count 2)) (if (== tree '(f count g)) count 0)))",
+    );
     let lisp = converted(
         &compiled_in(Surface::Standard, "main = show (quote (x + 1))"),
         Surface::Lisp,
