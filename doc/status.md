@@ -867,6 +867,13 @@ corpus test compares the abort messages of the native programs too.
   `contains : Equatable a ⇒ a → List a → Boolean`, where
   [types](types.md#equality-and-ordering) has the signature state the
   constraint and reports its absence as an error.
+- **Local types can leave their blocks.** The type of a block's value may name
+  a data type that the block declares, so `value` defined by an indented block
+  that declares `type Local = | Only` and ends in `Only` has the type `Local`,
+  where [types](types.md#algebraic-data-types) reports that the type would
+  leave its scope.  Two such types of one name stay distinct, so a list of the
+  values of two blocks that each declare a `Box` is a `type-mismatch` whose
+  message, "this has type Box, but Box was expected", names `Box` twice.
 - **Types print in the notation of the standard surface.** `mlisp types`,
   diagnostics and hover write `Integer → Boolean` in a file of the Lisp surface
   too, where [types](types.md#type-error-messages) writes `(→ Integer Boolean)`
