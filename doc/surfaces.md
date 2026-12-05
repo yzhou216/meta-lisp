@@ -764,6 +764,33 @@ uses by appending the smallest number that no name of the module has, as in
 `pair1`.  A definition of the module called `pair` keeps its name, and the
 converter then writes the pair constructor as `_,_`.
 
+### Programs without a surface
+
+A program of a project with `prelude = "none"` is written in raw kernel forms,
+which no surface's prelude binds.  The converter writes it in the target surface
+with the kernel's own names: the result opens `import "kernel"` on its first
+line and keeps each `%` name that the surface has no form for.  This
+kernel-only program:
+
+<!-- example: value 42 -->
+```scheme
+(%define double (%lambda (%clause (n) (%integer.add n n))))
+(%define main (double 21))
+```
+
+converts to the standard surface as this:
+
+<!-- example: value 42 -->
+```haskell
+open (import "kernel")
+double n = %integer.add n n
+main = double 21
+```
+
+The kernel's starting scope has no fixities, so the first conversion of a
+kernel-only program writes every operator as a function, as in `_∷_ x rest`, and
+converting the result again writes `x ∷ rest`.
+
 ### The round-trip check
 
 For a target surface with printer `print` and reader `parse`, conversion is

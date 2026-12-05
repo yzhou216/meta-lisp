@@ -158,7 +158,7 @@ as printed.
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
 `crates/driver/tests/documentation.rs` compiles the examples of the documents:
-of 219 blocks, 179 run and 40 are fragments, and 6 of those that run are listed
+of 222 blocks, 182 run and 40 are fragments, and 5 of those that run are listed
 in `crates/driver/tests/documentation/known-failures.txt`.
 `crates/driver/tests/prelude_names.rs` checks that no literal of the compiler
 crates spells a name that the library exports, except those its allow list
@@ -1045,19 +1045,6 @@ converts smaller programs the same way, and the property tests of
   standard surface as the `if` chain it means, which ends in the `abort` that
   the `cond` falls through to when it has no `otherwise`, and an `if` chain of
   several conditions converts to the Lisp surface as a `cond`.
-- **Kernel programs are written with the kernel module.** A program of a
-  project with `prelude = "none"` names the kernel's forms and primitives
-  without importing them, and neither surface's prelude binds them, so its
-  conversion opens `import "kernel"` on its first line and names each primitive
-  as the kernel does, as in `%integer.add 1 n`.  It writes each function clause
-  by clause, since the kernel binds a name to a lambda to write any function,
-  spells `%cons` and `%nil` as `∷` and `Nil`, and leaves out the
-  `%token comment` rules and their `%hide`, since every comment is written with
-  the target surface's marker.  The kernel's starting scope has no fixities, so
-  the first conversion writes every operator as a function, as in `_∷_ x rest`,
-  and the conversion after it writes `x ∷ rest`.
-  [Surfaces](surfaces.md#converting-between-surfaces) does not say what
-  converting a program without a surface means.
 - **Guards and or-patterns are rewritten.** Neither surface's guard matches a
   pattern, as the kernel's `%when` does, so a guard that matches a pattern which
   binds no name is written as the condition it means, as in
