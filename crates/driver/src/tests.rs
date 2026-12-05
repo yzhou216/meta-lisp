@@ -1592,6 +1592,19 @@ main = statistics [1, 2, 3] -- the answer
     });
 }
 
+/// The patterns of a `|` clause are read in a row and grouped by the constructor that leads
+/// them, so formatting writes an operator pattern of an operator pattern in mixfix form, and
+/// keeps a pattern written in parentheses in them.
+#[test]
+fn clause_patterns_format_as_written() {
+    let program = "nested = | x ∷ y ∷ rest ⇒ x + y | _ ⇒ 0
+literal = | 0 ∷ 0 ∷ Nil ⇒ 1 | Some (x ∷ y ∷ z) ⇒ 2 | _ ⇒ 3
+grouped = | (x ∷ rest) ⇒ x | _ ⇒ 0
+main = (nested [1, 2], grouped [3])
+";
+    assert_eq!(assert_formats(Surface::Standard, program), program);
+}
+
 /// Every module of the bundled library is formatted, and formatting it again changes nothing.
 #[test]
 fn the_library_formats() {

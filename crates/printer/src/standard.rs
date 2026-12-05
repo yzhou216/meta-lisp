@@ -1991,11 +1991,12 @@ impl Printer<'_> {
         if patterns.is_empty() {
             return Err(unconvertible("a function of no parameters", span));
         }
-        let flat = !patterns
-            .iter()
-            .any(|pattern| matches!(pattern, Pattern::Group(..)));
+        // A clause written with its patterns in a row, as `| Circle radius ⇒` and
+        // `| x ∷ y ∷ rest ⇒` are, holds them in a row until they are grouped, while one written
+        // in parentheses, as `| (Circle radius) ⇒` is, holds a group, which formatting keeps
+        let in_a_row = !matches!(patterns.first(), Some(Pattern::Group(..)));
         match grouped(self.bindings, patterns).as_deref() {
-            Some([single @ Pattern::Group(..)]) if flat || self.mode == Mode::Convert => {
+            Some([single @ Pattern::Group(..)]) if in_a_row || self.mode == Mode::Convert => {
                 self.pattern(single, Position::Delimited)
             }
             _ => Ok(spaced(
