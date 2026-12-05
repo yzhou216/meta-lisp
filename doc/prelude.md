@@ -530,8 +530,8 @@ levels, mixed associativity and conflicting fixities are in
 ### Macros
 
 ```haskell
-syntax binding "macro" macroName:name parameter:pattern ":" resultType:type "=" body:block =
-  Form.macro macroName parameter resultType body
+syntax binding "macro" macroName:name parameters:pattern+ ":" resultType:type "=" body:block =
+  Form.macro macroName parameters resultType body
 ```
 
 A `macro` line defines a procedural macro, a pure function from `Syntax` to
