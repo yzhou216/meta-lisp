@@ -433,8 +433,8 @@ standard surface writes as `(expression : type)`:
 | Open | `open Float` | `(open Float)` |
 | Hide | `hide _⨾_` | `(hide _⨾_)` |
 | Alias | `alias Cons _∷_` | `(alias Cons _∷_)` |
-| Where | `x * x where x = 3` | No form; see [fallback](#fallback) |
-| Annotation | `(items : List Integer)` | No form; see [fallback](#fallback) |
+| Where | `x * x where x = 3` | No form; `(let ((x 3)) (* x x))` means the same |
+| Annotation | `(items : List Integer)` | `(annotate items (List Integer))` |
 | Syntax rule | `syntax expression "unless" ...` | `(syntax expression ("unless" ...) ...)` |
 | Macro | `macro twice (e : Syntax) : Syntax = ...` | `(macro (twice e) ...)` |
 
@@ -708,23 +708,45 @@ logic](#variadic-arithmetic-and-logic) describes.
 
 ### Fallback
 
-Some nodes have no rule in the target surface: a user's standard-surface rule
-with no Lisp counterpart, or a `where`, which the Lisp surface does not have.
-Such a node stays in its source surface inside a local open of the source syntax
-layer:
+Some nodes have no rule in the target surface.  When the target surface has
+another form with the same meaning, the converter prints that form.  The Lisp
+surface has no `where`, so a `where` becomes a `let`:
 
 ```haskell
 sumOfSquares a b = square a + square b where square x = x * x
 ```
 
 ```scheme
-(define (sumOfSquares a b)
-  Standard.Notation.(square a + square b where square x = x * x))
+(define (sumOfSquares a b) (let ((square (lambda (x) (* x x)))) (+ (square a) (square b))))
+```
+
+A node that the target surface cannot write at all stays in its source surface
+inside a local open of the source syntax layer.  A call of a program's macro is
+such a node when the target surface cannot write its arguments as the trees that
+the macro receives.  The Lisp `(define main (debug (+ 1 2)))` passes `debug` a
+call of the variadic `+`, which the standard surface has no way to write, so it
+converts to this:
+
+<!-- example: skip -->
+```haskell
+main = Lisp.Notation.(debug (+ 1 2))
 ```
 
 Everything inside the fallback group is printed in the source surface, so
-fallbacks never nest, and every node can be printed this way, so conversion is
-total.
+fallbacks never nest.  The goal is that every node can be printed this way, so
+that conversion is total.  The converter falls short of it in three ways, and
+reports each node it cannot print with the error `unconvertible`:
+
+- A local open is a parenthesized group, inside which newlines are whitespace,
+  so the fallback holds only text of one line without comments, and not a block
+  argument of a macro or a quoted block.
+- Opening the other surface's notation hides the program's own syntax rules, so
+  a use of one that the target surface cannot print has no fallback.
+- A quotation never uses the fallback, so the converter refuses a quoted tree
+  that the target surface would read as another tree: a quoted block, whose
+  lines the standard rules build of kernel forms that name the kernel only in
+  the scope of those rules, or the Lisp layer's `⧺` in a quoted tree, which the
+  standard surface reads as a part of the operator `_⧺_`.
 
 ### Renaming clashing locals
 
@@ -759,7 +781,7 @@ canonical layout, keeping comments and blank lines.
 `mlisp convert --to lisp file.mlisp` and
 `mlisp convert --to standard file.mlisp` print the file in the other surface.
 
-Because conversion is total and checked, an editor can show any file in its
+Once conversion is total and checked, an editor can show any file in its
 reader's preferred surface: convert on open, edit the converted text, and
 convert back on save.  The file on disk keeps its own surface, and unchanged
 nodes keep their original trivia.

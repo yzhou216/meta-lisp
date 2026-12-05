@@ -1135,20 +1135,20 @@ converts smaller programs the same way, and the property tests of
   notation stay as written. `mlisp format` expands its result again and
   refuses it if the kernel terms differ, which is the round-trip check that
   [surfaces](surfaces.md#the-round-trip-check) describes.
-- **A fallback for macro calls only.** A call of a program's macro with a tree
-  that the target cannot write stays in the surface that read it, inside a local
-  open of that surface's notation, as in
-  `Standard.Notation.(debug ((x ⇒ x) 3))`, or is written as it is when the
-  target surface read it, as it does inside such a local open, when its text is
-  one line without comments.  [Surfaces](surfaces.md#fallback) keeps any node in
-  its source surface this way.  A local open is a parenthesized group, inside
-  which newlines are whitespace, so it cannot hold text with an indented block,
-  such as a quoted block or a block argument.  The other surface's notation
-  hides the program's syntax rules, so a use of one has no fallback, and the
-  names that a macro's quotation builds resolve against its module's top-level
-  bindings (see [macros](#macros)), so a local open around a quotation inside a
-  macro would not keep what they mean.  Every other construct that the target
-  surface cannot write is reported with the `unconvertible` error.  This covers
+- **A fallback for one-line macro calls only.**
+  [Surfaces](surfaces.md#fallback) aims at a total conversion, in which any node
+  that the target surface cannot write stays in its source surface inside a
+  local open of the source surface's notation, and lists three ways in which the
+  converter falls short of it.  Only a call of a program's macro uses the
+  fallback: a call with a tree that the target cannot write stays in the surface
+  that read it, as in `Standard.Notation.(debug ((x ⇒ x) 3))`, or is written as
+  it is when the target surface read it, as it does inside such a local open,
+  when its text is one line without comments.  A quotation never uses it, since
+  the names that a macro's quotation builds resolve against its module's
+  top-level bindings (see [macros](#macros)), so a local open around a quotation
+  inside a macro would not keep what they mean.  Every other construct that the
+  target surface cannot write is reported with the `unconvertible` error.  This
+  covers
   syntax rules with a level in the Lisp surface, uses of rules that the printer
   cannot read backward, token rules other than those of comments, the quotations
   above, as-patterns in the standard surface, steps such as `open` inside a
@@ -1193,7 +1193,9 @@ converts smaller programs the same way, and the property tests of
 - **No checking.** `mlisp convert` and `mlisp expand` only expand the file, so
   they do not run it, and they convert a program with a type error as it is.
   `mlisp expand --typed` resolves and type checks the file, but does not run it
-  either.
+  either.  `mlisp convert` does not read its result back, so the round-trip
+  check that [surfaces](surfaces.md#the-round-trip-check) has the converter run
+  on every file runs only when formatting, as above, and in the test suite.
 
 ### Standard prelude
 
