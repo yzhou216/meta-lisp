@@ -2,16 +2,29 @@
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Property tests of surface conversion, one for each syntax rule that the generated programs
-//! use, in each of the two syntax layers.  A program is a random well-typed expression of type
-//! `Integer` whose outermost form is the rule under test, written in the layer under test: the
-//! Lisp surface, where every application is explicit, or the standard surface, with parentheses
-//! around every operator application, which conversion leaves out where the fixities allow.
-//! The program is converted to the other surface, back, and to the other surface again: every
-//! version must compute the same value, the third conversion must give the text of the first,
-//! and formatting what conversion wrote must change nothing.
+//! Property tests of surface conversion, one for each syntax rule of the standard layer,
+//! `library/standard/notation.mlisp`, and of the Lisp layer, `library/lisp/notation.mlisp` with
+//! the variadic operators that it opens.  A program is a random well-typed program built around
+//! the rule under test and written in the layer under test: the Lisp surface, where every
+//! application is explicit, or the standard surface, with parentheses around every operator
+//! application, which conversion leaves out where the fixities allow.  Its `main` is an
+//! expression of type `Integer` whose outermost form is the rule's, and the top-level items before
+//! it hold what a rule of bindings defines: a function by clauses, a signature, a data type, a
+//! type alias, an operator with its fixity, a macro, a syntax rule, or an `alias`, `hide` or
+//! `open` line.  A rule
+//! that only one layer has is written in the other layer as the forms it means, such as an `if`
+//! chain for the Lisp layer's `cond`.  The program is converted to the other surface, back, and
+//! to the other surface again: every version must compute the same value, the third conversion
+//! must give the text of the first, and formatting what conversion wrote must change nothing.
 //!
-//! `PROPTEST_CASES` sets the number of programs for each rule and layer.  The default, 32,
+//! The rules whose forms the other surface cannot write, which the status page lists under
+//! surface conversion, are checked to be refused with the `unconvertible` error instead: token
+//! rules; syntax rules with a level, annotated patterns, record types, anonymous functions of
+//! several clauses and several parameters, and a quoted binding line, whose tree holds a kernel
+//! form, for the Lisp surface; and as-patterns and a quoted part of an operator for the standard
+//! surface.
+//!
+//! `PROPTEST_CASES` sets the number of programs for each rule and layer.  The default, 16,
 //! keeps the test suite quick.  Milestone M4 asks for 10,000, which an optimized build runs
 //! with `PROPTEST_CASES=10000 cargo test --release -p meta-lisp-driver --lib properties`.
 
@@ -23,278 +36,17 @@ use std::{
 
 use proptest::{
     prelude::*,
+    sample::select,
     test_runner::{Config, TestCaseError, TestRunner},
 };
 
 use super::*;
 
-/// Variables that every generated program binds at its start.
-const VARIABLES: &[&str] = &["a", "b", "c", "d"];
+mod programs;
+mod strategies;
 
-/// An expression of type `Integer`.
-#[derive(Clone, Debug)]
-enum Number {
-    Literal(u8),
-    Variable(&'static str),
-    Add(Box<Number>, Box<Number>),
-    Subtract(Box<Number>, Box<Number>),
-    Multiply(Box<Number>, Box<Number>),
-    Negate(Box<Number>),
-    If(Box<Truth>, Box<Number>, Box<Number>),
-    /// `(let ((name bound)) body)`, where `bound` does not refer to `name`
-    Let(&'static str, Box<Number>, Box<Number>),
-    /// `((lambda (name) body) argument)`
-    Apply(&'static str, Box<Number>, Box<Number>),
-    /// `(first (pair x y))`
-    First(Box<Number>, Box<Number>),
-    /// `(sum (list ...))`
-    Sum(Vec<Number>),
-    /// `(record (l x) (m y)).m`
-    Field(Box<Number>, Box<Number>),
-    /// `((match-lambda (n (when (< n limit)) small) (_ large)) subject)`
-    Guarded {
-        limit: Box<Number>,
-        small: Box<Number>,
-        large: Box<Number>,
-        subject: Box<Number>,
-    },
-}
-
-/// An expression of type `Boolean`.
-#[derive(Clone, Debug)]
-enum Truth {
-    Constant(bool),
-    Less(Box<Number>, Box<Number>),
-    Equal(Box<Number>, Box<Number>),
-    And(Box<Truth>, Box<Truth>),
-    Or(Box<Truth>, Box<Truth>),
-    Not(Box<Truth>),
-}
-
-impl Number {
-    /// The expression with every use of `name` replaced by a literal, so that a binding of
-    /// `name` can hold it without referring to itself.  A variable would not do, since an
-    /// enclosing binding may be defining it.
-    fn without(&self, name: &str) -> Number {
-        let boxed = |number: &Number| Box::new(number.without(name));
-        match self {
-            Number::Variable(variable) if *variable == name => Number::Literal(1),
-            Number::Literal(_) | Number::Variable(_) => self.clone(),
-            Number::Add(x, y) => Number::Add(boxed(x), boxed(y)),
-            Number::Subtract(x, y) => Number::Subtract(boxed(x), boxed(y)),
-            Number::Multiply(x, y) => Number::Multiply(boxed(x), boxed(y)),
-            Number::Negate(x) => Number::Negate(boxed(x)),
-            Number::If(condition, x, y) => {
-                Number::If(Box::new(condition.without(name)), boxed(x), boxed(y))
-            }
-            Number::Let(bound, value, body) => Number::Let(bound, boxed(value), boxed(body)),
-            Number::Apply(parameter, body, argument) => {
-                Number::Apply(parameter, boxed(body), boxed(argument))
-            }
-            Number::First(x, y) => Number::First(boxed(x), boxed(y)),
-            Number::Sum(items) => {
-                Number::Sum(items.iter().map(|item| item.without(name)).collect())
-            }
-            Number::Field(x, y) => Number::Field(boxed(x), boxed(y)),
-            Number::Guarded {
-                limit,
-                small,
-                large,
-                subject,
-            } => Number::Guarded {
-                limit: boxed(limit),
-                small: boxed(small),
-                large: boxed(large),
-                subject: boxed(subject),
-            },
-        }
-    }
-
-    fn lisp(&self) -> String {
-        match self {
-            Number::Literal(value) => value.to_string(),
-            Number::Variable(name) => (*name).to_owned(),
-            Number::Add(x, y) => format!("(+ {} {})", x.lisp(), y.lisp()),
-            Number::Subtract(x, y) => format!("(- {} {})", x.lisp(), y.lisp()),
-            Number::Multiply(x, y) => format!("(* {} {})", x.lisp(), y.lisp()),
-            Number::Negate(x) => format!("(negate {})", x.lisp()),
-            Number::If(condition, x, y) => {
-                format!("(if {} {} {})", condition.lisp(), x.lisp(), y.lisp())
-            }
-            Number::Let(name, value, body) => format!(
-                "(let (({name} {})) {})",
-                value.without(name).lisp(),
-                body.lisp()
-            ),
-            Number::Apply(name, body, argument) => {
-                format!("((lambda ({name}) {}) {})", body.lisp(), argument.lisp())
-            }
-            Number::First(x, y) => format!("(first (pair {} {}))", x.lisp(), y.lisp()),
-            Number::Sum(items) => format!(
-                "(sum (list{}))",
-                items
-                    .iter()
-                    .map(|item| format!(" {}", item.lisp()))
-                    .collect::<String>()
-            ),
-            Number::Field(x, y) => format!("(record (l {}) (m {})).m", x.lisp(), y.lisp()),
-            Number::Guarded {
-                limit,
-                small,
-                large,
-                subject,
-            } => format!(
-                "((match-lambda (n (when (< n {})) {}) (_ {})) {})",
-                limit.lisp(),
-                small.lisp(),
-                large.lisp(),
-                subject.lisp()
-            ),
-        }
-    }
-}
-
-impl Number {
-    /// The expression in the standard surface, with every operator application in parentheses.
-    fn standard(&self) -> String {
-        match self {
-            Number::Literal(value) => value.to_string(),
-            Number::Variable(name) => (*name).to_owned(),
-            Number::Add(x, y) => format!("({} + {})", x.standard(), y.standard()),
-            Number::Subtract(x, y) => format!("({} - {})", x.standard(), y.standard()),
-            Number::Multiply(x, y) => format!("({} * {})", x.standard(), y.standard()),
-            Number::Negate(x) => format!("(- {})", x.standard()),
-            Number::If(condition, x, y) => format!(
-                "(if {} then {} else {})",
-                condition.standard(),
-                x.standard(),
-                y.standard()
-            ),
-            Number::Let(name, value, body) => format!(
-                "({} where {name} = {})",
-                body.standard(),
-                value.without(name).standard()
-            ),
-            Number::Apply(name, body, argument) => {
-                format!("(({name} ⇒ {}) {})", body.standard(), argument.standard())
-            }
-            Number::First(x, y) => format!("(first ({}, {}))", x.standard(), y.standard()),
-            Number::Sum(items) => format!(
-                "(sum [{}])",
-                items
-                    .iter()
-                    .map(Number::standard)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            Number::Field(x, y) => format!("({{ l = {}, m = {} }}.m)", x.standard(), y.standard()),
-            Number::Guarded {
-                limit,
-                small,
-                large,
-                subject,
-            } => format!(
-                "((| n when n < {} ⇒ {} | _ ⇒ {}) {})",
-                limit.standard(),
-                small.standard(),
-                large.standard(),
-                subject.standard()
-            ),
-        }
-    }
-}
-
-impl Truth {
-    fn without(&self, name: &str) -> Truth {
-        let number = |number: &Number| Box::new(number.without(name));
-        let truth = |truth: &Truth| Box::new(truth.without(name));
-        match self {
-            Truth::Constant(_) => self.clone(),
-            Truth::Less(x, y) => Truth::Less(number(x), number(y)),
-            Truth::Equal(x, y) => Truth::Equal(number(x), number(y)),
-            Truth::And(p, q) => Truth::And(truth(p), truth(q)),
-            Truth::Or(p, q) => Truth::Or(truth(p), truth(q)),
-            Truth::Not(p) => Truth::Not(truth(p)),
-        }
-    }
-
-    fn lisp(&self) -> String {
-        match self {
-            Truth::Constant(true) => "True".to_owned(),
-            Truth::Constant(false) => "False".to_owned(),
-            Truth::Less(x, y) => format!("(< {} {})", x.lisp(), y.lisp()),
-            Truth::Equal(x, y) => format!("(== {} {})", x.lisp(), y.lisp()),
-            Truth::And(p, q) => format!("(&& {} {})", p.lisp(), q.lisp()),
-            Truth::Or(p, q) => format!("(|| {} {})", p.lisp(), q.lisp()),
-            Truth::Not(p) => format!("(not {})", p.lisp()),
-        }
-    }
-
-    fn standard(&self) -> String {
-        match self {
-            Truth::Constant(true) => "True".to_owned(),
-            Truth::Constant(false) => "False".to_owned(),
-            Truth::Less(x, y) => format!("({} < {})", x.standard(), y.standard()),
-            Truth::Equal(x, y) => format!("({} == {})", x.standard(), y.standard()),
-            Truth::And(p, q) => format!("({} ∧ {})", p.standard(), q.standard()),
-            Truth::Or(p, q) => format!("({} ∨ {})", p.standard(), q.standard()),
-            Truth::Not(p) => format!("(not {})", p.standard()),
-        }
-    }
-}
-
-fn truth(number: BoxedStrategy<Number>) -> BoxedStrategy<Truth> {
-    let pair = || (number.clone(), number.clone());
-    let leaf = prop_oneof![
-        any::<bool>().prop_map(Truth::Constant),
-        pair().prop_map(|(x, y)| Truth::Less(Box::new(x), Box::new(y))),
-        pair().prop_map(|(x, y)| Truth::Equal(Box::new(x), Box::new(y))),
-    ];
-    leaf.prop_recursive(2, 8, 2, |inner| {
-        prop_oneof![
-            (inner.clone(), inner.clone()).prop_map(|(p, q)| Truth::And(Box::new(p), Box::new(q))),
-            (inner.clone(), inner.clone()).prop_map(|(p, q)| Truth::Or(Box::new(p), Box::new(q))),
-            inner.prop_map(|p| Truth::Not(Box::new(p))),
-        ]
-    })
-    .boxed()
-}
-
-fn number() -> impl Strategy<Value = Number> {
-    let name = || proptest::sample::select(VARIABLES);
-    let leaf = prop_oneof![
-        (0u8..20).prop_map(Number::Literal),
-        name().prop_map(Number::Variable),
-    ];
-    leaf.prop_recursive(4, 40, 4, move |inner| {
-        let boxed = |number: Number| Box::new(number);
-        let pair = || (inner.clone(), inner.clone());
-        prop_oneof![
-            pair().prop_map(move |(x, y)| Number::Add(boxed(x), boxed(y))),
-            pair().prop_map(move |(x, y)| Number::Subtract(boxed(x), boxed(y))),
-            pair().prop_map(move |(x, y)| Number::Multiply(boxed(x), boxed(y))),
-            inner.clone().prop_map(move |x| Number::Negate(boxed(x))),
-            (truth(inner.clone()), inner.clone(), inner.clone())
-                .prop_map(move |(p, x, y)| Number::If(Box::new(p), boxed(x), boxed(y))),
-            (name(), inner.clone(), inner.clone())
-                .prop_map(move |(name, value, body)| Number::Let(name, boxed(value), boxed(body))),
-            (name(), inner.clone(), inner.clone()).prop_map(move |(name, body, argument)| {
-                Number::Apply(name, boxed(body), boxed(argument))
-            }),
-            pair().prop_map(move |(x, y)| Number::First(boxed(x), boxed(y))),
-            proptest::collection::vec(inner.clone(), 0..4).prop_map(Number::Sum),
-            pair().prop_map(move |(x, y)| Number::Field(boxed(x), boxed(y))),
-            (inner.clone(), inner.clone(), inner.clone(), inner.clone()).prop_map(
-                move |(limit, small, large, subject)| Number::Guarded {
-                    limit: boxed(limit),
-                    small: boxed(small),
-                    large: boxed(large),
-                    subject: boxed(subject),
-                }
-            ),
-        ]
-    })
-}
+use programs::*;
+use strategies::*;
 
 /// A syntax rule of the layers that the generated programs use, by the form it writes.
 #[derive(Clone, Copy, Debug)]
@@ -302,104 +54,362 @@ enum Rule {
     Add,
     Subtract,
     Multiply,
+    Divide,
     Negate,
     If,
+    Cond,
     Let,
+    LetMany,
     Lambda,
+    LambdaMany,
     Pair,
     List,
+    Cons,
+    Variadic,
     Record,
+    Update,
+    Punning,
     Guard,
+    Match,
+    PairPattern,
+    ListPattern,
+    OptionPattern,
+    Pipe,
+    Compose,
+    Sequence,
+    Annotation,
+    Float,
+    String,
+    Append,
+    Quotation,
     Less,
     Equal,
+    NotEqual,
+    LessOrEqual,
+    Greater,
+    GreaterOrEqual,
     And,
     Or,
     Not,
+    Definition,
+    Signature,
+    DataType,
+    TypeAlias,
+    InfixLeft,
+    InfixRight,
+    Infix,
+    Prefix,
+    Postfix,
+    Macro,
+    Syntax,
+    Alias,
+    Hide,
+    Open,
 }
 
-const RULES: [Rule; 16] = [
+const RULES: [Rule; 54] = [
     Rule::Add,
     Rule::Subtract,
     Rule::Multiply,
+    Rule::Divide,
     Rule::Negate,
     Rule::If,
+    Rule::Cond,
     Rule::Let,
+    Rule::LetMany,
     Rule::Lambda,
+    Rule::LambdaMany,
     Rule::Pair,
     Rule::List,
+    Rule::Cons,
+    Rule::Variadic,
     Rule::Record,
+    Rule::Update,
+    Rule::Punning,
     Rule::Guard,
+    Rule::Match,
+    Rule::PairPattern,
+    Rule::ListPattern,
+    Rule::OptionPattern,
+    Rule::Pipe,
+    Rule::Compose,
+    Rule::Sequence,
+    Rule::Annotation,
+    Rule::Float,
+    Rule::String,
+    Rule::Append,
+    Rule::Quotation,
     Rule::Less,
     Rule::Equal,
+    Rule::NotEqual,
+    Rule::LessOrEqual,
+    Rule::Greater,
+    Rule::GreaterOrEqual,
     Rule::And,
     Rule::Or,
     Rule::Not,
+    Rule::Definition,
+    Rule::Signature,
+    Rule::DataType,
+    Rule::TypeAlias,
+    Rule::InfixLeft,
+    Rule::InfixRight,
+    Rule::Infix,
+    Rule::Prefix,
+    Rule::Postfix,
+    Rule::Macro,
+    Rule::Syntax,
+    Rule::Alias,
+    Rule::Hide,
+    Rule::Open,
 ];
 
-/// Expressions whose outermost form is a rule's, with random parts.  A rule of truth values is
-/// the condition of an `if`.
-fn rooted(rule: Rule) -> BoxedStrategy<Number> {
-    let inner = number().boxed();
+/// A program whose `main` is the expression of a rule, or that defines what a rule of bindings
+/// defines and uses it.  A rule of truth values is the condition of an `if`.
+fn rooted(rule: Rule) -> BoxedStrategy<Program> {
+    let inner = number();
     let boxed = |number: Number| Box::new(number);
+    let name = || select(VARIABLES);
     let pair = || (inner.clone(), inner.clone());
     let truth = || truth(inner.clone());
     let condition = move |strategy: BoxedStrategy<Truth>| {
-        (strategy, pair())
-            .prop_map(move |(condition, (x, y))| {
-                Number::If(Box::new(condition), boxed(x), boxed(y))
-            })
-            .boxed()
+        expression(
+            (strategy, pair())
+                .prop_map(move |(condition, (x, y))| {
+                    Number::If(Box::new(condition), boxed(x), boxed(y))
+                })
+                .boxed(),
+        )
+    };
+    let compared = move |make: fn(Box<Number>, Box<Number>) -> Truth| {
+        condition(
+            pair()
+                .prop_map(move |(x, y)| make(Box::new(x), Box::new(y)))
+                .boxed(),
+        )
+    };
+    let distinct_names =
+        |count: usize| proptest::sample::subsequence(VARIABLES.to_vec(), count).prop_shuffle();
+    let matched = |strategy: BoxedStrategy<Match>| {
+        expression(
+            strategy
+                .prop_map(|matched| Number::Match(Box::new(matched)))
+                .boxed(),
+        )
     };
     match rule {
-        Rule::Add => pair()
-            .prop_map(move |(x, y)| Number::Add(boxed(x), boxed(y)))
-            .boxed(),
-        Rule::Subtract => pair()
-            .prop_map(move |(x, y)| Number::Subtract(boxed(x), boxed(y)))
-            .boxed(),
-        Rule::Multiply => pair()
-            .prop_map(move |(x, y)| Number::Multiply(boxed(x), boxed(y)))
-            .boxed(),
-        Rule::Negate => inner
-            .clone()
-            .prop_map(move |x| Number::Negate(boxed(x)))
-            .boxed(),
+        Rule::Add => expression(
+            pair()
+                .prop_map(move |(x, y)| Number::Add(boxed(x), boxed(y)))
+                .boxed(),
+        ),
+        Rule::Subtract => expression(
+            pair()
+                .prop_map(move |(x, y)| Number::Subtract(boxed(x), boxed(y)))
+                .boxed(),
+        ),
+        Rule::Multiply => expression(
+            pair()
+                .prop_map(move |(x, y)| Number::Multiply(boxed(x), boxed(y)))
+                .boxed(),
+        ),
+        Rule::Divide => expression(
+            pair()
+                .prop_map(move |(x, y)| Number::Divide(boxed(x), boxed(y)))
+                .boxed(),
+        ),
+        Rule::Negate => expression(
+            inner
+                .clone()
+                .prop_map(move |x| Number::Negate(boxed(x)))
+                .boxed(),
+        ),
         Rule::If => condition(truth()),
-        Rule::Let => (proptest::sample::select(VARIABLES), pair())
-            .prop_map(move |(name, (value, body))| Number::Let(name, boxed(value), boxed(body)))
-            .boxed(),
-        Rule::Lambda => (proptest::sample::select(VARIABLES), pair())
-            .prop_map(move |(name, (body, argument))| {
-                Number::Apply(name, boxed(body), boxed(argument))
-            })
-            .boxed(),
-        Rule::Pair => pair()
-            .prop_map(move |(x, y)| Number::First(boxed(x), boxed(y)))
-            .boxed(),
-        Rule::List => proptest::collection::vec(inner.clone(), 0..4)
-            .prop_map(Number::Sum)
-            .boxed(),
-        Rule::Record => pair()
-            .prop_map(move |(x, y)| Number::Field(boxed(x), boxed(y)))
-            .boxed(),
-        Rule::Guard => (pair(), pair())
-            .prop_map(move |((limit, small), (large, subject))| Number::Guarded {
-                limit: boxed(limit),
-                small: boxed(small),
-                large: boxed(large),
-                subject: boxed(subject),
-            })
-            .boxed(),
-        Rule::Less => condition(
-            pair()
-                .prop_map(|(x, y)| Truth::Less(Box::new(x), Box::new(y)))
+        Rule::Cond => expression(
+            (
+                proptest::collection::vec((truth(), inner.clone()), 1..4),
+                inner.clone(),
+            )
+                .prop_map(move |(clauses, otherwise)| Number::Cond(clauses, boxed(otherwise)))
                 .boxed(),
         ),
-        Rule::Equal => condition(
-            pair()
-                .prop_map(|(x, y)| Truth::Equal(Box::new(x), Box::new(y)))
+        Rule::Let => expression(
+            (name(), pair())
+                .prop_map(move |(name, (value, body))| Number::Let(name, boxed(value), boxed(body)))
                 .boxed(),
         ),
+        Rule::LetMany => expression(
+            (
+                (2usize..4).prop_flat_map(distinct_names),
+                proptest::collection::vec(inner.clone(), 3),
+                inner.clone(),
+            )
+                .prop_map(move |(names, values, body)| {
+                    let bound = names.clone();
+                    Number::LetMany(
+                        names
+                            .into_iter()
+                            .zip(values)
+                            .map(|(name, value)| {
+                                (
+                                    name,
+                                    value.without_variables(&|variable| bound.contains(&variable)),
+                                )
+                            })
+                            .collect(),
+                        boxed(body),
+                    )
+                })
+                .boxed(),
+        ),
+        Rule::Lambda => expression(
+            (name(), pair())
+                .prop_map(move |(name, (body, argument))| {
+                    Number::Apply(name, boxed(body), boxed(argument))
+                })
+                .boxed(),
+        ),
+        Rule::LambdaMany => expression(
+            (distinct_names(2), inner.clone(), pair())
+                .prop_map(move |(names, body, (x, y))| {
+                    Number::ApplyTwo(names[0], names[1], boxed(body), boxed(x), boxed(y))
+                })
+                .boxed(),
+        ),
+        Rule::Pair => expression(
+            pair()
+                .prop_map(move |(x, y)| Number::First(boxed(x), boxed(y)))
+                .boxed(),
+        ),
+        Rule::List => expression(
+            proptest::collection::vec(inner.clone(), 0..4)
+                .prop_map(Number::Sum)
+                .boxed(),
+        ),
+        Rule::Cons => expression(
+            (
+                any::<bool>(),
+                inner.clone(),
+                proptest::collection::vec(inner.clone(), 0..3),
+            )
+                .prop_map(move |(alias, head, tail)| Number::Cons(alias, boxed(head), tail))
+                .boxed(),
+        ),
+        Rule::Variadic => {
+            let arithmetic = prop_oneof![Just(Arithmetic::Add), Just(Arithmetic::Multiply)];
+            prop_oneof![
+                expression(
+                    (arithmetic, proptest::collection::vec(inner.clone(), 0..5))
+                        .prop_map(|(operator, operands)| Number::Chain(operator, operands))
+                        .boxed()
+                ),
+                condition(
+                    (any::<bool>(), proptest::collection::vec(truth(), 0..5))
+                        .prop_map(|(conjunction, operands)| Truth::Chain(conjunction, operands))
+                        .boxed()
+                ),
+            ]
+            .boxed()
+        }
+        Rule::Record => expression(
+            pair()
+                .prop_map(move |(x, y)| Number::Field(boxed(x), boxed(y)))
+                .boxed(),
+        ),
+        Rule::Update => expression(
+            (
+                pair(),
+                proptest::sample::subsequence(vec!["a", "m"], 1..=2),
+                proptest::collection::vec(proptest::option::weighted(0.7, inner.clone()), 2),
+                select(vec!["a", "m"]),
+            )
+                .prop_map(
+                    move |((first, second), labels, values, projected)| Number::Update {
+                        first: boxed(first),
+                        second: boxed(second),
+                        changes: labels
+                            .into_iter()
+                            .zip(values)
+                            .map(|(label, value)| match (label, value) {
+                                // Only `a` is a variable, which a punned change names
+                                ("m", None) => ("m", Some(Number::Literal(0))),
+                                other => other,
+                            })
+                            .collect(),
+                        projected,
+                    },
+                )
+                .boxed(),
+        ),
+        Rule::Punning => expression(
+            (name(), inner.clone())
+                .prop_map(move |(name, x)| Number::Punned(name, boxed(x)))
+                .boxed(),
+        ),
+        Rule::Guard => expression(
+            (pair(), pair())
+                .prop_map(move |((limit, small), (large, subject))| Number::Guarded {
+                    limit: boxed(limit),
+                    small: boxed(small),
+                    large: boxed(large),
+                    subject: boxed(subject),
+                })
+                .boxed(),
+        ),
+        Rule::Match => matched(integer_match(inner.clone())),
+        Rule::PairPattern => matched(pair_match(inner.clone())),
+        Rule::ListPattern => matched(list_match(inner.clone())),
+        Rule::OptionPattern => matched(option_match(inner.clone())),
+        Rule::Pipe => expression(
+            (name(), pair())
+                .prop_map(move |(name, (x, body))| Number::Pipe(boxed(x), name, boxed(body)))
+                .boxed(),
+        ),
+        Rule::Compose | Rule::Sequence => {
+            let forward = matches!(rule, Rule::Sequence);
+            expression(
+                (
+                    (name(), inner.clone()),
+                    (name(), inner.clone()),
+                    inner.clone(),
+                )
+                    .prop_map(move |(first, second, argument)| Number::Compose {
+                        forward,
+                        first: (first.0, boxed(first.1)),
+                        second: (second.0, boxed(second.1)),
+                        argument: boxed(argument),
+                    })
+                    .boxed(),
+            )
+        }
+        Rule::Annotation => expression(annotated(None)),
+        Rule::Float => expression(
+            real()
+                .prop_map(|real| Number::Truncate(Box::new(real), Opening::Local))
+                .boxed(),
+        ),
+        Rule::String => condition(
+            (text(inner.clone()), text(inner.clone()))
+                .prop_map(|(x, y)| Truth::SameText(Box::new(x), Box::new(y)))
+                .boxed(),
+        ),
+        Rule::Append => condition(
+            (
+                proptest::collection::vec(text(inner.clone()), 2..5),
+                text(inner.clone()),
+            )
+                .prop_map(|(parts, other)| {
+                    Truth::SameText(Box::new(Text::Append(parts)), Box::new(other))
+                })
+                .boxed(),
+        ),
+        Rule::Quotation => condition(same_trees()),
+        Rule::Less => compared(Truth::Less),
+        Rule::Equal => compared(Truth::Equal),
+        Rule::NotEqual => compared(Truth::NotEqual),
+        Rule::LessOrEqual => compared(Truth::LessOrEqual),
+        Rule::Greater => compared(Truth::Greater),
+        Rule::GreaterOrEqual => compared(Truth::GreaterOrEqual),
         Rule::And => condition(
             (truth(), truth())
                 .prop_map(|(p, q)| Truth::And(Box::new(p), Box::new(q)))
@@ -411,20 +421,48 @@ fn rooted(rule: Rule) -> BoxedStrategy<Number> {
                 .boxed(),
         ),
         Rule::Not => condition(truth().prop_map(|p| Truth::Not(Box::new(p))).boxed()),
-    }
-}
-
-/// A program in a surface whose `main` is the expression, with every variable bound.
-fn program(expression: &Number, surface: Surface) -> String {
-    match surface {
-        Surface::Lisp => format!(
-            "(define main (let ((a 3) (b 5) (c 7) (d 11)) {}))\n",
-            expression.lisp()
-        ),
-        Surface::Standard => format!(
-            "main =\n  a = 3\n  b = 5\n  c = 7\n  d = 11\n  {}\n",
-            expression.standard()
-        ),
+        Rule::Definition => prop_oneof![
+            with_item(function("helper", false), calls),
+            with_item(
+                inner
+                    .clone()
+                    .prop_map(|value| Item::Value("limit", value.closed(&[])))
+                    .boxed(),
+                |_| Just(Number::Call("limit", Vec::new())).boxed()
+            ),
+        ]
+        .boxed(),
+        Rule::Signature => with_item(function("helper", true), calls),
+        Rule::DataType => with_item(data_type(), data_match),
+        Rule::TypeAlias => aliased(),
+        Rule::InfixLeft => operator(Fixity::Left),
+        Rule::InfixRight => operator(Fixity::Right),
+        Rule::Infix => operator(Fixity::None),
+        Rule::Prefix => operator(Fixity::Prefix),
+        Rule::Postfix => operator(Fixity::Postfix),
+        Rule::Macro => macro_program(),
+        Rule::Syntax => syntax_rule(),
+        Rule::Alias => (
+            select(vec!["maximum", "minimum", "_+_", "_-_", "_*_"]),
+            pair(),
+        )
+            .prop_map(|(existing, (x, y))| Program {
+                items: vec![Item::Alias("combine", existing)],
+                main: Number::Call("combine", vec![x, y]),
+            })
+            .boxed(),
+        Rule::Hide => (select(vec!["maximum", "minimum"]), pair())
+            .prop_map(|(existing, (x, y))| Program {
+                items: vec![Item::Alias("combine", existing), Item::Hide(existing)],
+                main: Number::Call("combine", vec![x, y]),
+            })
+            .boxed(),
+        Rule::Open => real()
+            .prop_map(|real| Program {
+                items: vec![Item::Open("Float")],
+                main: Number::Truncate(Box::new(real), Opening::Module),
+            })
+            .boxed(),
     }
 }
 
@@ -528,11 +566,11 @@ fn other(surface: Surface) -> Surface {
 fn converts_both_ways(
     sessions: &Sessions,
     surface: Surface,
-    expression: &Number,
+    program: &Program,
 ) -> Result<(), TestCaseError> {
     let session = sessions.next();
     let other = other(surface);
-    let text = program(expression, surface);
+    let text = program.written(surface);
     let original = compiled_text(&session(surface), &text)?;
     let expected = main_value(&original.value).to_string();
     let there_text = printed(&original, other)?;
@@ -553,15 +591,19 @@ fn converts_both_ways(
         there_text,
         back_text
     );
-    prop_assert_eq!(printed(&back, other)?, there_text.clone());
+    prop_assert_eq!(printed(&back, other)?, there_text.clone(), "{}", text);
     // What conversion writes is already formatted
     prop_assert_eq!(
         formatted_text(&session(other), &there_text, other)?,
-        there_text
+        there_text.clone(),
+        "{}",
+        text
     );
     prop_assert_eq!(
         formatted_text(&session(surface), &back_text, surface)?,
-        back_text
+        back_text,
+        "{}",
+        text
     );
     Ok(())
 }
@@ -571,7 +613,7 @@ fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|cases| cases.parse().ok())
-        .unwrap_or(32)
+        .unwrap_or(16)
 }
 
 /// Converts programs of every rule written in a surface, the rules in parallel.
@@ -584,8 +626,126 @@ fn every_rule_converts(surface: Surface) {
             // The runner keeps the state of its random source, so its API takes it mutably
             let mut runner = TestRunner::new(Config::with_cases(cases()));
             runner
-                .run(&rooted(*rule), |expression| {
-                    converts_both_ways(&sessions, surface, &expression)
+                .run(&rooted(*rule), |program| {
+                    converts_both_ways(&sessions, surface, &program)
+                })
+                .err()
+                .map(|failure| format!("{rule:?}: {failure}"))
+        })
+        .collect::<Vec<_>>();
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A rule whose forms the other surface has no way to write, as the status page records under
+/// surface conversion.
+#[derive(Clone, Copy, Debug)]
+enum Refused {
+    /// A syntax rule of the program with a level, which the Lisp layer's rule for syntax rules
+    /// has no place for
+    SyntaxRuleWithLevel,
+    /// A token rule other than one of comments
+    TokenRule,
+    /// An annotated pattern, which the Lisp layer has no rule for
+    AnnotatedPattern,
+    /// A record type, which the Lisp layer has no rule for
+    RecordType,
+    /// An anonymous function of several clauses and several parameters, which the Lisp layer's
+    /// `match-lambda` cannot write
+    ClausesOfSeveralParameters,
+    /// An as-pattern, which the standard layer has no rule for
+    AsPattern,
+    /// A quoted binding line, whose tree holds the kernel's `%define`
+    QuotedBinding,
+    /// A quoted tree with a part of an operator, which the standard surface reads as part of
+    /// a rule
+    QuotedOperator,
+}
+
+const REFUSED: [Refused; 8] = [
+    Refused::SyntaxRuleWithLevel,
+    Refused::TokenRule,
+    Refused::AnnotatedPattern,
+    Refused::RecordType,
+    Refused::ClausesOfSeveralParameters,
+    Refused::AsPattern,
+    Refused::QuotedBinding,
+    Refused::QuotedOperator,
+];
+
+/// A program of a refused rule, with the surface it is written in: the rule's items and a
+/// `main` that uses them on random expressions.
+fn refused(rule: Refused) -> BoxedStrategy<(Surface, String)> {
+    let with = |surface: Surface, items: &'static str, main: fn(&Number, &Number) -> Number| {
+        (number(), number())
+            .prop_map(move |(x, y)| {
+                let program = Program {
+                    items: Vec::new(),
+                    main: main(&x, &y),
+                };
+                (surface, format!("{items}\n\n{}", program.written(surface)))
+            })
+            .boxed()
+    };
+    match rule {
+        Refused::SyntaxRuleWithLevel => with(
+            Surface::Standard,
+            "syntax expression level application operand:expression \"twice\" = operand + operand",
+            |x, _| Number::Postfix("twice", Box::new(x.clone())),
+        ),
+        Refused::TokenRule => with(Surface::Standard, "token delimiter \"@\"", |x, _| x.clone()),
+        Refused::AnnotatedPattern => with(
+            Surface::Standard,
+            "increment (n : Integer) = n + 1",
+            |x, _| Number::Call("increment", vec![x.clone()]),
+        ),
+        Refused::RecordType => with(
+            Surface::Standard,
+            "horizontal : { x : Integer } → Integer\nhorizontal point = point.x\n\norigin n = { x = n }",
+            |x, _| Number::Call("horizontal", vec![Number::Call("origin", vec![x.clone()])]),
+        ),
+        Refused::ClausesOfSeveralParameters => with(
+            Surface::Standard,
+            "choose = identity (| 0 y ⇒ y | x y ⇒ x + y)",
+            |x, y| Number::Call("choose", vec![x.clone(), y.clone()]),
+        ),
+        Refused::AsPattern => with(
+            Surface::Lisp,
+            "(define (couple x y) (pair x y))\n\n(define (total whole) (match whole ((as both (pair x y)) (+ x y (first both)))))",
+            |x, y| {
+                Number::Call(
+                    "total",
+                    vec![Number::Call("couple", vec![x.clone(), y.clone()])],
+                )
+            },
+        ),
+        Refused::QuotedBinding => with(Surface::Standard, "line = quote (f x = 1)", |x, _| {
+            x.clone()
+        }),
+        Refused::QuotedOperator => with(Surface::Lisp, "(define tree '(+ x 1))", |x, _| x.clone()),
+    }
+}
+
+/// Programs of every refused rule compile in their own surface, and converting them to the
+/// other surface is refused with the `unconvertible` error.
+#[test]
+fn refused_rules_are_reported_as_unconvertible() {
+    let memory = Memory::default();
+    let failures = REFUSED
+        .par_iter()
+        .filter_map(|rule| {
+            let sessions = Sessions::new(&memory);
+            let mut runner = TestRunner::new(Config::with_cases(cases()));
+            runner
+                .run(&refused(*rule), |(surface, text)| {
+                    let session = sessions.next();
+                    let module = compiled_text(&session(surface), &text)?;
+                    match convert(&module.expanded, other(surface)) {
+                        Ok(converted) => Err(TestCaseError::fail(format!(
+                            "converts to\n{converted}\nfrom\n{text}"
+                        ))),
+                        Err(diagnostic) if diagnostic.code == "unconvertible" => Ok(()),
+                        Err(diagnostic) => Err(TestCaseError::fail(diagnostic.render())),
+                    }
                 })
                 .err()
                 .map(|failure| format!("{rule:?}: {failure}"))
