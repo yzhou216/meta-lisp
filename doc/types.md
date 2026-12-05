@@ -434,7 +434,7 @@ constraint.  These types admit it:
 | Data type, such as `List a` or `Tree a` | When every constructor field does, given that its parameters do |
 | Record type | When every field does; an open row passes the constraint to its row variable |
 | Function type | Never |
-| Constructor field of type `Lazy t` | When `t` does; comparison forces the thunk |
+| Constructor field of type `Lazy t` | Never, as for a function, since comparing it would run its code |
 | Abstract type from a signature | Never |
 | `Syntax` | Always; comparison ignores source spans and hygiene scopes |
 | Type variable | When the constraint is part of its type scheme |
@@ -1194,9 +1194,9 @@ keep both properties:
   finds its field, because the record's type must contain the field for the
   program to check.
 - `%equal` and `%compare` are defined on every value of every type that admits
-  the constraint.  The constraint excludes function types, the only values on
-  which structural comparison is undefined, and it excludes abstract types to
-  protect abstraction.
+  the constraint.  The constraint excludes function types and lazy fields, the
+  only values on which structural comparison is undefined, and it excludes
+  abstract types to protect abstraction.
 - The `Lazy` elaboration keeps an invariant: at run time a value of type
   `Lazy t` is always a thunk of a `t`, and a value of any other type is never a
   thunk.  The checker inserts a delay exactly where a `Lazy` type is expected

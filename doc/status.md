@@ -843,10 +843,6 @@ corpus test compares the abort messages of the native programs too.
 - **Rows without duplicate labels.** Records use Rémy-style rows.
   [Types](types.md#records) chooses Leijen's scoped labels, which only matters
   once records can be extended.
-- **Lazy fields never admit equality.** A data type with a field of type
-  `Lazy t` cannot be compared or shown, where
-  [types](types.md#equality-and-ordering) lets it admit equality when `t` does
-  and has the comparison force the thunk.
 - **Laziness used as an ordinary function gets one of two errors.**
   [Types](types.md#functions-with-lazy-parameters-as-values) shows
   `lazy-type-variable` for `foldRight _∧_ True list`, where `b` of `foldRight`
