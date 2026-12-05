@@ -856,6 +856,17 @@ corpus test compares the abort messages of the native programs too.
   as [kernel](kernel.md#records) and
   [types](types.md#literals-projection-and-update) say, where
   [implementation](implementation.md#rows) lets an update change it.
+- **Signatures cannot write constraints.** No library binds `Equatable` in the
+  type namespace, so a written type cannot state a constraint, and
+  `contains : Equatable a ⇒ a → List a → Boolean` is the error `unbound-type`,
+  where [types](types.md#writing-types) lists the constrained type among the
+  constructs a program writes.  The checker instead adds the constraint to each
+  variable of a signature that the definition compares, so the signature
+  `contains : a → List a → Boolean` is accepted for a definition that compares
+  values of type `a`, and `mlisp types` prints
+  `contains : Equatable a ⇒ a → List a → Boolean`, where
+  [types](types.md#equality-and-ordering) has the signature state the
+  constraint and reports its absence as an error.
 - **Types print in the notation of the standard surface.** `mlisp types`,
   diagnostics and hover write `Integer → Boolean` in a file of the Lisp surface
   too, where [types](types.md#type-error-messages) writes `(→ Integer Boolean)`
