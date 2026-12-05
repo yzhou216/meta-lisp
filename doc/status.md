@@ -716,11 +716,9 @@ corpus test compares the abort messages of the native programs too.
   formatting work on kernel terms and the source around them (see below).  The
   one named form that the prelude's rules produce is `type`, which the prelude
   binds to `%data` with `%alias`: a data declaration in either surface is
-  `(type (Name parameter ...) constructor ...)`, so a macro can recognize it by
-  its head with `Context.sameBinding`.  The header is a group even without
-  parameters, `(type (Color) Red Green)`, where the table in
-  [macros](macros.md#the-syntax-type) shows `(type Color Red Green)`, since
-  `%data` reads a name followed by a group as a name and its parameters.
+  `(type (Name parameter ...) constructor ...)`, as
+  [macros](macros.md#the-syntax-type) shows, so a macro can recognize it by its
+  head with `Context.sameBinding`.
 - **A `Form` module for programs' rules.** The standard notation binds
   `Form = %import "standard/form"`, which both surfaces see and a program's
   templates use, as
@@ -815,8 +813,11 @@ corpus test compares the abort messages of the native programs too.
   another, stopping at the first that reads the input.
 - **Mixfix fallback in the resolver.** An unbound name resolves to the unique
   mixfix name whose first part it is in every scope, and the resolver does it,
-  not the parser.  The trees of `(- a b)` and `a - b` therefore differ until
-  resolution.
+  not the parser.  The trees of `(< a b)` and `a < b` therefore differ until
+  resolution, so a macro given `(< 1 2)` receives a group led by `<`, and
+  `Syntax.render` writes it `< 1 2`.  A conversion writes a macro's argument
+  with whole mixfix names, as in `(debug (_<_ 1 2))`, so that the macro sees the
+  same tree.
 - **Prefix rules at `level application`.** A rule that starts with a literal
   and ends with a hole may have `level application`, which
   [notation](notation.md#levels) gives only to postfix rules.  Its last hole

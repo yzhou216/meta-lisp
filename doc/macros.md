@@ -52,14 +52,23 @@ operators appear under their mixfix names.
 | `f x "a"` | `(f x "a")` | `Group [Name "f", Name "x", TextLiteral "a"]` |
 | `1 + 2` | `(_+_ 1 2)` | `Group [Name "_+_", IntegerLiteral 1, IntegerLiteral 2]` |
 | `if ready then 1 else 0` | `(if ready 1 0)` | `Group [Name "if_then_else_", Name "ready", IntegerLiteral 1, IntegerLiteral 0]` |
-| `type Color = \| Red \| Green` | `(type Color Red Green)` | `Group [Name "type", Name "Color", Name "Red", Name "Green"]` |
+| `type Color = \| Red \| Green` | `(type (Color) Red Green)` | `Group [Name "type", Group [Name "Color"], Name "Red", Name "Green"]` |
 
 In the Lisp surface `(+ 1 2)` is a call of the variadic `+` macro, which expands
-to the tree in the second row.  Named forms such as `type`, `define` and
-`lambda` are groups headed by a name that resolves to the prelude's form, and
-each has the same shape as its Lisp-surface spelling.  [Surfaces](surfaces.md)
-lists the forms.  Parentheses that only group, as in `debug (1 + 2)`, leave no
-node of their own; the printer adds them back where precedence needs them.
+to the tree in the second row.  A macro receives its arguments before they are
+expanded, so a macro given `(+ 1 2)` sees a group led by the name `+`, not that
+tree, and a Lisp program that wants a macro to see the tree of `1 + 2` writes
+`(_+_ 1 2)`.  Named forms such as `type`, `define` and `lambda` are groups
+headed by a name that resolves to the prelude's form, and each has the same
+shape as its Lisp-surface spelling.  [Surfaces](surfaces.md) lists the forms.  A
+`type` form holds the name and parameters of the type in one group, even when
+there are no parameters, since `%data` reads the item after the name as the
+parameter list.  A Lisp binding line may write `(type Color Red Green)`, which
+the Lisp layer's `type` rule reads as the tree in the last row, but in the Lisp
+surface a macro's argument is read as an expression, where that rule does not
+apply, so a Lisp call passes `(type (Color) Red Green)`.  Parentheses that only
+group, as in `debug (1 + 2)`, leave no node of their own; the printer adds them
+back where precedence needs them.
 
 ### Helper functions
 

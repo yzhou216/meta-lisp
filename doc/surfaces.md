@@ -311,8 +311,11 @@ constructor in the last clause, where no later clause would become unreachable.
 ```
 
 `(type name constructor...)` declares an algebraic data type.  A parameterized
-type is written as a group, `(Option a)`.  Each constructor is either a bare
-name or a group of the constructor name and its field types.
+type is written as a group, `(Option a)`.  The shared tree always holds the name
+and parameters in one group, so `(type Boolean False True)` reads as
+`(type (Boolean) False True)`, the tree of `type Boolean = | False | True` in
+the standard surface ([macros](macros.md#the-syntax-type)).  Each constructor is
+either a bare name or a group of the constructor name and its field types.
 `(type-alias name type)` declares an alias; it needs its own form because
 `(type Meters Float)` would otherwise be ambiguous between an alias and a type
 with one constructor called `Float`.  Record types are written
