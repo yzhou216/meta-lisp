@@ -539,7 +539,8 @@ constructor arity as [patterns](#patterns) describes, so
 `(%clause ((More head tail) count) body)` has two patterns.  By the rule for
 parentheses above, `(%clause ((More head tail)) body)` reads as the first of
 these, and `mlisp expand` prints a clause whose one pattern is a constructor
-with fields that way.  A list led by `%as` or `%or` is that one pattern.
+with fields that way.  A list led by `%as`, `%or` or `%annotate` is that one
+pattern.
 
 A `%lambda` has one or more clauses, and every clause has the same number of
 patterns, at least one.  That number is the function's arity, and the function
@@ -743,17 +744,20 @@ that name. `syntax` rules still apply.  The Lisp surface uses this
 |---|---|---|
 | Variable | `x` | Any value, and binds `x` |
 | Wildcard | `_` | Any value, and binds nothing |
-| Literal | `42`, `3.5`, `"text"` | An equal value |
+| Literal | `42`, `"text"` | An equal value |
 | Constructor | `Leaf`, `(Node left value right)`, `(_∷_ head tail)` | That constructor, with field patterns |
 | As | `(%as name pattern)` | What `pattern` matches, and binds the whole value to `name` |
 | Or | `(%or pattern ...)` | What any alternative matches |
+| Annotated | `(%annotate pattern type)` | What `pattern` matches, which must have the type |
 
 A name is a constructor pattern when it resolves to a constructor in scope,
 including an alias of one, and a variable otherwise; capitalization plays no
 part.  A constructor pattern has exactly as many field patterns as the
 constructor has fields.  A variable may appear only once in the patterns and
 guard of one clause.  Every alternative of a `%or` binds the same variables at
-the same types.
+the same types.  A float literal is not a pattern, because IEEE 754 equality is
+not reflexive and has two zeros; the type checker rejects it with the error
+`float-pattern` ([types](types.md#constructors-variables-and-pattern-types)).
 
 A list of patterns, such as the patterns of a clause, is split by constructor
 arity: a name that resolves to a constructor with `n` fields takes the `n`
