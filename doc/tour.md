@@ -426,7 +426,7 @@ ages = map (person ⇒ person.age) people
 
 The convention is one surface per module, with inline switches for small
 embedded pieces such as data tables.  `mlisp convert --to lisp file.mlisp` and
-`--to standard` rewrite a file in the other surface, keeping its comments.
+`--to standard` print a file in the other surface, keeping its comments.
 [Surfaces](surfaces.md) covers both surfaces and conversion.
 
 ## Macros in brief
@@ -486,6 +486,7 @@ operators work on `Integer`, float arithmetic needs `Float.( ... )` or
 `open Float`, and `==` and `<` are built in for every type that contains no
 functions.  Comparing two functions is a type error.
 
-First-class modules with type members, a compiled backend and a language server
-come later.  [Open questions](open-questions.md) lists what is still undecided,
-including how effects will work.
+First-class modules with type members come later.  The tools are further along:
+`mlisp build` compiles a program to a native executable through LLVM, and
+`mlisp language-server` serves an editor.  [Open questions](open-questions.md)
+lists what is still undecided, including how effects will work.
