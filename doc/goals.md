@@ -117,9 +117,9 @@ the same way it learns it from user code.
 This goal rules out reserved words, reserved symbols, pragmas, hard-coded
 precedence, and compiler shortcuts keyed on library names.
 
-Two checks enforce it.  Continuous integration rejects prelude names inside
-compiler crates, and a kernel-only test suite runs every core feature with
-`prelude = "none"`.
+Two checks enforce it.  A test rejects every literal in the compiler crates that
+spells a name the library exports, unless an allow list gives the reason, and a
+kernel-only test suite runs every core feature with `prelude = "none"`.
 
 ### 4. Spelled-out names
 
