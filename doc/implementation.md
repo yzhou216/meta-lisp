@@ -1306,6 +1306,23 @@ compiling waits for it, and a wait that would close a cycle is reported as an
 import cycle rather than a deadlock.  Within a module, the pattern checker
 checks every lambda in parallel.
 
+`mlisp language-server` wraps the driver in four threads.  One reads messages
+and one writes them, the protocol thread keeps the open documents and answers
+requests, and the compiling thread checks and formats documents, each job on a
+thread with the driver's large stack.  After each change it checks every open
+document as `mlisp check` does, but without evaluating it, through a session
+whose `Sources` give the open documents' text, and publishes their errors and
+warnings; when checks queue up, only the latest of each document runs.  The
+modules that a session compiles from source are kept in memory for the next
+session, in front of the cache under `build/`, which the server reads but never
+writes.  It formats a document as `mlisp format` does, and from the latest check
+it shows the type scheme of a name and the expansion of a macro call on hover,
+finds where a name was bound, classifies every token for highlighting by the
+notation that read it and what each name refers to, lists a document's top-level
+declarations, and completes the names in scope and the fields of a module or
+record.  [Open questions](open-questions.md#language-server) asks how much of a
+check can be made incremental.
+
 ## Formatter and surface converter
 
 Both tools print a shared form tree with the rules of a target surface:
