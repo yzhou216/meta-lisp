@@ -1310,8 +1310,10 @@ and a variadic `->`.
 ### Language server
 
 `crates/language-server` wraps what the driver does, as
-[open questions](open-questions.md#language-server) leaves room for: it keeps no
-query framework and parses nothing incrementally.
+[implementation](implementation.md#driver-and-the-mlisp-tool) describes.  It
+keeps no query framework and parses nothing incrementally, which
+[open questions](open-questions.md#language-server) asks about.  The entries
+below say what it does in more detail than the design.
 
 - **Whole documents.** The editor sends a document's whole text on every change,
   and the server checks it from the start through a session of its own, which
