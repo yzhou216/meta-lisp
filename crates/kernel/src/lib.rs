@@ -17,5 +17,5 @@ pub use bindings::{
 pub use forms::{KernelConstructor, KernelForm, KernelType, Primitive};
 pub use terms::{
     Clause, ConstructorDeclaration, DataDeclaration, Expression, Fragment, Guard, Identifier,
-    Literal, Pattern, TypeSyntax,
+    Literal, Pattern, TypeSyntax, is_macro_function, macro_function_name, macro_of_function,
 };

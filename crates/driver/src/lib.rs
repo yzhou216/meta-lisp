@@ -347,6 +347,36 @@ fn module_id(path: &Path) -> ModuleId {
     Symbol::from(path.to_string_lossy().as_ref())
 }
 
+/// The relative import path from the module in one file to the module in another, as
+/// `./helpers` or `../library/helpers`, with `/` between its parts on every system, or `None`
+/// when no relative path leads there, as from one drive to another.
+fn relative_import(importer: &Path, module: &Path) -> Option<String> {
+    let directory = importer.parent()?.components().collect::<Vec<_>>();
+    let target = module.with_extension("");
+    let target = target.components().collect::<Vec<_>>();
+    let shared = directory
+        .iter()
+        .zip(&target)
+        .take_while(|(first, second)| first == second)
+        .count();
+    let parts = target[shared..]
+        .iter()
+        .map(|component| match component {
+            Component::Normal(part) => part.to_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (shared > 0 && !parts.is_empty()).then(|| {
+        let up = directory.len() - shared;
+        let prefix = if up == 0 {
+            "./".to_owned()
+        } else {
+            "../".repeat(up)
+        };
+        prefix + &parts.join("/")
+    })
+}
+
 impl<'sources> Session<'sources> {
     pub fn new(
         root: impl Into<PathBuf>,
@@ -1184,6 +1214,14 @@ impl ModuleLoader for Session<'_> {
 
     fn is_bundled(&self, module: &ModuleId) -> bool {
         bundled(module).is_some()
+    }
+
+    fn import_path(&self, module: &ModuleId, importer: &ModuleId) -> Symbol {
+        match bundled(module) {
+            Some(_) => module.clone(),
+            None => relative_import(Path::new(&**importer), Path::new(&**module))
+                .map_or_else(|| module.clone(), |path| Symbol::from(path.as_str())),
+        }
     }
 
     fn depth_limit(&self) -> Option<usize> {

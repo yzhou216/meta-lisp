@@ -267,6 +267,9 @@ struct FragmentOutcome {
     notation: Vec<NotationBinding>,
     /// The module an `%open` opened
     opened: Option<ModuleId>,
+    /// The step as a kernel form that the kernel's starting scope reads as the same step, when
+    /// the form as written does not
+    kernel: Option<Syntax>,
 }
 
 impl FragmentOutcome {
@@ -277,6 +280,7 @@ impl FragmentOutcome {
             defined: Vec::new(),
             notation: Vec::new(),
             opened: None,
+            kernel: None,
         }
     }
 }
@@ -556,6 +560,7 @@ impl Module<'_> {
                         fragments.push(Fragment::Step {
                             form: Symbol::from(form.name()),
                             syntax: line.syntax.clone(),
+                            kernel: outcome.kernel,
                             notation: state.notation.clone(),
                             module: outcome.opened,
                             span: line.span.clone(),
@@ -695,7 +700,18 @@ impl Module<'_> {
             },
             KernelForm::Data => self.data(&items, span, state, naming),
             KernelForm::Open => match items.as_slice() {
-                [_, module] => {
+                [head, module] => {
+                    let kernel = Syntax::group(
+                        [
+                            Syntax::name(
+                                KernelForm::Open.name(),
+                                head.span.clone(),
+                                head.scopes.clone(),
+                            ),
+                            self.kernel_module(module, &state),
+                        ],
+                        span.cloned(),
+                    );
                     let (exports, state) = self.static_module(module, state)?;
                     let scopes = self.module_scopes(module, &state).with(step);
                     let bindings = bind_exports(&state.bindings, &exports, &scopes, span.cloned());
@@ -708,6 +724,7 @@ impl Module<'_> {
                     };
                     Ok(FragmentOutcome {
                         opened: Some(exports.id.clone()),
+                        kernel: Some(kernel),
                         ..FragmentOutcome::of(
                             State {
                                 bindings,
@@ -1336,6 +1353,48 @@ impl Module<'_> {
                     )),
                 }
             }
+        }
+    }
+
+    /// A module expression in kernel terms, which the kernel's starting scope reads as the same
+    /// module, as `mlisp expand` prints it: `%import` and `%field` by their kernel names, a name
+    /// that the module's starting scope binds, such as the prelude's `Float`, as an import of
+    /// the module it names, and any other name as written, since the module binds it itself.
+    fn kernel_module(&self, syntax: &Syntax, state: &State) -> Syntax {
+        let named = |form: KernelForm, head: &Syntax| {
+            Syntax::name(form.name(), head.span.clone(), head.scopes.clone())
+        };
+        match (self.head_form(syntax, state), syntax.as_group()) {
+            (Some(KernelForm::Import), Some([head, path])) => Syntax::group(
+                [named(KernelForm::Import, head), path.clone()],
+                syntax.span.clone(),
+            ),
+            (Some(KernelForm::Field), Some([head, record, label])) => Syntax::group(
+                [
+                    named(KernelForm::Field, head),
+                    self.kernel_module(record, state),
+                    label.clone(),
+                ],
+                syntax.span.clone(),
+            ),
+            _ => match identifier(syntax).map(|name| state.bindings.resolve(&name)) {
+                Some(Resolution::Found(Binding {
+                    target: Target::Module(id),
+                    span: None,
+                    ..
+                })) => Syntax::group(
+                    [
+                        Syntax::name(KernelForm::Import.name(), None, ScopeSet::empty()),
+                        Syntax::new(
+                            SyntaxKind::Text(Arc::from(&*self.loader.import_path(id, &self.id))),
+                            None,
+                            ScopeSet::empty(),
+                        ),
+                    ],
+                    syntax.span.clone(),
+                ),
+                _ => syntax.clone(),
+            },
         }
     }
 

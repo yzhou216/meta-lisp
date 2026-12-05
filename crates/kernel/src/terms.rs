@@ -198,11 +198,15 @@ pub enum Fragment {
     Data(Arc<DataDeclaration>),
     /// A fragment that is a step of its own and binds no value directly, such as `%open`, a
     /// fixity declaration or a syntax rule.  The expander has already applied its effect.
-    /// `syntax` keeps the form and `notation` the notation in effect after the step, for
-    /// surface conversion, and `module` the module that an `%open` opened.
+    /// `syntax` keeps the form as written and `notation` the notation in effect after the
+    /// step, for surface conversion, and `module` the module that an `%open` opened.  `kernel`
+    /// is the step as a kernel form that the kernel's starting scope reads as the same step,
+    /// when the form as written names what only another scope binds, as an `%open` of a module
+    /// that the prelude binds does; it is what `mlisp expand` prints.
     Step {
         form: Symbol,
         syntax: Syntax,
+        kernel: Option<Syntax>,
         notation: Arc<NotationScope>,
         module: Option<ModuleId>,
         span: Option<Span>,
@@ -229,6 +233,25 @@ impl Fragment {
             Fragment::Data(data) => data.span.as_ref(),
         }
     }
+}
+
+/// Prefix of the hidden name that a macro definition binds its function to
+const MACRO_FUNCTION: &str = "%macro:";
+
+/// The name of the hidden function that a macro definition binds, which runs the macro.  No
+/// program can spell it, since a `%` name that the kernel does not bind cannot be defined.
+pub fn macro_function_name(macro_name: &str) -> String {
+    format!("{MACRO_FUNCTION}{macro_name}")
+}
+
+/// Whether a definition is the hidden function of a macro, which only the expander calls.
+pub fn is_macro_function(name: &str) -> bool {
+    name.starts_with(MACRO_FUNCTION)
+}
+
+/// The name of the macro whose hidden function a definition binds, if it binds one.
+pub fn macro_of_function(name: &str) -> Option<&str> {
+    name.strip_prefix(MACRO_FUNCTION)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

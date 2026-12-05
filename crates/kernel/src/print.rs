@@ -8,7 +8,10 @@ use std::fmt;
 
 use meta_lisp_tree::{Syntax, SyntaxKind, float_literal, text_literal};
 
-use crate::terms::{Clause, Expression, Fragment, Literal, Pattern, TypeSyntax};
+use crate::{
+    KernelForm,
+    terms::{Clause, Expression, Fragment, Literal, Pattern, TypeSyntax, macro_of_function},
+};
 
 fn joined<T: fmt::Display>(items: impl IntoIterator<Item = T>) -> String {
     items
@@ -70,11 +73,19 @@ impl fmt::Display for Expression {
             Expression::Lambda { clauses, .. } => {
                 write!(formatter, "(%lambda {})", joined(clauses.iter()))
             }
+            // A macro definition prints as its hidden function, so a step can print as nothing
             Expression::Let {
                 fragments, body, ..
-            } => {
-                write!(formatter, "(%let ({}) {body})", joined(fragments.iter()))
-            }
+            } => write!(
+                formatter,
+                "(%let ({}) {body})",
+                joined(
+                    fragments
+                        .iter()
+                        .map(Fragment::to_string)
+                        .filter(|printed| !printed.is_empty())
+                )
+            ),
             Expression::Record { fields, .. } => write!(
                 formatter,
                 "(%record{})",
@@ -177,12 +188,17 @@ impl fmt::Display for TypeSyntax {
     }
 }
 
+/// A fragment as the kernel form that reads back as it in the kernel's starting scope.  A macro
+/// definition is a step and the hidden function that the expander binds after it, which reads
+/// back as one `(%macro name function)` with the function in kernel terms, so the step prints
+/// as nothing and the function as that form.
 impl fmt::Display for Fragment {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Fragment::Define { name, value, .. } => {
-                write!(formatter, "(%define {} {value})", name.name)
-            }
+            Fragment::Define { name, value, .. } => match macro_of_function(&name.name) {
+                Some(macro_name) => write!(formatter, "(%macro {macro_name} {value})"),
+                None => write!(formatter, "(%define {} {value})", name.name),
+            },
             Fragment::Signature {
                 name, annotation, ..
             } => write!(formatter, "(%signature {} {annotation})", name.name),
@@ -207,7 +223,10 @@ impl fmt::Display for Fragment {
                     }
                 }))
             ),
-            Fragment::Step { syntax, .. } => write!(formatter, "{syntax}"),
+            Fragment::Step { form, .. } if &**form == KernelForm::Macro.name() => Ok(()),
+            Fragment::Step { syntax, kernel, .. } => {
+                write!(formatter, "{}", kernel.as_ref().unwrap_or(syntax))
+            }
             Fragment::Module { name, path, .. } => {
                 write!(
                     formatter,

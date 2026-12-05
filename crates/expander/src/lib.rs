@@ -18,6 +18,7 @@ use meta_lisp_kernel::{
     Binding, BindingTable, Expression, KERNEL_MODULE, KernelType, ModuleId, Target, TypeTarget,
     kernel_values,
 };
+pub use meta_lisp_kernel::{is_macro_function, macro_function_name};
 use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol, Syntax};
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +51,12 @@ pub trait ModuleLoader: Sync {
     /// printers know how to print.
     fn is_bundled(&self, _module: &ModuleId) -> bool {
         false
+    }
+
+    /// The path that an import in `importer` names `module` by, for a module that the importer
+    /// reaches through a name its starting scope binds, which `mlisp expand` prints as an import.
+    fn import_path(&self, module: &ModuleId, _importer: &ModuleId) -> Symbol {
+        module.clone()
     }
 }
 
@@ -336,18 +343,6 @@ impl State {
         }
     }
 }
-
-/// The name of the hidden function that a macro definition binds, which runs the macro.
-pub fn macro_function_name(macro_name: &str) -> String {
-    format!("{MACRO_FUNCTION}{macro_name}")
-}
-
-/// Whether a definition is the hidden function of a macro, which only the expander calls.
-pub fn is_macro_function(name: &str) -> bool {
-    name.starts_with(MACRO_FUNCTION)
-}
-
-const MACRO_FUNCTION: &str = "%macro:";
 
 /// The module that kernel names come from, which `import "kernel"` returns.
 pub fn kernel_exports() -> ModuleExports {

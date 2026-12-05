@@ -20,33 +20,20 @@ use meta_lisp_reader::{check_lossless, comments, tokens};
 
 use super::*;
 
-/// A macro definition prints as its `%macro` step, the form as it was written, and then as the
-/// hidden function that runs the macro, `%macro:name`.  The form can hold its body on lines of
-/// its own as `(%block at n)`, which nothing reads, and parentheses around one item that the
-/// reader drops, and reading the step again defines the hidden function a second time.
-const MACRO_STEP: &str = "a macro definition prints as the form it was written with";
-
-/// An `%open` step prints the form as it was written, with the standard surface's `import` or
-/// a module of the prelude such as `Float`, which the kernel's starting scope does not bind.
-const OPEN_STEP: &str = "an open prints with names that only the prelude binds";
+/// A quoted block of two lines is the tree `(%let ((line)) last)`, whose group of lines before
+/// the last is a group of one item that is itself a group.  The kernel's reader reads
+/// parentheses around one group as that group, so no kernel text gives that tree back, and the
+/// quotation reads back as `(%let (line) last)`, which expands to the same terms but is another
+/// tree.
+const QUOTED_BLOCK: &str =
+    "a quoted block of two lines holds a group that kernel text cannot write";
 
 /// The files whose expansion does not read back to the same kernel terms, by their path under
 /// `tests/`, with the reason.  The test fails when one of them reads back, so the list only
 /// shrinks.
-const UNREADABLE: [(&str, &str); 13] = [
-    ("macros/debug/debugging.mlisp", MACRO_STEP),
-    ("macros/debug/main.mlisp", OPEN_STEP),
-    ("macros/features/forms.mlisp", MACRO_STEP),
-    ("macros/features/main.mlisp", OPEN_STEP),
-    ("macros/hygiene/logic.mlisp", MACRO_STEP),
-    ("macros/hygiene/main.mlisp", OPEN_STEP),
-    ("macros/lisp-quotes/main.mlisp", OPEN_STEP),
-    ("macros/lisp-quotes/quoting.mlisp", MACRO_STEP),
-    ("macros/runaway/loops.mlisp", MACRO_STEP),
-    ("macros/runaway-steps/spinning.mlisp", MACRO_STEP),
-    ("modules/fixity-conflict/main.mlisp", OPEN_STEP),
-    ("modules/hidden-helper/main.mlisp", OPEN_STEP),
-    ("modules/local-open.mlisp", OPEN_STEP),
+const UNREADABLE: [(&str, &str); 2] = [
+    ("macros/features/forms.mlisp", QUOTED_BLOCK),
+    ("macros/hygiene/logic.mlisp", QUOTED_BLOCK),
 ];
 
 /// Every source file under a directory and the directories in it, in a stable order.
