@@ -616,7 +616,7 @@ module-level part of its binding table, hidden names included, and an importer's
 table is the union of the tables it loads, so a name introduced by an imported
 template resolves in the defining module, even to a helper that module hides.
 
-`CompilerOptions` carries the expansion limits from the manifest: the depth of
+The manifest's `ExpansionLimits` carry the expansion limits: the depth of
 one expansion chain (default 1,000) and the evaluator steps of one transformer
 run (default 100,000,000), as [macros](macros.md) defines them under the
 manifest's `[expansion]` table.  Both count work, never time, and exceeding one
@@ -1667,10 +1667,11 @@ Bindings are immutable, and a method that produces a changed value returns a new
 `Self` built with struct update syntax.  A local `let mut` is acceptable inside
 a contained expression when an API requires it (the `ena` table, the machine
 loop), and no public function takes `&mut self`.  Each stage returns its
-diagnostics as values next to its result, and side effects happen only in
-`ProjectSnapshot::load` and `Outcome::save`.  Configuration types use
-hand-written builders whose setters take `self` and return `Self` and that end
-in a method producing the configured thing.  Names are spelled out
+diagnostics as values next to its result, and side effects happen only in the
+`command-line` crate, which writes every file, and in the readers of source text
+and cache files that it and the language server give the driver.  Types that are
+built up step by step, such as `Diagnostic` and `Session`, use hand-written
+setters that take `self` and return `Self`.  Names are spelled out
 (`Expression`, `Environment`, `Identifier`, `Configuration`).  Short label
 comments omit the leading article, start with a capital and have no final
 period; doc comments are full sentences with two spaces after each full stop.
@@ -1678,49 +1679,38 @@ Code and comments use no dashes other than hyphens and no emojis.  Every crate
 except `runtime` sets `unsafe_code = "forbid"` through the workspace lint table.
 
 ```rust
-/// Settings that choose the prelude and bound the work one compilation may do.  The
-/// command-line crate builds them from the manifest and the flags, and tests build them
-/// directly.
-#[derive(Clone, Debug)]
-pub struct CompilerOptions {
-    prelude: PreludeChoice,
-    expansion_depth_limit: usize,
-    warnings_as_errors: bool,
-}
-
-impl CompilerOptions {
-    pub fn new() -> Self {
+impl Diagnostic {
+    pub fn at(self, span: Span) -> Self {
         Self {
-            prelude: PreludeChoice::Standard,
-            expansion_depth_limit: 1000,
-            warnings_as_errors: false,
+            span: Some(span),
+            ..self
         }
     }
 
-    pub fn prelude(self, prelude: PreludeChoice) -> Self {
-        Self { prelude, ..self }
+    pub fn with_note(self, note: impl Into<String>) -> Self {
+        Self {
+            notes: self.notes.into_iter().chain([note.into()]).collect(),
+            ..self
+        }
     }
 
-    pub fn expansion_depth_limit(self, expansion_depth_limit: usize) -> Self {
-        Self { expansion_depth_limit, ..self }
-    }
-
-    pub fn warnings_as_errors(self, warnings_as_errors: bool) -> Self {
-        Self { warnings_as_errors, ..self }
-    }
-
-    /// Finishes the configuration and returns a compiler that uses it.
-    pub fn compiler(self) -> Compiler {
-        Compiler::new(self)
+    pub fn with_hint(self, hint: impl Into<String>) -> Self {
+        Self {
+            hint: Some(hint.into()),
+            ..self
+        }
     }
 }
 
-// Kernel-only test setup
-let outcome = CompilerOptions::new()
-    .prelude(PreludeChoice::None)
-    .expansion_depth_limit(64)
-    .compiler()
-    .check(&snapshot);
+// Error of `mlisp run` without a file when the manifest names no `main`
+Diagnostic::error(
+    "missing-main",
+    "no file was given and the manifest names no `main`",
+)
+.with_hint(
+    "give the program's file, or name it with `main` in the \
+     `[package]` table of mlisp.toml",
+)
 ```
 
 Iterator chains carry most of the logic in the checking stages, as in the
