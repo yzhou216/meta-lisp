@@ -1266,14 +1266,14 @@ Only `mlisp run` falls back on the manifest: without a file it runs the file
 that the manifest's `main` names.  A command finds `mlisp.toml` by searching
 upward from the directory of the first file it is given, or from the current
 directory when it is given none, and the language server does so for each
-document.  Without a manifest it uses `prelude = "standard"`.  Every command
-prints errors and warnings on standard error, drawn graphically or narrated in
-plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses.  The exit
-status is 0 on success, 1 when there are errors (or `format --check` finds a
-file that is not formatted), 2 when evaluation aborts or the command line cannot
-be parsed, and 3 when the tool itself fails, for example on an unreadable file.
-`mlisp check` ends with the status of the first file, in the order given, that
-has an error.
+document.  Without a manifest it uses `prelude = "standard"`.  Every command but
+`language-server` draws its diagnostics on standard error, graphically or
+narrated in plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses.
+The exit status is 0 on success, 1 when there are errors (or `format --check`
+finds a file that is not formatted), 2 when evaluation aborts or the command
+line cannot be parsed, and 3 when the tool itself fails, for example on an
+unreadable file.  `mlisp check` ends with the status of the first file, in the
+order given, that has an error.
 
 The driver works through a `Session`, which holds the project's root, its parsed
 manifest and every module compiled so far.  It reads source text through the
@@ -1491,7 +1491,7 @@ checks that each prints the same output, exits with the same status and leaves
 no object alive, and everywhere it checks that every program that reads is
 formatted.  Smaller snapshots hold the decision trees of a few matches in
 `crates/lowering`, and the LLVM IR and the explicitly typed terms of a few small
-programs in `crates/driver`. `cargo insta review` accepts changes.
+programs in `crates/driver`.  `cargo insta review` accepts changes.
 
 Two tests read the files under `tests/` back.
 `crates/driver/src/tests/expansions.rs` checks, for every file that expands,
