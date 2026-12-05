@@ -1984,11 +1984,11 @@ impl Module<'_> {
             )),
             SyntaxKind::Block(block) if block.group => {
                 let read = self.read_group(block, &syntax.scopes, &state.notation)?;
-                let state = state.with_reading(Some(Span::new(
-                    block.source.clone(),
-                    block.start,
-                    block.end,
-                )));
+                let stretch = Span::new(block.source.clone(), block.start, block.end);
+                let uses = program_rule_uses(&read, &state);
+                let state = state
+                    .with_reading(Some(stretch.clone()))
+                    .with_rule_uses(Some(&stretch), uses);
                 self.expression(&read, state, path)
             }
             SyntaxKind::Block(block) => {
