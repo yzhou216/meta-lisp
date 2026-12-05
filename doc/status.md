@@ -164,15 +164,11 @@ in `crates/driver/tests/documentation/known-failures.txt`.
 crates spells a name that the library exports, except those its allow list
 names with a reason.
 
-The six known failures are departures that this page lists.  Four examples of
+The five known failures are departures that this page lists.  Four examples of
 [types](types.md#version-1) and [modules](modules.md#a-complete-example) need
 type members, which are [not started](#not-started), and one example of
 [types](types.md#functions-with-lazy-parameters-as-values) fails with the
 shorter error that [types and evaluation](#types-and-evaluation) describes.  The
-sixth, the `where` example of [notation](notation.md#examples), uses the
-kernel's `%let` in a program's own template, where
-[kernel](kernel.md#the-preludes-starting-scope) binds kernel forms only in the
-prelude's starting scope and through `import "kernel"`, as the code does.  The
 examples of `open M only name ...` are fragments, since they open a module that
 the documents do not show, and the form is not implemented (see
 [modules](#modules)).

@@ -440,12 +440,13 @@ before the call, and `safeDivide 1 0` would abort on `1 / 0`
 ([types](types.md)).  Level 1 is shared with `infix left 1 _▷_`, so
 `ready ? f : g ▷ h` is an error until parentheses are added.
 
-A `where` rule puts bindings after the expression that uses them.  The prelude
-defines it in one line, with a template that uses the kernel's `%let`, and the
-two definitions after it use it:
+A `where` rule puts bindings after the expression that uses them.  It takes one
+line, with a template that builds the shared form `Form.where`, as the prelude's
+own rule does, and the two definitions after it use it:
 
+<!-- example: value (25, 2) -->
 ```haskell
-syntax expression body:expression "where" definitions:bindings = %let (definitions) body
+syntax expression body:expression "where" definitions:bindings = Form.where body definitions
 
 sumOfSquares a b = square a + square b
   where square x = x * x
@@ -454,6 +455,8 @@ average numbers = total / size
   where
     total = sum numbers
     size = length numbers
+
+main = (sumOfSquares 3 4, average [1, 2, 3])
 ```
 
 The rule is postfix at level 0, so its first hole takes the whole expression
