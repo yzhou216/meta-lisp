@@ -1264,35 +1264,6 @@ and a variadic `->`.
   A `prelude` key at the top level is read as well, and wins over the one in
   `[package]`.
 
-### Command line
-
-[Implementation](implementation.md#driver-and-the-mlisp-tool) lists the commands
-of `mlisp` in a table, which the tool follows with these differences.
-
-- **More commands.** `mlisp types` prints the type scheme of each field of a
-  file's record, and `mlisp language-server` serves an editor (see
-  [language server](#language-server)); the table has neither.
-- **Files are required.** `mlisp build` takes a file, where the table has
-  `mlisp build [file]`, and `mlisp check` and `mlisp format` take at least one,
-  where the table has `[files]`.  Only `mlisp run` falls back on the manifest's
-  `main`.
-- **Fewer options.** `mlisp expand` has no `--scopes`, which
-  [risks and mitigations](implementation.md#risks-and-mitigations) also names
-  for debugging hygiene.  `mlisp convert` takes `--to lisp` or
-  `--to standard`, not the path of a prelude, and prints to standard output,
-  without `--output`.
-- **Formatting prints by default.** `mlisp format` prints each file formatted,
-  rewrites the files with `--write`, and with `--check` reports each file that
-  is not formatted as an error.  The table has it rewrite the files, and
-  `--check` only list the files that would change.
-- **The manifest is found from the files.** A command looks for `mlisp.toml`
-  from the directory of the first file it is given, and from the current
-  directory only when it is given none, where the design searches upward from
-  the current directory.
-- **Exit status 2 for a bad command line.** The tool ends with status 2 when it
-  cannot parse its command line, as programs built with clap do, where the
-  design gives that status only to an aborted evaluation.
-
 ### Diagnostics
 
 - **One span per diagnostic.** A diagnostic has at most one span, which the
@@ -1580,6 +1551,9 @@ query framework and parses nothing incrementally.
   table of [modules](modules.md#the-manifest), and the Git dependencies that
   [implementation](implementation.md#driver-and-the-mlisp-tool) checks out under
   `build/dependencies/` (see [manifest](#manifest)).
+- `mlisp expand --scopes`, which
+  [implementation](implementation.md#driver-and-the-mlisp-tool) plans for
+  debugging hygiene.
 - A language server that reads and checks only what an edit changes, which
   [open questions](open-questions.md#language-server) asks about (see
   [language server](#language-server)).

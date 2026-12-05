@@ -1237,18 +1237,27 @@ cannot be written, as in a read-only source tree, is skipped without an error.
 
 | Command | Does | Writes |
 |---|---|---|
-| `mlisp run [file]` | Checks the program, evaluates the module, prints `main` | Cache, standard output |
-| `mlisp build [file]` | Checks the program and compiles it through LLVM into a native executable | Cache, `.ll` and object files under `build/`, the executable |
-| `mlisp check [files]` | Reads, expands, resolves, infers and checks patterns in every module | Cache, diagnostics |
-| `mlisp expand <file>` | Prints kernel terms as raw kernel s-expressions; `--scopes` adds scope sets; `--typed` prints the explicitly typed terms that inference produces, for certificate checking; `--library <name>` expands a module of the bundled library instead of a file | Standard output |
-| `mlisp format [files]` | Reprints files in their own surface; `--check` only lists files that would change | Source files |
-| `mlisp convert --to <surface> <file>` | Prints a file in another surface (`lisp`, `standard` or a path) | Standard output, or `--output` |
+| `mlisp run [file]` | Compiles the program, evaluates it and prints its `main` field, or its whole value when it has no such field | Cache, standard output |
+| `mlisp check <file>...` | Compiles and evaluates each file as `run` does, in parallel, and prints only errors and warnings | Cache |
+| `mlisp types <file>` | Compiles the file as `run` does and prints each field of its record with its type scheme | Cache, standard output |
+| `mlisp expand <file>` | Prints kernel terms as raw kernel s-expressions; `--typed` prints the explicitly typed terms that inference produces, for certificate checking; `--library <module>` expands a module of the bundled library instead of a file; `--scopes`, which is not built yet, is to add scope sets | Cache, standard output |
+| `mlisp convert --to <surface> <file>` | Prints a file in the other surface, `standard` or `lisp` | Cache, standard output |
+| `mlisp format <file>...` | Prints files formatted in the surface of their package's prelude; `--write` rewrites each file that is not formatted, and `--check` reports each one as an error | Cache, standard output, or the files with `--write` |
+| `mlisp build <file>` | Compiles the program through LLVM into a native executable; `--output` names the executable, and `--emit-llvm` writes the main module's IR instead | Cache, `.ll` and object files under `build/`, the executable |
+| `mlisp language-server` | Serves an editor through the Language Server Protocol on standard input and output | Messages on standard output |
 
-`mlisp run` without a file runs the manifest's `package.main`.  The tool finds
-`mlisp.toml` by searching upward from the current directory and uses
-`prelude = "standard"` when there is none.  The exit status is 0 on success, 1
-when there are errors (or `format --check` finds changes), 2 when evaluation
-aborts, and 3 when the tool itself fails, for example on an unreadable file.
+Only `mlisp run` falls back on the manifest: without a file it runs the file
+that the manifest's `main` names.  A command finds `mlisp.toml` by searching
+upward from the directory of the first file it is given, or from the current
+directory when it is given none, and the language server does so for each
+document.  Without a manifest it uses `prelude = "standard"`.  Every command
+prints errors and warnings on standard error, drawn graphically or narrated in
+plain sentences, as `--diagnostics` or `MLISP_DIAGNOSTICS` chooses.  The exit
+status is 0 on success, 1 when there are errors (or `format --check` finds a
+file that is not formatted), 2 when evaluation aborts or the command line cannot
+be parsed, and 3 when the tool itself fails, for example on an unreadable file.
+`mlisp check` ends with the status of the first file, in the order given, that
+has an error.
 
 The driver works on a `ProjectSnapshot`: the parsed manifest, the text of every
 `.mlisp` file in the package's source directories and in its dependencies, the
@@ -1304,7 +1313,7 @@ strict formulation of Lindig's "Strictly Pretty", which suits a strict host
 language: text, line breaks that may flatten, hard line breaks, nesting and
 groups, as immutable `Rc` documents.  Blocks print with hard line breaks at the
 block's indentation, so the reader's layout rules recover the same structure.
-The default width is 100 columns, set by `--width`.
+The width is 96 columns, and no option changes it.
 
 Comments print where they are attached, with the comment marker of the target
 scope at that point, so `-- note` becomes `; note` in the Lisp surface.  Runs of
@@ -1776,7 +1785,7 @@ JIT, debug information, parallel compilation, and the language server.
 |---|---|
 | Parsing with scoped notation is slow, since every binding line can change the rule tables | Persistent `imbl` maps make a new scope cost a few allocations; rule tries are built once per scope change; tokens are never lexed twice; `criterion` benchmarks of reading and checking |
 | Mixfix parse errors are hard to explain, as Agda's experience shows | Errors name the rule, its fixity and where it entered scope; expected-token sets come from the rule trie; recovery stays inside one line or group; golden tests cover the messages |
-| Hygiene is subtle, especially for recursive blocks and imported templates | Implement Flatt's model as published before optimizing; port applicable cases from Racket's hygiene tests; `mlisp expand --scopes` shows scope sets for debugging |
+| Hygiene is subtle, especially for recursive blocks and imported templates | Implement Flatt's model as published before optimizing; port applicable cases from Racket's hygiene tests; a planned `mlisp expand --scopes` is to show scope sets for debugging |
 | Rows, levels and equality flags interact inside one unifier | Keep row rewriting in one module with its own property tests; compare inferred schemes with annotated variants to check principality; equality flags touch rows only by propagation |
 | Formatting and conversion need the full front end, because notation and constructor arity depend on imports | The interface cache makes imports cheap; macros are pure, so running them while formatting is safe; a file whose imports fail is left unchanged, with a diagnostic |
 | Imports are found during reading, which limits parallel compilation | The cache records each module's imports; a later build compiles stale modules from that record in parallel and falls back to discovery for changed files |
