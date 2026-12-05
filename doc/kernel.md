@@ -508,6 +508,11 @@ Form names are resolved by scope like any other name, so a scope that binds its
 own `%define` has shadowed the form.  The names of forms other than the
 primitives cannot be used as values; `f = %lambda` is an error.
 
+While mixfix is on, as it is in the prelude's starting scope, parentheses around
+a single item that is itself a group only group it: `((f x))` reads as the tree
+`(f x)`.  Parentheses around a lone name or literal make a group of one, so
+`(x)` stays a group.  With mixfix off, every pair of parentheses makes a group.
+
 Each form receives its operands as trees and reads them according to its shape:
 as expressions, patterns, types or names.  The patterns of a `%clause` are read
 as patterns even when a surface first parsed them as an expression.
@@ -526,6 +531,15 @@ primitives.  [Types](types.md) gives the typing rule for every form below.
 (%clause (pattern ...) body)
 (%clause (pattern ...) (%when expression pattern) body)
 ```
+
+The group after `%clause` is a list of patterns, which the kernel splits by
+constructor arity as [patterns](#patterns) describes, so
+`(%clause (More head tail) body)` has the one pattern `More head tail` when
+`More` is a constructor with two fields, and
+`(%clause ((More head tail) count) body)` has two patterns.  By the rule for
+parentheses above, `(%clause ((More head tail)) body)` reads as the first of
+these, and `mlisp expand` prints a clause whose one pattern is a constructor
+with fields that way.  A list led by `%as` or `%or` is that one pattern.
 
 A `%lambda` has one or more clauses, and every clause has the same number of
 patterns, at least one.  That number is the function's arity, and the function
@@ -741,6 +755,13 @@ constructor has fields.  A variable may appear only once in the patterns and
 guard of one clause.  Every alternative of a `%or` binds the same variables at
 the same types.
 
+A list of patterns, such as the patterns of a clause, is split by constructor
+arity: a name that resolves to a constructor with `n` fields takes the `n`
+patterns after it as its fields, and every other item is one pattern.  A group
+inside a pattern is split the same way and must give exactly one pattern, so
+`(Node left value right)` is one constructor pattern, while
+`(Node left value right extra)` is the error `not-a-pattern`.
+
 ### Types
 
 | Type | Kernel spelling |
@@ -878,12 +899,12 @@ integers from 1 to 10, using integer division:
 (%define sum
   (%lambda
     (%clause (Done) 0)
-    (%clause ((More head tail)) (%integer.add head (sum tail)))))
+    (%clause (More head tail) (%integer.add head (sum tail)))))
 
 (%define count
   (%lambda
     (%clause (Done) 0)
-    (%clause ((More _ tail)) (%integer.add 1 (count tail)))))
+    (%clause (More _ tail) (%integer.add 1 (count tail)))))
 
 ; The integers from low to high, inclusive.
 (%define range
