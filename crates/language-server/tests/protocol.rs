@@ -470,6 +470,26 @@ fn hover_shows_the_type_of_a_definition() {
 }
 
 #[test]
+fn hover_names_row_variables_apart_from_type_variables() {
+    let mut editor = Editor::start();
+    editor.initialize();
+    let uri = document("rows", "main.mlisp");
+    editor.open(
+        &uri,
+        1,
+        "pick first second = (first.x, second.y)\n\nmain = pick { x = 1 } { y = True }\n",
+    );
+    assert_eq!(editor.diagnostics(&uri, 1), Vec::<Value>::new());
+    let hover = editor.at("textDocument/hover", &uri, 0, 2);
+    let shown = hover["contents"]["value"].as_str().unwrap_or_default();
+    assert!(
+        shown.contains("pick : { x : a | rest } → { y : b | rest2 } → (a, b)"),
+        "{hover}"
+    );
+    editor.shut_down().expect("the server exits cleanly");
+}
+
+#[test]
 fn formatting_rewrites_the_document_as_mlisp_format_does() {
     let mut editor = Editor::start();
     editor.initialize();

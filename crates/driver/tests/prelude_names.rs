@@ -196,6 +196,12 @@ const ALLOWED: &[Allowed] = &[
                  with the standard prelude's names",
     },
     Allowed {
+        literals: &["rest"],
+        place: Some("types"),
+        reason: "how mlisp types and type errors name row variables, as doc/types.md names \
+                 them in printed types",
+    },
+    Allowed {
         literals: &["Nil"],
         place: Some("patterns"),
         reason: "how a missing case writes the kernel's empty list",

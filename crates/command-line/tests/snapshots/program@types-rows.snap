@@ -5,7 +5,9 @@ input_file: tests/types/rows.mlisp
 ---
 status: Some(0)
 stdout:
-("Hello, Dr. Hopper!", "Hello, Ada!")
+(("Hello, Dr. Hopper!", "Hello, Ada!"), 3)
 types:
-greet : { formal : Boolean, name : String | a } → String
-main : (String, String)
+distance : { x : Integer | rest } → { x : Integer | rest2 } → Integer
+greet : { formal : Boolean, name : String | rest } → String
+greetings : (String, String)
+main : ((String, String), Integer)

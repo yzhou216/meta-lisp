@@ -8,5 +8,11 @@ greet person =
   title = if person.formal then "Dr. " else ""
   "Hello, " ⧺ title ⧺ person.name ⧺ "!"
 
-main =
+-- `distance` reads a field of each of two records, so the records have a row variable each, and
+-- the scheme names them `rest` and `rest2`.
+distance start finish = finish.x - start.x
+
+greetings =
   (greet { formal = True, name = "Hopper" }, greet { formal = False, name = "Ada", born = 1815 })
+
+main = (greetings, distance { x = 1 } { x = 4, y = 2 })

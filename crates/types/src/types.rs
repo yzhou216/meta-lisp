@@ -181,7 +181,9 @@ fn renumbered(type_: &Type, numbers: &HashMap<TypeVariable, TypeVariable>) -> Ty
     }
 }
 
-/// Names for the variables of a type, in order of appearance, for printing.
+/// Names for the variables of a type, for printing.  Type variables are named `a`, `b`, `c` and
+/// so on, and row variables `rest`, `rest2`, `rest3` and so on, each in order of first
+/// appearance, as the design's section on type variables asks.
 struct Names(HashMap<TypeVariable, String>);
 
 impl Names {
@@ -189,13 +191,45 @@ impl Names {
         let order = types
             .iter()
             .fold(Vec::new(), |order, type_| appearances(type_, order));
+        let rows = types
+            .iter()
+            .fold(Vec::new(), |rows, type_| row_variables(type_, rows));
+        let (row_order, type_order): (Vec<_>, Vec<_>) = order
+            .into_iter()
+            .partition(|variable| rows.contains(variable));
         Self(
-            order
+            type_order
                 .into_iter()
                 .enumerate()
                 .map(|(index, variable)| (variable, variable_name(index)))
+                .chain(
+                    row_order
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, variable)| (variable, row_variable_name(index))),
+                )
                 .collect(),
         )
+    }
+}
+
+/// The variables that end the rows of a type added to `found`.  Inference keeps row variables
+/// apart from type variables, so a variable that ends a row never stands for a type.
+fn row_variables(type_: &Type, found: Vec<TypeVariable>) -> Vec<TypeVariable> {
+    match type_ {
+        Type::Variable(_) | Type::Rigid(_) => found,
+        Type::Constant(_, arguments) => arguments
+            .iter()
+            .fold(found, |found, argument| row_variables(argument, found)),
+        Type::Arrow(parameter, result) => row_variables(result, row_variables(parameter, found)),
+        Type::Lazy(inner) => row_variables(inner, found),
+        Type::Record(row) => row
+            .fields
+            .values()
+            .fold(found, |found, field| row_variables(field, found))
+            .into_iter()
+            .chain(row.rest)
+            .collect(),
     }
 }
 
@@ -234,6 +268,14 @@ fn variable_name(index: usize) -> String {
     match index / 26 {
         0 => letter.to_string(),
         round => format!("{letter}{round}"),
+    }
+}
+
+/// The name `rest` for the first row variable, then `rest2`, `rest3` and so on.
+fn row_variable_name(index: usize) -> String {
+    match index {
+        0 => "rest".to_owned(),
+        index => format!("rest{}", index + 1),
     }
 }
 
@@ -338,5 +380,54 @@ impl fmt::Display for Scheme {
         } else {
             write!(formatter, "Equatable {} => {body}", equality.join(" "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(label: &str, type_: Type) -> (Symbol, Type) {
+        (Symbol::from(label), type_)
+    }
+
+    #[test]
+    fn row_variables_are_named_apart_from_type_variables() {
+        let [first, second, row, other_row] = [0, 1, 2, 3].map(TypeVariable);
+        let relabel = Type::function(
+            [
+                Type::Variable(first),
+                Type::record([field("label", Type::Variable(second))], Some(row)),
+            ],
+            Type::record([field("label", Type::Variable(first))], Some(row)),
+        );
+        assert_eq!(
+            relabel.to_string(),
+            "a → { label : b | rest } → { label : a | rest }"
+        );
+        let both = Type::function(
+            [
+                Type::record([field("x", Type::Variable(second))], Some(other_row)),
+                Type::record([field("y", Type::Variable(first))], Some(row)),
+            ],
+            Type::Variable(first),
+        );
+        assert_eq!(both.to_string(), "{ x : a | rest } → { y : b | rest2 } → b");
+    }
+
+    #[test]
+    fn a_scheme_marks_its_equality_variables_by_their_printed_names() {
+        let [element, row] = [5, 4].map(TypeVariable);
+        let scheme = Scheme {
+            quantified: Arc::from([(element, true), (row, true)]),
+            body: Type::arrow(
+                Type::record([field("key", Type::Variable(element))], Some(row)),
+                Type::integer(),
+            ),
+        };
+        assert_eq!(
+            scheme.to_string(),
+            "Equatable a rest => { key : a | rest } → Integer"
+        );
     }
 }
