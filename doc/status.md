@@ -1416,19 +1416,6 @@ query framework and parses nothing incrementally.
 - **No syntax trees at run time.** Quotations and the primitives on trees abort
   with a message if a native program runs them; macros still run in the
   interpreter while compiling.
-- **The runtime library and `clang` are found when a program is built.**
-  [Implementation](implementation.md#runtime-library) has the driver embed the
-  compiled runtime archive, so that `mlisp build` needs only `clang`, and lets
-  the manifest or a flag name the `clang` to use.  `mlisp build` finds the
-  runtime library next to `mlisp`, in the `lib` directory beside it, or where
-  `MLISP_RUNTIME` says, and uses `clang` from the path unless `MLISP_CLANG`
-  names another; the Nix package installs the library in its `lib` directory
-  and sets `MLISP_CLANG`.  It links with `clang -lm -lpthread -ldl`, for the
-  GNU/Linux and macOS targets that
-  [implementation](implementation.md#symbols-and-separate-compilation) names.
-  The native tests run on AArch64 GNU/Linux and AArch64 Darwin as well as on
-  x86-64 GNU/Linux, and nothing records a run on x86-64 Darwin (see
-  [testing](#testing)).
 
 ### Kernel model
 

@@ -1012,9 +1012,10 @@ LLVM's optimizer, its code generator and the system linker in one step.
 Printing text keeps LLVM out of the compiler's own build: there is no C++
 toolchain to install, no binding crate tied to one LLVM release, and golden
 tests compare IR directly.  The IR uses only opaque pointers, so it needs LLVM
-17 or later, and the manifest or a flag can name the `clang` to use.  If compile
-time becomes a problem, or if macros should run as native code, `inkwell` can
-replace the printer behind the same interface.
+17 or later.  `mlisp build` runs the `clang` on the path, or the compiler that
+the environment variable `MLISP_CLANG` names.  If compile time becomes a
+problem, or if macros should run as native code, `inkwell` can replace the
+printer behind the same interface.
 
 ### Values
 
@@ -1086,10 +1087,14 @@ application, `%equal`, `%compare` and `%show` over the object layout, and
 `abort`.  Freeing uses an explicit work list, so dropping a long list does not
 recurse.  The runtime also provides the program's entry point, which runs the
 module initializers in import order and prints `main` in the main module's
-surface, as `mlisp run` does.  The driver embeds the compiled runtime archive
-the way it embeds `library/`, so `mlisp build` needs only `clang` on the
-machine.  `runtime` is the one crate allowed to use `unsafe`, and each `unsafe`
-block has a comment that says why it is sound.
+surface, as `mlisp run` does.  `mlisp build` finds the archive,
+`libmeta_lisp_runtime.a`, where the environment variable `MLISP_RUNTIME` says,
+or else next to the `mlisp` executable or in the `lib` directory beside the
+directory that holds it.  The Nix package installs the archive in its `lib`
+directory, and its wrapper sets `MLISP_CLANG` to the `clang` it was tested with
+unless the environment names another.  The objects and the archive are linked
+with `clang -lm -lpthread -ldl`.  `runtime` is the one crate allowed to use
+`unsafe`, and each `unsafe` block has a comment that says why it is sound.
 
 ### Symbols and separate compilation
 
