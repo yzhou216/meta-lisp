@@ -870,13 +870,6 @@ corpus test compares the abort messages of the native programs too.
   as [kernel](kernel.md#records) and
   [types](types.md#literals-projection-and-update) say, where
   [implementation](implementation.md#rows) lets an update change it.
-- **One constraint for equality and ordering.** A scheme writes `Equatable` for
-  a variable whose values are compared, for equality or for order, so
-  `largest first second = if first < second then second else first` is
-  `Equatable a ⇒ a → a → a`, where [types](types.md#equality-and-ordering)
-  writes `Comparable a ⇒ a → a → a`.  Both constraints admit the same types in
-  version 1, and [implementation](implementation.md#equality-constraints) keeps
-  one flag for both, so the checker does not know which one a variable needs.
 - **Types print in the notation of the standard surface.** `mlisp types`,
   diagnostics and hover write `Integer → Boolean` in a file of the Lisp surface
   too, where [types](types.md#type-error-messages) writes `(→ Integer Boolean)`

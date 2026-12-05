@@ -481,7 +481,7 @@ returned, stored and chosen at run time:
 ```haskell
 ascending = { before = _<_, name = "ascending" }
 descending = { before = _>_, name = "descending" }
--- Both : Comparable a ⇒ { before : a → a → Boolean, name : String }
+-- Both : Equatable a ⇒ { before : a → a → Boolean, name : String }
 
 order newestFirst = if newestFirst then descending else ascending
 ```

@@ -22,7 +22,7 @@ informally that each feature keeps it.  The parts are:
 - Hindley-Milner inference with let-polymorphism and no value restriction
 - algebraic data types with parameters, mixfix constructors and aliases
 - structural records with row polymorphism, using Leijen's scoped labels
-- built-in equality and ordering constraints in the style of Standard ML
+- a built-in constraint for equality and ordering in the style of Standard ML
   equality types
 - `Lazy` parameters, elaborated by bidirectional checking against known types
 - exhaustiveness and redundancy checking for every match
@@ -412,24 +412,23 @@ writes the same operations as `(record (name "Ada") (age 36))` and
 
 ## Equality and ordering
 
-Until overloading is decided, equality and ordering use two built-in constraints
+Until overloading is decided, equality and ordering use one built-in constraint
 in the style of Standard ML equality types. `Equatable a` says values of type
-`a` can be compared for equality, and `Comparable a` says they can be ordered.
+`a` can be compared, both for equality and for order.
 
 <!-- example: skip -->
 ```haskell
 _==_ : Equatable a ⇒ a → a → Boolean
 _≠_ : Equatable a ⇒ a → a → Boolean
-_<_  : Comparable a ⇒ a → a → Boolean
+_<_ : Equatable a ⇒ a → a → Boolean
 ```
 
 `_≤_`, `_>_` and `_≥_` have the type of `_<_`.  The prelude defines them with
 the kernel's structural `%equal` and `%compare` (see [kernel](kernel.md)), whose
-types carry the constraints, and binds `Equatable` and `Comparable` to the
-kernel's two built-in constraints.  In version 1 both constraints admit the same
-types:
+types carry the constraint, and binds `Equatable` to the kernel's built-in
+constraint.  These types admit it:
 
-| Type | Admits `Equatable` and `Comparable` |
+| Type | Admits `Equatable` |
 |---|---|
 | `Integer`, `Float`, `String`, `{}` | Always |
 | Data type, such as `List a` or `Tree a` | When every constructor field does, given that its parameters do |
@@ -443,7 +442,7 @@ types:
 Admission for a recursive data type is a fixed point over its definition, so
 `List (Integer → Integer)` does not admit equality and `List String` does.  A
 phantom parameter does not matter: `type Tagged tag = | Tagged Integer` always
-admits both.  An abstract type never admits either constraint, because
+admits it.  An abstract type never admits the constraint, because
 structural comparison would expose its representation: two sets built in
 different orders could hold the same elements in trees of different shapes.  A
 module that wants its abstract type compared exports a function such as `equal`.
@@ -463,18 +462,21 @@ member x list = match list
 -- member : Equatable a ⇒ a → List a → Boolean
 
 largest first second = if first < second then second else first
--- largest : Comparable a ⇒ a → a → a
+-- largest : Equatable a ⇒ a → a → a
 ```
 
-`Comparable a` implies `Equatable a`, so a type that needs both prints only
-`Comparable`.  A constraint on a concrete type is checked as soon as the type is
-known.  A constraint on a type variable stays with the variable, is generalized
-with it, and is checked again at each instantiation.  A constraint on a row
-variable means every field of that row admits it.  A constraint on a variable
-that occurs nowhere else in the type is dropped: `[] == []` is `True` for every
-element type, and the comparison needs no evidence at run time, so nothing
-depends on which type it is.  A signature has to state the constraints its
-definition needs; for `contains : a → List a → Boolean` defined as
+Ordering admits exactly the types that equality admits, so a variable whose
+values are ordered carries the same constraint as one whose values are only
+compared for equality.  A scheme with several constrained variables names them
+after one `Equatable`, as in `Equatable a b ⇒ a → a → b → b → Boolean`.  A
+constraint on a concrete type is checked as soon as the type is known.  A
+constraint on a type variable stays with the variable, is generalized with it,
+and is checked again at each instantiation.  A constraint on a row variable
+means every field of that row admits it.  A constraint on a variable that occurs
+nowhere else in the type is dropped: `[] == []` is `True` for every element
+type, and the comparison needs no evidence at run time, so nothing depends on
+which type it is.  A signature has to state the constraints its definition
+needs; for `contains : a → List a → Boolean` defined as
 `contains x list = member x list`, the error says that `contains` compares
 values of type `a` and suggests
 `contains : Equatable a ⇒ a → List a → Boolean`.
@@ -1100,16 +1102,16 @@ notation.
 ## Overloading
 
 Overloading is deferred, and two interim mechanisms cover the common cases.  The
-`Equatable` and `Comparable` constraints give `_==_` and `_<_` one polymorphic
-type over all function-free types.  Arithmetic on floats uses separate operators
-from the module `Float`, which a program brings in with `open Float` in a block
-or `Float.(...)` for one expression.  That is shadowing in a scope, so `_+_`
-means integer addition outside it and float addition inside.  Literals have
-fixed types, `42` is an `Integer` and `3.14` is a `Float`, and programs convert
+`Equatable` constraint gives `_==_` and `_<_` one polymorphic type each over all
+function-free types.  Arithmetic on floats uses separate operators from the
+module `Float`, which a program brings in with `open Float` in a block or
+`Float.(...)` for one expression.  That is shadowing in a scope, so `_+_` means
+integer addition outside it and float addition inside.  Literals have fixed
+types, `42` is an `Integer` and `3.14` is a `Float`, and programs convert
 between them with explicit functions from `Float`.
 
-Type classes, as in Haskell, would make `Equatable` and `Comparable` classes
-with instances derived for function-free types, and would let `_+_` have a type
+Type classes, as in Haskell, would make equality and ordering classes with
+instances derived for function-free types, and would let `_+_` have a type
 like `Number a ⇒ a → a → a`.  Abstract types could provide their own
 instances, so a set could be compared as a set.  The costs are global instances
 in a language where every other binding is scoped and overridable, the coherence
@@ -1129,8 +1131,8 @@ behind them than type classes.
 Either choice needs new kernel forms for declaring and resolving constraints,
 and growing the kernel list counts as changing the [goals](goals.md).  Whatever
 is chosen must keep every version 1 program meaning what it meant: code written
-against `Equatable` and `Comparable` keeps its types, and `open Float` keeps
-working because it is only shadowing.
+against `Equatable` keeps its types, and `open Float` keeps working because it
+is only shadowing.
 
 ## Type error messages
 
@@ -1186,8 +1188,8 @@ keep both properties:
   finds its field, because the record's type must contain the field for the
   program to check.
 - `%equal` and `%compare` are defined on every value of every type that admits
-  the constraints.  The constraints exclude function types, the only values on
-  which structural comparison is undefined, and they exclude abstract types to
+  the constraint.  The constraint excludes function types, the only values on
+  which structural comparison is undefined, and it excludes abstract types to
   protect abstraction.
 - The `Lazy` elaboration keeps an invariant: at run time a value of type
   `Lazy t` is always a thunk of a `t`, and a value of any other type is never a
