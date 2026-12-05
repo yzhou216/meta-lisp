@@ -1006,11 +1006,9 @@ corpus test compares the abort messages of the native programs too.
   constructor has no span, so `location` aborts on it, and `mlisp convert` does
   not list the macro calls that use `location`.  Native code aborts on
   `%location` as on the other primitives on trees.
-- **`Syntax.render` does not read fixities.** It writes an operator in an open
-  first or last hole of another operator in parentheses, so `(1 + 2) * 3 :: [4]`
-  renders as `((1 + 2) * 3) :: [4]`; the text reads back as the same tree under
-  any fixities. `show` of a tree still prints its kernel form, for example
-  `(_+_ x 1)`, and `Syntax.renderLisp` does not exist.
+- **No `Syntax.renderLisp`.** [Macros](macros.md#helper-functions) describes a
+  `Syntax.renderLisp` that writes the Lisp surface, which does not exist.
+  `show` of a tree prints its kernel form, for example `(_+_ x 1)`.
 - **Quoted blocks.** `quote` takes a block.  Its lines are read when the quote
   is expanded, so that the unquotes in them can be found, and every line is read
   with the notation at the start of the block.

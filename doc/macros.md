@@ -105,9 +105,15 @@ without losing its span.
 
 `Syntax.render` always prints a tree in the standard surface, with normalized
 spacing and without comments, so `1  +  2  -- sum` renders as `1 + 2`, and the
-Lisp-surface `(+ 1 2)` renders as `1 + 2` too.  `Syntax.renderLisp` prints the
-Lisp surface.  Neither depends on the surface the source was written in, so a
-program means the same thing in every surface, as [goals](goals.md) requires.
+Lisp-surface `(_+_ 1 2)` renders as `1 + 2` too.  The Lisp-surface `(+ 1 2)`
+renders as `+ 1 2`, since its tree is a call of the macro `+`, which the
+standard surface writes as an application.  The text does not depend on the
+fixities in scope: an operator in the first or last hole of another operator is
+written in parentheses, so the tree of `1 + 2 * 3` renders as `1 + (2 * 3)`, and
+the text reads back as the same tree under any fixities.  `Syntax.renderLisp`
+prints the Lisp surface.  Neither depends on the surface the source was written
+in, only on the tree, so a program means the same thing in every surface, as
+[goals](goals.md) requires.
 `Syntax.location` uses paths relative to the project root, so its result is the
 same on every machine that builds the project.
 
@@ -594,8 +600,13 @@ written in the Lisp surface uses the short quote spellings and the variadic
   '(⧺ ,(Syntax.text (Syntax.render expression)) " = " (show ,expression)))
 ```
 
-Called from a Lisp-surface module, `(debug (+ 1 2))` evaluates to
-`"(+ 1 2) = 3"`.
+Called from a Lisp-surface module, `(debug (_+_ 1 2))` evaluates to
+`"1 + 2 = 3"`, as the standard-surface call does.  `(debug (+ 1 2))` evaluates
+to `"+ 1 2 = 3"`: its argument is a call of the variadic `+`, which `debug`
+receives unexpanded, and `Syntax.render` writes it in the standard surface as an
+application of `+`.  `mlisp convert` refuses this module, because the standard
+surface reads the name `⧺` in a quoted tree as a part of the operator `_⧺_`; a
+Lisp macro that should convert quotes `_⧺_` instead.
 
 ### Variadic arithmetic in the Lisp surface
 
