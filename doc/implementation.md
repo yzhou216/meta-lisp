@@ -91,7 +91,7 @@ list of diagnostics, and only the `command-line` crate touches files.
 Cargo.toml     workspace manifest and shared lint settings
 crates/        one directory per crate below, named without the meta-lisp- prefix
 library/       standard/, lisp/ and unicode/ prelude sources
-tests/         Meta Lisp test programs and golden outputs
+tests/         Meta Lisp programs that the milestones name
 fuzz/          cargo-fuzz targets
 model/         Lean 4 model of the kernel, a Lake project
 flake.nix      Nix flake: the package, the checks, fuzzing and a development shell
@@ -117,6 +117,7 @@ doc/           language and implementation documents
 | `printer` | Document algebra, derived printers, formatter, surface converter | `diagnostics`, `tree`, `notation` |
 | `driver` | Manifest, `ProjectSnapshot`, module graph, interface cache, `CompilerOptions`, the trait implementations | Every crate above |
 | `command-line` | Argument parsing, the file system boundary, exit status; builds the binary `mlisp` | `driver`, `diagnostics`, `language-server` |
+| `generator` | Random well-typed kernel programs, as a `proptest` strategy and the `generate-kernel-programs` binary, for differential tests | None |
 | `language-server` | The Language Server Protocol over two streams: diagnostics, formatting, hover, definitions, semantic tokens, document symbols and completion for open documents | `driver`, `diagnostics`, `reader`, `expander`, `kernel`, `resolver`, `tree`, `types` |
 
 Package names carry a `meta-lisp-` prefix so they stay unambiguous on crates.io.
@@ -1451,17 +1452,49 @@ GitHub-hosted runners for x86-64 and AArch64 GNU/Linux and for AArch64 Darwin,
 and runs `cargo test --workspace` on a Windows runner, where Nix does not run;
 the tests that build native code are left out there.
 
-Golden tests cover each stage and run with `insta`'s `glob!`, one snapshot per
-input file.  Each stage has a directory under `tests/golden/`: tokens with
-trivia, layout events, concrete trees and shared forms, kernel terms, resolved
-bindings, inferred schemes, decision trees, lowered code, values and rendered
-diagnostics. `cargo insta review` accepts changes.
+The programs under `tests/` are the ones the milestones name, in the suites
+`kernel`, `standard`, `types`, `patterns`, `modules`, `surfaces` and `macros`; a
+program is a file, or a directory with a `main.mlisp` and the modules it
+imports.  `crates/command-line/tests/corpus.rs` runs each under `mlisp run` and
+compares its exit status, its output and any diagnostic with an `insta`
+snapshot, one per program in `crates/command-line/tests/snapshots/`, which for
+`tests/types/` also holds the schemes that `mlisp types` prints.  On Unix it
+builds the programs of `kernel`, `standard` and `types` with `mlisp build` and
+checks that each prints the same output, exits with the same status and leaves
+no object alive, and everywhere it checks that every program that reads is
+formatted.  Smaller snapshots hold the decision trees of a few matches in
+`crates/lowering`, and the LLVM IR and the explicitly typed terms of a few small
+programs in `crates/driver`. `cargo insta review` accepts changes.
 
-Round-trip property tests use `proptest`.  Reading any text and concatenating
-the concrete tree must give the text back.  For every syntax rule in the
-standard and Lisp layers, a strategy built from the rule's pieces generates
-shared forms of bounded depth, and the test checks that reading the printed form
-gives the same tree.  Formatting must be idempotent.
+Two tests read the files under `tests/` back.
+`crates/driver/src/tests/expansions.rs` checks, for every file that expands,
+that the tokens and comments that the lexer finds in each stretch of text, with
+that stretch's token rules, give the stretch back, and that what `mlisp expand`
+prints reads back, as a module that starts in the kernel's scope, to the same
+kernel terms, but for the files it lists with the reason.
+`crates/driver/tests/conversion.rs` converts every such file to the other
+surface, back, and to the other surface again: each version must compute the
+original's value, apart from the places in files that `Syntax.location` gives,
+or fail with the same error, and keep its comments, and the third conversion
+must give the text of the first.  It also checks that formatting each file that
+the formatter accepts gives text that formats to itself.  The files that the
+printer refuses to convert are listed in
+`crates/driver/tests/conversion/refusals.txt`, which may only shrink.
+
+Property tests use `proptest`.  `crates/driver/src/tests/properties.rs`
+generates random well-typed programs around each syntax rule of the standard and
+Lisp layers, from the operators of the operator table to definitions, data
+types, macros, syntax rules and `open`, written in either layer.  It converts
+each to the other surface, back, and to the other surface again, and checks that
+every version computes the same value, that the third conversion gives the text
+of the first, and that formatting what conversion wrote changes nothing.  A rule
+whose forms the other surface cannot write is checked to be refused with
+`unconvertible` instead.  `PROPTEST_CASES` sets the number of programs for each
+rule and layer, 16 by default.  `crates/command-line/tests/generated.rs` runs
+the random kernel programs of the `generator` crate under `mlisp run` and as
+native executables, and checks that both print the same output, exit with the
+same status and leave no object alive, which the
+[model's](#kernel-model-in-lean) differential check extends to its evaluator.
 
 The kernel-only suite under `tests/kernel/` has a manifest with
 `prelude = "none"` and exercises every kernel form and primitive in raw kernel
