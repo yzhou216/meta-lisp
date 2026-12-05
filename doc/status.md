@@ -10,9 +10,9 @@ The compiler and interpreter in `crates/` and the Lean model in `model/` meet
 every criterion of milestones M1, M3, M6, L1, L2 and L3 of
 [implementation](implementation.md#milestones), and every criterion of M0, M2,
 M4 and M5 but those that the table below names.  Every milestone also asks that
-its tests pass in continuous integration, which the repository does not have,
-though `nix flake check` runs on x86-64 and AArch64 runners outside it (see
-[testing](#testing)).  This page lists what works and every place where the code
+its tests pass under `nix flake check` on x86-64 and AArch64 GNU/Linux and on
+AArch64 Darwin, which they did on 2026-12-04 (see [tests](#tests)).  This page
+lists what works and every place where the code
 departs from the design documents.  Where it departs, the documents describe the
 target, and the entries below say what the code does today.
 
@@ -81,7 +81,16 @@ check, with a document of 10,000 nested parentheses among them, and
 a child process.
 `nix flake check` builds the tool, runs the tests, the model's checks and each
 fuzz target over its seed corpus, and checks clippy, REUSE, formatting, and that
-groff and mandoc read the manual pages without a warning.
+groff and mandoc read the manual pages without a warning.  The project owner
+runs it on the development machine, an x86-64 GNU/Linux one, and on
+GitHub-hosted runners for x86-64 GNU/Linux (`ubuntu-latest`), AArch64 GNU/Linux
+(`ubuntu-24.04-arm`) and AArch64 Darwin (`macos-latest`), from a repository
+outside this one that keeps the results of its runs, and runs
+`cargo test --workspace` on a Windows runner (`windows-latest`), which leaves
+out the tests of native code.  On 2026-12-04 all four passed.  The check builds
+with optimizations and runs the native tests, so `even-odd.mlisp` makes its ten
+million tail calls natively, and a hundred million in `native.rs`, on x86-64 and
+on AArch64.
 
 `tests/kernel/even-odd.mlisp` makes a chain of ten million mutually recursive
 tail calls.  The interpreter's continuation is a list of frames on the heap that
@@ -1419,8 +1428,6 @@ query framework and parses nothing incrementally.
 
 ### Kernel model
 
-- **No `cargo xtask model`.** The flake check and the script take its place, and
-  there is no `xtask` crate.
 - **Laziness that the generator leaves out.** The generator's types cannot say
   that a function value takes a lazy parameter, so a function with lazy
   parameters is never passed as an argument or stored in a record, and a call of
@@ -1508,19 +1515,12 @@ query framework and parses nothing incrementally.
   failure.  That reading any text gives it back from its tokens is checked by
   the fuzz targets instead, and on every file under `tests/` that expands by
   `expansions.rs` (see [tests](#tests)).
-- **No continuous integration.** The milestones, and
-  [implementation](implementation.md#calls) for native tail calls on every
-  target, assume continuous integration, which the repository does not have.
-  `nix flake check` runs the tests when someone runs it: on the development
-  machine, an x86-64 GNU/Linux one, and on GitHub-hosted runners for AArch64
-  GNU/Linux (`ubuntu-24.04-arm`) and AArch64 Darwin (`macos-latest`), in a
-  runner sandbox that the project owner keeps outside this repository, with the
-  results of its runs.  The check builds with optimizations and runs the native
-  tests, so `even-odd.mlisp` makes its ten million tail calls natively, and a
-  hundred million in `native.rs`, on x86-64 and on AArch64.  No runner builds
-  for x86-64 Darwin, the fourth of the targets that
-  [implementation](implementation.md#symbols-and-separate-compilation) names.
-  Long fuzzing runs on a runner of its own.
+- **No runner for x86-64 Darwin.**
+  [Implementation](implementation.md#calls) runs the native test of tail calls
+  on every supported target, and
+  [symbols](implementation.md#symbols-and-separate-compilation) names x86-64
+  Darwin among them, but no runner builds for it, so nothing records a run of
+  the native tests there (see [tests](#tests)).
 
 ## Not started
 

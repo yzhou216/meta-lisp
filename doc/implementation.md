@@ -94,7 +94,8 @@ library/       standard/, lisp/ and unicode/ prelude sources
 tests/         Meta Lisp test programs and golden outputs
 fuzz/          cargo-fuzz targets
 model/         Lean 4 model of the kernel, a Lake project
-xtask/         repository tasks that continuous integration runs
+flake.nix      Nix flake: the package, the checks, fuzzing and a development shell
+flake/         modules of the flake
 doc/           language and implementation documents
 ```
 
@@ -120,8 +121,8 @@ doc/           language and implementation documents
 
 Package names carry a `meta-lisp-` prefix so they stay unambiguous on crates.io.
 The binary crate is `command-line`, because `cli` would be an abbreviation.
-`xtask` keeps the name the Cargo community uses for repository automation and is
-never a dependency of the compiler.
+Repository tasks, such as the checks, fuzzing and updating the lock files, are
+outputs of the Nix flake rather than a Cargo crate.
 
 Three traits break what would otherwise be cycles.  The parser needs the effect
 of each binding line on notation, which needs the expander and the module graph,
@@ -1048,8 +1049,10 @@ Every Meta Lisp function uses LLVM's `tailcc` calling convention, which
 guarantees that a call in tail position is compiled as a jump.  Lowering has
 already marked those calls, and the code generator emits them as
 `tail call tailcc`.  The C calling convention appears only at the boundary with
-the runtime library.  A continuous-integration test runs `even-odd.mlisp`
-natively on every supported target and checks that the stack stays constant.
+the runtime library.  A native test, which `nix flake check` runs, makes a
+chain of a hundred million mutually recursive tail calls with `even-odd.mlisp`,
+more than the stack could hold if each call kept a frame, on every supported
+target.
 
 Curried functions use the eval/apply model from Marlow and Peyton Jones, "Making
 a Fast Curry: Push/Enter vs. Eval/Apply for Higher-order Languages".  A call to
@@ -1440,6 +1443,14 @@ differential checks compare the text from `evaluation aborted:` on.
 
 ## Testing
 
+The repository has no continuous integration of its own, and `nix flake check`
+is the gate.  It builds `mlisp` with optimizations, runs the tests of every
+crate, the model's checks and each fuzz target over its seed corpus, and checks
+clippy, REUSE, formatting and the manual pages.  The project owner runs it on
+GitHub-hosted runners for x86-64 and AArch64 GNU/Linux and for AArch64 Darwin,
+and runs `cargo test --workspace` on a Windows runner, where Nix does not run;
+the tests that build native code are left out there.
+
 Golden tests cover each stage and run with `insta`'s `glob!`, one snapshot per
 input file.  Each stage has a directory under `tests/golden/`: tokens with
 trivia, layout events, concrete trees and shared forms, kernel terms, resolved
@@ -1525,11 +1536,11 @@ from the programs under `tests/` and `library/` and the `haskell` and `scheme`
 blocks of the documents, and `fuzz/meta-lisp.dict` gives libFuzzer the kernel
 forms and the words and symbols of both layers.  `nix run .#fuzz -- <target>`
 fuzzes one target with the nightly Rust that the flake pins, without a
-sanitizer, since the crates forbid unsafe code, and with debug assertions.  The
-repository has no continuous integration of its own, so nothing fuzzes every
-night; long runs go to the runner sandbox.  `nix flake check` builds the targets
-with stable Rust and runs each over the seed corpus.  An input that a fuzzer
-finds becomes a test of the crate it fails in, so `cargo test` keeps it.
+sanitizer, since the crates forbid unsafe code, and with debug assertions.
+Nothing fuzzes on a schedule; long runs go to a GitHub-hosted runner.
+`nix flake check` builds the targets with stable Rust and runs each over the
+seed corpus.  An input that a fuzzer finds becomes a test of the crate it fails
+in, so `cargo test` keeps it.
 
 `criterion` benchmarks in `crates/driver/benches/front-end.rs` expand a
 generated 10,000-line file in each surface, with the prelude compiled before the
@@ -1569,8 +1580,8 @@ Two checks connect the model to the Rust implementation:
 
 - Certificate checking. `mlisp expand --typed` prints a module's elaborated,
   explicitly typed kernel terms as s-expressions, and the model's checker type
-  checks them independently.  Continuous integration runs it on every module
-  under `tests/` and `library/`.  A Rust inference bug that produces an
+  checks them independently.  `nix flake check` runs it on every module under
+  `tests/` and `library/`.  A Rust inference bug that produces an
   ill-typed elaboration fails the build, without any proof about inference.  A
   module that uses something the model does not cover yet is reported as skipped
   with the reason, never as checked, and a list of the modules that are not
@@ -1582,7 +1593,11 @@ Two checks connect the model to the Rust implementation:
 
 `model/lean-toolchain` pins the Lean version.  Lean releases about once a month
 and often changes its library, so upgrades are deliberate commits.
-`cargo xtask model` builds the model with Lake and runs both checks.
+`nix flake check` builds the model with Lake and runs both checks, through
+`model/differential.sh` and `model/certificates.sh`; the differential check runs
+the programs under `tests/kernel/` and 40 generated programs, the same on every
+run, and `crates/command-line/tests/generated.rs` also runs the model on its
+generated programs when `MLISP_MODEL` names the model's executable.
 
 ## Rust style
 
@@ -1666,8 +1681,9 @@ fn unreachable_clauses(matrix: &PatternMatrix) -> Vec<Diagnostic> {
 
 ## Milestones
 
-A milestone ends when its listed tests pass in continuous integration together
-with the tests of every earlier milestone.
+A milestone ends when its listed tests pass, together with the tests of every
+earlier milestone, under `nix flake check` on x86-64 and AArch64 GNU/Linux and
+on AArch64 Darwin ([testing](#testing) says where it runs).
 
 M0 covers the reader, layout, raw kernel forms and an untyped interpreter: the
 concrete tree, expansion of kernel forms, enough of the resolver for scopes,
@@ -1800,7 +1816,7 @@ and a language server that reads and checks only what an edit changes.
 | Rows, levels and equality flags interact inside one unifier | Keep row rewriting in one module with its own property tests; compare inferred schemes with annotated variants to check principality; equality flags touch rows only by propagation |
 | Formatting and conversion need the full front end, because notation and constructor arity depend on imports | The interface cache makes imports cheap; macros are pure, so running them while formatting is safe; a file whose imports fail is left unchanged, with a diagnostic |
 | Imports are found during reading, which limits parallel compilation | The cache records each module's imports; a later build compiles stale modules from that record in parallel and falls back to discovery for changed files |
-| LLVM's textual IR changes between releases | A minimum LLVM version is pinned, and continuous integration builds the IR golden tests with that version and with the newest release |
+| LLVM's textual IR changes between releases | A minimum LLVM version is pinned, and `nix flake check` is to build the IR golden tests with that version and with the newest release |
 | Guaranteed tail calls depend on target support | Supported targets are listed explicitly, and the native `even-odd.mlisp` test runs on each one |
 | The interpreter and native code drift apart | Both consume the same `LoweredModule`, and differential tests compare them on every test program |
 | Lean toolchain changes break the model | The toolchain is pinned, the model is off the critical path, and upgrades are deliberate |
