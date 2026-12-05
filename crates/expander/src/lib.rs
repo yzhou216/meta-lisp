@@ -19,7 +19,7 @@ use meta_lisp_kernel::{
     kernel_values,
 };
 pub use meta_lisp_kernel::{is_macro_function, macro_function_name};
-use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol, Syntax};
+use meta_lisp_tree::{NotationBinding, NotationScope, Scope, ScopeSet, Symbol, Syntax, SyntaxRule};
 use serde::{Deserialize, Serialize};
 
 /// Compiles imported modules.  The driver implements it, so that the expander never touches
@@ -75,15 +75,38 @@ pub struct MacroCall {
 }
 
 /// A call of a procedural macro and the tree it expanded to, which tooling shows in place of
-/// the call, since substitution holds only for the expansion.
+/// the call, since substitution holds only for the expansion.  The call's span tells the calls
+/// of one macro apart, and the expansion of a call of the program's own macro is located at its
+/// call: the kernel term that the expansion's tree becomes has the call's span, while the terms
+/// inside it keep the places of the trees they come from.  So a printer finds the expansion of
+/// each call among a module's terms, and prints the call in its place.
 #[derive(Clone, Debug)]
 pub struct Expansion {
     /// The whole call
     pub call: Span,
-    /// The name at the head of the call, which names the macro
-    pub head: Option<Span>,
+    /// The tree at the head of the call, which names the macro, such as `debug` or the
+    /// projection that `Debugging.debug` reads as
+    pub head: Syntax,
+    /// The trees the macro received as its arguments, with an indented block read into the tree
+    /// of its line, or the block form of its lines
+    pub arguments: Vec<Syntax>,
     /// The tree the call expanded to, once no macro is left at its head
     pub result: Syntax,
+    /// Whether the macro is one of the bundled library's, whose expansions the printers know how
+    /// to print, rather than one of the program's
+    pub bundled: bool,
+}
+
+/// A use of a syntax rule that the program defines, rather than one of the bundled library's.
+/// The rule's template gives what it builds the span of the whole use, so the kernel term that
+/// the template's outermost group becomes has that span, and a printer finds it there.
+#[derive(Clone, Debug)]
+pub struct RuleUse {
+    /// The line that uses the rule
+    pub line: Span,
+    /// The use itself
+    pub span: Span,
+    pub rule: Arc<SyntaxRule>,
 }
 
 /// What another module needs from a compiled module in order to expand code that uses it.
@@ -168,14 +191,14 @@ pub struct ExpandedModule {
     pub notation: Arc<NotationScope>,
     /// The bindings the module makes at its top level, in order, which its interface keeps
     pub module_bindings: Vec<ModuleBinding>,
-    /// Where the module calls macros.  A printer cannot print an expansion in place of its
-    /// call, since the expansion's names mean what they meant in the macro's module.
-    pub macro_calls: Vec<Span>,
     /// Every macro call the module makes, those of the bundled library's macros included, with
-    /// what it expanded to, in the order the calls were expanded
+    /// what it expanded to, in the order the calls were expanded.  A printer cannot print the
+    /// expansion of a call of the program's own macro, since the expansion's names mean what
+    /// they meant in the macro's module, so it prints the call.
     pub expansions: Vec<Expansion>,
-    /// The lines that use a syntax rule of the program, which a printer keeps as written
-    pub rule_uses: Vec<Span>,
+    /// The uses of the program's own syntax rules, which a printer prints by their rules, since
+    /// what a template builds means what it meant where the rule was defined
+    pub rule_uses: Vec<RuleUse>,
     /// The stretches of the module's text that the reader read, each with the notation it was
     /// read with, in the order they were read
     pub readings: Vec<Reading>,
@@ -184,6 +207,13 @@ pub struct ExpandedModule {
 }
 
 impl ExpandedModule {
+    /// The calls of the program's own macros, rather than the bundled library's.
+    pub fn program_calls(&self) -> impl Iterator<Item = &Expansion> {
+        self.expansions
+            .iter()
+            .filter(|expansion| !expansion.bundled)
+    }
+
     /// Whether the module starts in the prelude's starting scope, as every module of a project
     /// with `prelude = "none"` does, so that it names the kernel's forms and primitives without
     /// importing them.
@@ -250,14 +280,10 @@ pub(crate) struct State {
     pub(crate) bindings: BindingTable,
     pub(crate) notation: Arc<NotationScope>,
     pub(crate) imports: Vector<ModuleId>,
-    /// Where the calls expanded so far of macros outside the bundled library are, which the
-    /// printers keep as written
-    pub(crate) macro_calls: Vector<Span>,
     /// The macro calls expanded so far, with what each expanded to
     pub(crate) expansions: Vector<Expansion>,
-    /// The lines read so far that use a syntax rule of the program, which the printers keep as
-    /// written
-    pub(crate) rule_uses: Vector<Span>,
+    /// The uses read so far of syntax rules of the program
+    pub(crate) rule_uses: Vector<RuleUse>,
     /// The stretches of text read so far, with the notation each was read with
     pub(crate) readings: Vector<Reading>,
     /// Problems worth reporting that do not stop the module from compiling
@@ -296,36 +322,52 @@ impl State {
         }
     }
 
-    /// This state with one more macro call recorded.
-    pub(crate) fn with_macro_call(self, span: Option<&Span>) -> State {
-        State {
-            macro_calls: self.macro_calls.clone() + span.into_iter().cloned().collect(),
-            ..self
-        }
-    }
-
     /// This state with one more expanded macro call recorded, when the call has a place in
-    /// the source.
-    pub(crate) fn with_expansion(self, call: &Syntax, result: &Syntax) -> State {
-        let head = call
-            .as_group()
-            .and_then(|items| items.first())
-            .and_then(|head| head.span.clone());
-        let expansion = call.span.clone().map(|call| Expansion {
-            call,
-            head,
-            result: result.clone(),
-        });
+    /// the source.  `received` is the call as the macro received it, its head and its arguments.
+    pub(crate) fn with_expansion(
+        self,
+        call: &Syntax,
+        received: &[Syntax],
+        result: &Syntax,
+        bundled: bool,
+    ) -> State {
+        let expansion =
+            call.span
+                .clone()
+                .zip(received.split_first())
+                .map(|(call, (head, arguments))| Expansion {
+                    call,
+                    head: head.clone(),
+                    arguments: arguments.to_vec(),
+                    result: result.clone(),
+                    bundled,
+                });
         State {
             expansions: self.expansions.clone() + expansion.into_iter().collect(),
             ..self
         }
     }
 
-    /// This state with one more line that uses a syntax rule of the program recorded.
-    pub(crate) fn with_rule_use(self, span: Option<&Span>) -> State {
+    /// This state with the uses of the program's syntax rules on a line recorded, when the line
+    /// has a place in the source.
+    pub(crate) fn with_rule_uses(
+        self,
+        line: Option<&Span>,
+        uses: impl IntoIterator<Item = (Span, Arc<SyntaxRule>)>,
+    ) -> State {
+        let recorded = match line {
+            Some(line) => uses
+                .into_iter()
+                .map(|(span, rule)| RuleUse {
+                    line: line.clone(),
+                    span,
+                    rule,
+                })
+                .collect::<Vector<_>>(),
+            None => Vector::new(),
+        };
         State {
-            rule_uses: self.rule_uses.clone() + span.into_iter().cloned().collect(),
+            rule_uses: self.rule_uses.clone() + recorded,
             ..self
         }
     }
@@ -435,7 +477,6 @@ pub fn expand_module(
             Starting::Kernel => Vector::new(),
             Starting::Prelude(prelude) => Vector::unit(prelude.id.clone()),
         },
-        macro_calls: Vector::new(),
         expansions: Vector::new(),
         rule_uses: Vector::new(),
         readings: Vector::new(),
@@ -463,7 +504,6 @@ pub fn expand_module(
         ends_in_binding,
         notation,
         module_bindings: state.module_bindings.into_iter().collect(),
-        macro_calls: state.macro_calls.into_iter().collect(),
         expansions: state.expansions.into_iter().collect(),
         rule_uses: state.rule_uses.into_iter().collect(),
         readings: state.readings.into_iter().collect(),

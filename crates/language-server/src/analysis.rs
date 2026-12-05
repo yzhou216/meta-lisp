@@ -274,7 +274,11 @@ pub(crate) fn checked(
         .expansions
         .iter()
         .filter_map(|expansion| {
-            let head = expansion.head.as_ref().filter(|head| in_document(head))?;
+            let head = expansion
+                .head
+                .span
+                .as_ref()
+                .filter(|head| in_document(head))?;
             Some((head, expansion))
         })
         .collect::<Vec<_>>();

@@ -769,10 +769,13 @@ pub(crate) fn print_module<P: Clone>(
     // The items that one macro call expands to, as a call on a line of its own can expand to
     // several, are that call: the first stands at the call, and the others leave nothing
     let call_at = |origin: &Origin| {
-        module.macro_calls.iter().find(|call| {
-            call.source().path() == source.path()
-                && (call.start()..call.end().max(call.start() + 1)).contains(&origin.start)
-        })
+        module
+            .program_calls()
+            .map(|expansion| &expansion.call)
+            .find(|call| {
+                call.source().path() == source.path()
+                    && (call.start()..call.end().max(call.start() + 1)).contains(&origin.start)
+            })
     };
     let (origins, repeated): (Vec<Option<Origin>>, Vec<bool>) = units
         .iter()
@@ -817,7 +820,10 @@ pub(crate) fn print_module<P: Clone>(
     // its names mean what they meant in the macro's module.
     let macro_call = |index: usize| {
         extent(index)?;
-        module.macro_calls.iter().find(|call| within(index, call))
+        module
+            .program_calls()
+            .map(|expansion| &expansion.call)
+            .find(|call| within(index, call))
     };
     // A syntax rule of the program, rather than one of the library's that the printers know,
     // which built part of an item and introduced a name there
@@ -831,7 +837,11 @@ pub(crate) fn print_module<P: Clone>(
     // shows only by the names of its use before expansion
     let rule_use = |index: usize| {
         extent(index)?;
-        module.rule_uses.iter().find(|line| within(index, line))
+        module
+            .rule_uses
+            .iter()
+            .map(|used| &used.line)
+            .find(|line| within(index, line))
     };
     // An item follows a blank line where the source has one before it or its comments
     let separated = |index: usize, first: Option<usize>| {
