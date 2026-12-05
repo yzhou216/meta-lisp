@@ -384,7 +384,10 @@ name the group defines is in scope in every fragment of the group and in
 everything after it.  Each other fragment (`%open`, `%syntax`, `%fixity`,
 `%token`, `%alias`, `%hide`, `%macro` and `%mixfix`) is a step of its own, and
 its scope is the steps after it and the body.  Blank lines and comment lines do
-not end a run.
+not end a run.  A `%macro` step binds the macro's name in this way, but its
+function is a value of the recursive group that starts right after the step, so
+the function can call the functions defined on the lines below the macro, up to
+the next step.
 
 ```haskell
 isEven n = if n == 0 then True else isOdd (n - 1)
@@ -708,7 +711,9 @@ must have type `%tree → %tree`, or take a read-only scope description as an
 extra first argument ([macros](macros.md)).  A group or line headed by the
 macro's name is expanded at compile time.  A macro can be used only in modules
 that import the module defining it, because the compiler must type check and
-compile that module first.
+compile that module first.  The expression belongs to the recursive group after
+the `%macro` line ([recursive groups](#recursive-groups)), so it can call helper
+functions defined below the macro.
 
 ### Token rules
 

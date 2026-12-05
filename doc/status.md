@@ -962,12 +962,6 @@ corpus test compares the abort messages of the native programs too.
   `(%let (line ...) last)` of several lines.  A call on a binding line whose
   expansion is such a block form puts the block's lines into the enclosing
   block, as lines of its recursive group, each located at the call.
-- **A macro's function sees the group after it.** The function of
-  `macro name ... = body` is a value of the recursive group that starts after
-  the macro's line, so it can call the helpers defined below it, as
-  [macros](macros.md#defining-and-using-macros) describes.
-  [Kernel](kernel.md#recursive-groups) makes `%macro` a step of its own, whose
-  scope is what follows it, and says nothing of what its function can see.
 - **A small `Syntax` module.** `Syntax.name`, `integer`, `float`, `text`,
   `group`, `children`, `render`, `location`, `introduceAtUseSite` and `reject`
   exist; `withChildren` does not. `reject` reports its message at the call, not
