@@ -163,11 +163,17 @@ Whether and when to do this is open, and it is not part of milestones M0 to M6.
 
 ### Language server
 
-Parsing depends on scope, so a language server has to run the reader, notation
-parser and expander to highlight a file.  The open question is how much of the
-pipeline can be made incremental for interactive use, and whether a query-based
-design (for example salsa) is needed then, after version 1's simpler per-module
-cache.
+`mlisp language-server` exists.  After each change it checks every open
+document again, and it reuses the modules that the module cache says are still
+valid, which it keeps in memory beside the cache under `build/`
+([implementation](implementation.md#incrementality-and-caching)).  Parsing
+depends on scope, so the edited module itself goes through the reader, notation
+parser, expander and type checker again from its first line, even for a change
+of one character.  The open question is how much of that can be made incremental
+for interactive use: whether reading can resume at the first changed line from
+the notation scope recorded before it, whether checking can be limited to the
+definitions an edit reaches, and whether a query-based design (for example
+salsa) is needed for that, beyond the per-module cache.
 
 ## Provisional decisions to confirm
 
