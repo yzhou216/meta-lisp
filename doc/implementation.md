@@ -1285,8 +1285,13 @@ fn execute(arguments: &Arguments) -> std::io::Result<ExitCode> {
 }
 ```
 
-Version 1 compiles modules one at a time, in the order the reader discovers
-imports.
+`mlisp check` compiles the prelude first and then the files it is given in
+parallel, on a pool of threads.  A module's imports compile when its reader
+finds them, on the thread that reads it, so the modules that one file imports
+compile one after another.  A thread that needs a module another thread is
+compiling waits for it, and a wait that would close a cycle is reported as an
+import cycle rather than a deadlock.  Within a module, the pattern checker
+checks every lambda in parallel.
 
 ## Formatter and surface converter
 
@@ -1777,7 +1782,8 @@ Later work: overloading (type classes or modular implicits), first-class modules
 with type members through 1ML-style elaboration into System F-omega, effects
 through the `Effect` type (kept out of macros), Perceus-style reuse analysis,
 hidden field-offset parameters for records, native macros through LLVM's ORC
-JIT, debug information, parallel compilation, and the language server.
+JIT, debug information, compiling the modules that one file imports in parallel,
+and a language server that reads and checks only what an edit changes.
 
 ## Risks and mitigations
 

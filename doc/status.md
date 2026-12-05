@@ -895,11 +895,6 @@ corpus test compares the abort messages of the native programs too.
 
 - **No selective open.** `open M only name ...`, which
   [modules](modules.md#selective-open) describes, is not implemented.
-- **Files given together compile in parallel.**
-  [Implementation](implementation.md#driver-and-the-mlisp-tool) has version 1
-  compile modules one at a time, and lists parallel compilation as later work.
-  `mlisp check` compiles the prelude, then the files it is given in parallel;
-  the modules that a file imports compile as its reader finds them.
 - **The interface cache cuts off at interfaces.** Every command but
   `mlisp language-server` writes each module it compiles from source to
   `build/<path>.interface` and `build/<path>.code`, as
