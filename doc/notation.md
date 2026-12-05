@@ -176,17 +176,19 @@ the rule was written.
 Binders that a template introduces are fresh for each expansion, so they never
 capture names from the use site:
 
-<!-- example: skip -->
+<!-- example: value (1, 2) -->
 ```haskell
 syntax expression "withDefault" option:expression "or" fallback:expression
   = match option
       | Some value ⇒ value
       | None ⇒ fallback
 
-lookup value table = withDefault (find value table) or value
+orElse option value = withDefault option or value
+
+main = (orElse (Some 1) 0, orElse None 2)
 ```
 
-The template's `value` and the parameter `value` in `lookup` are different
+The template's `value` and the parameter `value` in `orElse` are different
 variables: the fallback is the parameter.  The kernel implements this with sets
 of scopes
 ([macros](macros.md)).
