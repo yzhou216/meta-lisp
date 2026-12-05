@@ -20,7 +20,7 @@ target, and the entries below say what the code does today.
 |---|---|
 | M0 | What `mlisp expand` prints for 2 of the 55 files under `tests/` that expand does not read back to the same kernel terms in the kernel's starting scope: `macros/features/forms.mlisp` and `macros/hygiene/logic.mlisp`, which quote a block of two lines, whose tree holds a group of one item that is itself a group, which no kernel text gives back (see [tests](#tests)) |
 | M1 | None |
-| M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows.  `mlisp types` prints the row variable of `greet` as `a`, not `rest` (see [types and evaluation](#types-and-evaluation)) |
+| M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows (see [types and evaluation](#types-and-evaluation)) |
 | M3 | None |
 | M4 | `mlisp convert` refuses 3 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 2 that define macros which quote a block, which the Lisp surface cannot write as the same tree and the fallback cannot hold, and `macros/lisp-quotes/quoting.mlisp`, whose quotation names the Lisp layer's variadic `⧺`, which the standard surface can neither write nor bind.  It converts the 3 files that call those macros, but their programs cannot be checked without the refused files (see [surface conversion](#surface-conversion-and-formatting)).  The property tests generate programs of 16 rules of each syntax layer, 10,000 for each, but none of the layers' other rules (see [testing](#testing)) |
 | M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
@@ -823,9 +823,6 @@ corpus test compares the abort messages of the native programs too.
 
 ### Types and evaluation
 
-- **Row variables print as type variables.** `mlisp types` prints `greet` as
-  `{ formal : Boolean, name : String | a } -> String`, where the design writes
-  `| rest`.
 - **Rows without duplicate labels.** Records use Rémy-style rows.
   [Types](types.md#records) chooses Leijen's scoped labels, which only matters
   once records can be extended.
@@ -833,12 +830,41 @@ corpus test compares the abort messages of the native programs too.
   `Lazy t` cannot be compared or shown, where
   [types](types.md#equality-and-ordering) lets it admit equality when `t` does
   and has the comparison force the thunk.
-- **A shorter error for laziness used as an ordinary function.** Passing
-  `_&&_` where a function that takes its arguments evaluated is expected, or the
-  other way around, is "a type variable cannot stand for the lazy type Lazy
-  Boolean", with a note and a hint, where
-  [types](types.md#functions-with-lazy-parameters-as-values) names the function,
-  the type expected and the type variable.
+- **Another error for laziness used as an ordinary function.** Passing `_∧_`
+  where a function that takes its arguments evaluated is expected, or the other
+  way around, is reported by the rule it breaks.  Where a type variable of the
+  expected type would stand for the lazy type, as `b` of `foldRight` would for
+  `Lazy Boolean` in `foldRight _∧_ True list`, the error is
+  `lazy-type-variable`, "a type variable cannot stand for the lazy type Lazy
+  Boolean".  Where the expected type has another type there, it is
+  `type-mismatch`, "this has type Lazy Boolean, but Boolean was expected".  Both
+  come with the same note and hint, and point at the function passed.  Which
+  one a mistake gets depends on the order in which unification meets the types,
+  so a fold that takes its initial value before its function gives
+  `type-mismatch` for the same `_∧_`.
+  [Types](types.md#functions-with-lazy-parameters-as-values) shows
+  `type-mismatch`, with a message that names the function and the argument it
+  takes lazily, the type expected and the type variable, and a help that writes
+  the lambda with the call's own arguments.
+- **Record updates keep the types of fields.** An update
+  `{ record with field = value }` needs `value` to have the type of the field,
+  as [kernel](kernel.md#records) says of `%update`, where
+  [types](types.md#literals-projection-and-update) and
+  [implementation](implementation.md#rows) let an update change it.  So
+  `relabel label item = { item with label }` is inferred as
+  `a → { label : a | rest } → { label : a | rest }`, not as the
+  `a → { label : b | rest } → { label : a | rest }` that types shows.
+- **One constraint for equality and ordering.** A scheme writes `Equatable` for
+  a variable whose values are compared, for equality or for order, so
+  `largest first second = if first < second then second else first` is
+  `Equatable a ⇒ a → a → a`, where [types](types.md#equality-and-ordering)
+  writes `Comparable a ⇒ a → a → a`.  Both constraints admit the same types in
+  version 1, and [implementation](implementation.md#equality-constraints) keeps
+  one flag for both, so the checker does not know which one a variable needs.
+- **Types print in the notation of the standard surface.** `mlisp types`,
+  diagnostics and hover write `Integer → Boolean` in a file of the Lisp surface
+  too, where [types](types.md#type-error-messages) writes `(→ Integer Boolean)`
+  there.
 - **Recursive values are reported in other words.** A value that needs its own
   value, such as `ones = 1 ∷ ones`, is "`ones` needs its own value to be
   computed, so it has none", with a note that names the cycle when it passes
