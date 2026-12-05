@@ -1223,10 +1223,11 @@ fn constructs_without_a_spelling_are_reported() {
         ),
         "unconvertible"
     );
+    // The Lisp layer's syntax rule takes no level
     assert_eq!(
         unconvertible(
             Surface::Lisp,
-            "syntax expression \"twice\" body:expression = body + body\nmain = twice 2"
+            "syntax expression level 5 \"twice\" body:expression = body + body\nmain = twice 2"
         ),
         "unconvertible"
     );
@@ -1238,6 +1239,114 @@ fn constructs_without_a_spelling_are_reported() {
     assert_eq!(
         unconvertible(Surface::Lisp, "list x = [x]\nmain = list 1"),
         "unconvertible"
+    );
+}
+
+/// A program's own syntax rule converts with its pieces as written and its template as a tree
+/// that the other surface reads the same, and a use of it converts as its pieces, so that the
+/// template's names still mean what they mean where the rule is defined.
+#[test]
+fn syntax_rules_and_their_uses_convert() {
+    assert_round_trip(
+        Surface::Standard,
+        "syntax expression \"twice\" body:expression = body + body\nmain = ((twice 2), (twice (twice 1)))",
+    );
+    assert_round_trip(
+        Surface::Lisp,
+        "(syntax expression (\"single\" item:expression) (list item))\n(define main (single (single 3)))",
+    );
+    let lisp = converted(
+        &compiled_in(
+            Surface::Standard,
+            "syntax expression \"twice\" body:expression = body + body\nmain = twice 2",
+        ),
+        Surface::Lisp,
+    );
+    assert_eq!(
+        lisp,
+        "(syntax expression (\"twice\" body:expression) (_+_ body body))\n(define main (twice 2))\n"
+    );
+}
+
+/// A call of a program's own macro converts unexpanded, as its head and the trees its macro
+/// received, so that the macro sees the same trees in the other surface.  A call on a line of
+/// its own that the macro expanded to bindings converts as that line, and a call with a tree
+/// that the other surface cannot write stays in its own surface inside a local open of its
+/// notation.  The module of the macros stays in the standard surface, which a Lisp project
+/// reads after it opens the standard notation.
+#[test]
+fn macro_calls_convert_unexpanded() {
+    let macros = "macro debug (expression : Syntax) : Syntax =
+  quote (unquote (Syntax.text (Syntax.render expression)) ⧺ \" = \" ⧺ show (unquote expression))
+
+macro both (context : Context) (declaration : Syntax) : Syntax =
+  name = Syntax.introduceAtUseSite context (Syntax.name \"declared\")
+  quote
+    unquote declaration
+    unquote name = 1
+
+macro swapped (function : Syntax) (first : Syntax) (second : Syntax) : Syntax =
+  quote (unquote function unquote second unquote first)
+";
+    let main = "open (import \"macros\")
+
+both
+  type Color = | Red | Green (List Integer)
+
+main = (debug (length [1, 2] * 2), swapped _-_ 1 10, declared, debug ((x ⇒ x) 3))
+";
+    let project = |surface: Surface, main: &str| {
+        let manifest = Manifest {
+            prelude: match surface {
+                Surface::Standard => PreludeChoice::Standard,
+                Surface::Lisp => PreludeChoice::Lisp,
+            },
+            ..Manifest::default()
+        };
+        let macros = match surface {
+            Surface::Standard => macros.to_owned(),
+            Surface::Lisp => format!("(open Standard.Notation)\n{macros}"),
+        };
+        let memory = Memory(HashMap::from([
+            (PathBuf::from("/project/macros.mlisp"), macros),
+            (PathBuf::from("/project/main.mlisp"), main.to_owned()),
+        ]));
+        let session = Session::new("/project", manifest, &memory);
+        let value = session
+            .compile_file(Path::new("main.mlisp"))
+            .map(|compiled| main_value(&compiled.value).to_string())
+            .unwrap_or_else(|diagnostic| panic!("{}\n{main}", diagnostic.render()));
+        let expanded = session
+            .expand_file(Path::new("main.mlisp"))
+            .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+        (value, expanded)
+    };
+    let (original, expanded) = project(Surface::Standard, main);
+    let lisp = convert(&expanded, Surface::Lisp)
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    assert!(
+        lisp.contains("(both (type (Color) Red (Green (List Integer))))")
+            && lisp.contains("(debug (_*_ (length (list 1 2)) 2))")
+            && lisp.contains("(swapped _-_ 1 10)")
+            && lisp.contains("Standard.Notation.(debug ((x ⇒ x) 3))"),
+        "{lisp}"
+    );
+    let (value, expanded) = project(Surface::Lisp, &lisp);
+    assert_eq!(value, original, "{lisp}");
+    let standard = convert(&expanded, Surface::Standard)
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    assert!(
+        standard.contains("both\n  type Color = | Red | Green (List Integer)")
+            && standard.contains("debug ((length [1, 2]) * 2)")
+            && standard.contains(", (debug ((x ⇒ x) 3)))"),
+        "{standard}"
+    );
+    let (value, expanded) = project(Surface::Standard, &standard);
+    assert_eq!(value, original, "{standard}");
+    assert_eq!(
+        convert(&expanded, Surface::Lisp)
+            .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render())),
+        lisp
     );
 }
 

@@ -7,21 +7,25 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
-use meta_lisp_expander::ExpandedModule;
+use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
+use meta_lisp_expander::{ExpandedModule, Expansion};
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Guard, Identifier,
     KernelConstructor, Literal, ModuleId, Pattern, Resolution, Target, TypeSyntax,
 };
-use meta_lisp_tree::{MixfixElement, Symbol, Syntax, SyntaxKind, text_literal};
+use meta_lisp_tree::{MixfixElement, NotationScope, Symbol, Syntax, SyntaxKind, text_literal};
 
 use crate::{
     MacroParameter, Mode, Surface, Unit, WIDTH, binds_own_boolean, canonical,
     comments::{Comment, rendered, start_in, with_unplaced},
-    cond, grouped, guard_condition, is_arrow, is_comment_rule, is_cond_fallthrough, local_open,
-    macro_clause, macro_functions, macro_parameter, operator, print_module, splice_index,
-    surface_step, target, unconvertible, unquoted, with_children, without_empty_blocks,
-    written_as_value,
+    cond, defined_rule, grouped, guard_condition, is_arrow, is_comment_rule, is_cond_fallthrough,
+    local_open, macro_clause, macro_functions, macro_parameter,
+    opaque::{
+        Opaque, UsePiece, Written, fallback_text, notation_module, opaque_nodes, placeholder,
+        replaced, use_pieces, within_rule_use,
+    },
+    operator, print_module, splice_index, surface_step, target, unconvertible, unquoted,
+    with_children, without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
@@ -319,17 +323,25 @@ fn substituted(expression: &Expression, variable: &Identifier, fresh: &Symbol) -
     }
 }
 
-/// Atoms that start a form of the Lisp layer besides those of `FORMS`, which a quoted group
-/// cannot start with either
-const QUOTED_FORMS: &[&str] = &[
+/// Atoms that start an expression form of the Lisp layer, which a group in a tree cannot start
+/// with, since a tree stands where an expression does
+const EXPRESSION_FORMS: &[&str] = &[
+    "lambda",
+    "match-lambda",
+    "match",
+    "cond",
+    "let",
+    "list",
+    "record",
+    "update",
+    "annotate",
     "quote",
     "unquote",
     "unquoteSplice",
-    "macro",
-    "syntax",
-    "hide",
-    "type-alias",
 ];
+
+/// Names that the Lisp layer reads as a quotation of the item after them, wherever they are
+const QUOTATIONS: &[&str] = &["quote", "unquote", "unquoteSplice"];
 
 /// Forms of the Lisp layer that hold only clauses after their head
 const CLAUSE_FORMS: &[&str] = &["cond", "match-lambda"];
@@ -436,6 +448,11 @@ struct Printer<'module> {
     /// can only be written as a name bound to a lambda, so that each is written clause by
     /// clause
     in_kernel: bool,
+    /// The module printed, whose text a fallback writes as it is
+    module: &'module ExpandedModule,
+    /// The calls of the program's macros and the uses of its syntax rules, which a conversion
+    /// writes as calls and uses
+    opaque: &'module [Opaque<'module>],
 }
 
 /// Prints a module.  A comment at the end of a line inside a top-level item stays after the item
@@ -443,6 +460,11 @@ struct Printer<'module> {
 /// at the end of its last line, which stays at the end of the item.
 pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
     let macros = macro_functions(module);
+    // Formatting keeps the program's calls and rule uses as written
+    let opaque = match mode {
+        Mode::Convert => opaque_nodes(module),
+        Mode::Format => Vec::new(),
+    };
     let printer = Printer {
         macros: &macros,
         bindings: &module.exports.bindings,
@@ -450,15 +472,19 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         mode,
         own_boolean: binds_own_boolean(module),
         in_kernel: mode == Mode::Convert && module.starts_in_kernel(),
+        module,
+        opaque: &opaque,
     };
     print_module(
         module,
         Surface::Lisp,
         mode,
+        &opaque,
         printer,
         |printer, _| printer.clone(),
         |printer, unit, comments| {
             let sexp = match (unit, printer.mode) {
+                (Unit::Call(expansion), _) => Some(printer.call(expansion)?),
                 (Unit::Fragment(fragment), Mode::Format) => printer.fragment(fragment)?,
                 (Unit::Fragment(fragment), Mode::Convert) => {
                     printer.fragment(&printer.fragment_with_free_variables(fragment))?
@@ -728,6 +754,14 @@ impl Printer<'_> {
             Fragment::Step {
                 form,
                 syntax,
+                notation,
+                ..
+            } if &**form == "%syntax" && self.mode == Mode::Convert => {
+                self.syntax_rule(syntax, notation).map(Some)
+            }
+            Fragment::Step {
+                form,
+                syntax,
                 module,
                 span,
                 ..
@@ -760,12 +794,14 @@ impl Printer<'_> {
         ]))
     }
 
-    /// A quoted tree, written so that the Lisp surface reads the same tree, with each
-    /// placeholder as `unquote` or `unquoteSplice` of the expression whose value fills it.  A
-    /// name that the Lisp surface reads as several tokens, a group that it reads as one of its
-    /// forms, and a kernel form that a rule of the source surface built, which the target's
-    /// scope does not bind, are refused.
-    fn quoted(&self, tree: &Syntax, splices: &[Expression], span: Option<&Span>) -> Outcome<Sexp> {
+    /// A tree written so that the Lisp surface reads the same tree, as a quotation and the
+    /// arguments of a macro call need it: a name or a literal as it is, a list as `list`, a
+    /// projection with `.`, any other group in parentheses, and a placeholder of a quotation as
+    /// `unquote` or `unquoteSplice` of the expression whose value fills it.  A name that the
+    /// Lisp surface reads as several tokens or as a quotation, a group that it reads as one of
+    /// its expression forms, and a kernel form that a rule of the source surface built, which
+    /// the target's scope does not bind, are refused.
+    fn tree(&self, tree: &Syntax, splices: &[Expression], span: Option<&Span>) -> Outcome<Sexp> {
         if let Some(spliced) = splice_index(tree).and_then(|index| splices.get(index)) {
             let (expression, spliced_list) = unquoted(spliced);
             return Ok(list([
@@ -778,9 +814,10 @@ impl Printer<'_> {
             ]));
         }
         let refused = |what: &str| Err(unconvertible(what, span));
+        let item = |tree: &Syntax| self.tree(tree, splices, span);
         match &tree.kind {
             SyntaxKind::Name(name) if name.starts_with('%') => {
-                refused("a quoted kernel form, which a rule of the source surface wrote")
+                refused("a kernel form in a tree, which a rule of the source surface wrote")
             }
             SyntaxKind::Name(name)
                 if name.chars().any(|character| {
@@ -788,31 +825,134 @@ impl Printer<'_> {
                 }) =>
             {
                 refused(&format!(
-                    "the quoted name `{name}`, which the Lisp surface reads as several tokens"
+                    "the name `{name}` in a tree, which the Lisp surface reads as several tokens"
                 ))
             }
+            SyntaxKind::Name(name) if QUOTATIONS.contains(&&**name) => refused(&format!(
+                "the name `{name}` in a tree, which the Lisp surface reads as a quotation"
+            )),
             SyntaxKind::Name(name) => Ok(atom(&**name)),
             SyntaxKind::Integer(_) | SyntaxKind::Float(_) | SyntaxKind::Text(_) => {
                 Ok(atom(tree.to_string()))
             }
-            SyntaxKind::Group(_) => {
-                let items = tree.as_group().unwrap_or_default();
-                match items.first().and_then(Syntax::as_name) {
-                    Some(head) if FORMS.contains(&&**head) || QUOTED_FORMS.contains(&&**head) => {
-                        refused(&format!(
-                            "a quoted group led by `{head}`, which the Lisp surface reads as its form"
-                        ))
-                    }
-                    _ => Ok(list(
-                        items
-                            .iter()
-                            .map(|item| self.quoted(item, splices, span))
-                            .collect::<Outcome<Vec<_>>>()?,
-                    )),
+            SyntaxKind::Group(_) => match tree.as_group().unwrap_or_default() {
+                [head, elements @ ..] if head.is_name("%list") => Ok(list(
+                    std::iter::once(Ok(atom("list")))
+                        .chain(elements.iter().map(item))
+                        .collect::<Outcome<Vec<_>>>()?,
+                )),
+                [head, record, label] if head.is_name("%field") && label.as_name().is_some() => {
+                    Ok(atom(format!(
+                        "{}.{}",
+                        item(record)?.flat(),
+                        label
+                            .as_name()
+                            .map(|name| name.to_string())
+                            .unwrap_or_default()
+                    )))
                 }
-            }
-            SyntaxKind::Block(_) => refused("a quoted block"),
+                [head, ..]
+                    if head
+                        .as_name()
+                        .is_some_and(|head| EXPRESSION_FORMS.contains(&&**head)) =>
+                {
+                    refused(&format!(
+                        "a group led by `{}` in a tree, which the Lisp surface reads as its form",
+                        head.as_name()
+                            .map(|name| name.to_string())
+                            .unwrap_or_default()
+                    ))
+                }
+                items => Ok(list(items.iter().map(item).collect::<Outcome<Vec<_>>>()?)),
+            },
+            SyntaxKind::Block(_) => refused("a block in a tree"),
         }
+    }
+
+    /// A call of one of the program's macros, `(head argument ...)`, each part a tree.
+    fn call(&self, expansion: &Expansion) -> Outcome<Sexp> {
+        let span = Some(&expansion.call);
+        Ok(list(
+            std::iter::once(&expansion.head)
+                .chain(&expansion.arguments)
+                .map(|tree| self.tree(tree, &[], span))
+                .collect::<Outcome<Vec<_>>>()?,
+        ))
+    }
+
+    /// A call or a use that a placeholder stands for, as the Lisp surface writes it: a call as
+    /// its head and its arguments, each a tree, and a use as its rule's pieces in parentheses,
+    /// each hole the term the template put it in.  What the Lisp surface cannot write that way
+    /// stays as the source surface wrote it, in a local open of that surface's notation.
+    fn written(&self, node: &Opaque) -> Outcome<Sexp> {
+        let span = Some(node.span());
+        let printed = match node.written {
+            Written::Call(_) if within_rule_use(self.module, node.span()) => Err(unconvertible(
+                "a macro call whose arguments use a syntax rule of the program",
+                span,
+            )),
+            Written::Call(expansion) => self.call(expansion),
+            // The other surface's notation hides the program's syntax rules, so a use has no
+            // fallback
+            Written::Rule(used) => {
+                return match node
+                    .term
+                    .as_ref()
+                    .and_then(|term| use_pieces(&used.rule, term))
+                {
+                    Some(pieces) => pieces
+                        .into_iter()
+                        .map(|piece| match piece {
+                            UsePiece::Literal(text) => Ok(atom(&*text)),
+                            UsePiece::Hole(term) => self.expression(
+                                &self.with_free_variables(&replaced(&term, self.opaque)),
+                            ),
+                        })
+                        .collect::<Outcome<Vec<_>>>()
+                        .map(list),
+                    None => Err(unconvertible(
+                        "a use of a syntax rule whose template the printer cannot read backward",
+                        span,
+                    )),
+                };
+            }
+        };
+        printed.or_else(|refusal| self.fallback(span, refusal))
+    }
+
+    /// A call that the Lisp surface cannot write as a head and trees, as the source surface
+    /// wrote it, inside a local open of that surface's notation, as the fallback of the surfaces
+    /// document keeps conversion total, or as it is when the Lisp surface read it, as it does
+    /// inside such a local open, in the parentheses that the span of a group leaves out.  The
+    /// text must be one line without comments, or else the refusal stands.
+    fn fallback(&self, span: Option<&Span>, refusal: Box<Diagnostic>) -> Outcome<Sexp> {
+        match span.and_then(|span| fallback_text(self.module, span)) {
+            Some((Surface::Lisp, text)) => Ok(atom(format!("({text})"))),
+            Some((surface, text)) => Ok(atom(format!("{}.({text})", notation_module(surface)))),
+            None => Err(refusal),
+        }
+    }
+
+    /// A syntax rule of the program, `(syntax category (piece ...) template)`, with each piece as
+    /// written, since the kernel reads pieces by their spelling in every surface, and the
+    /// template as a tree that the Lisp surface reads the same.  The Lisp layer's rule takes no
+    /// level.
+    fn syntax_rule(&self, syntax: &Syntax, notation: &NotationScope) -> Outcome<Sexp> {
+        let span = syntax.span.as_ref();
+        let (category, pieces) = match syntax.as_group().unwrap_or_default() {
+            [_, category, pieces, _] => (category, pieces),
+            [_, _, _, _, _] => return Err(unconvertible("a syntax rule with a level", span)),
+            _ => return Err(unconvertible("this syntax rule", span)),
+        };
+        let template = defined_rule(notation, span)
+            .map(|rule| rule.template.clone())
+            .ok_or_else(|| unconvertible("this syntax rule", span))?;
+        Ok(list([
+            atom("syntax"),
+            raw(category),
+            raw(pieces),
+            self.tree(&template, &[], span)?,
+        ]))
     }
 
     fn definition(
@@ -924,7 +1064,10 @@ impl Printer<'_> {
             ));
         }
         match without_empty_blocks(expression) {
-            Expression::Name(name) => Ok(self.name(name)),
+            Expression::Name(name) => match placeholder(name, self.opaque) {
+                Some(node) => self.written(node),
+                None => Ok(self.name(name)),
+            },
             Expression::Literal(value, _) => Ok(literal(value)),
             Expression::Apply {
                 function,
@@ -1026,7 +1169,7 @@ impl Printer<'_> {
                 span,
             } if self.mode == Mode::Convert => Ok(list([
                 atom("quote"),
-                self.quoted(template, splices, span.as_ref())?,
+                self.tree(template, splices, span.as_ref())?,
             ])),
             Expression::Quote { span, .. } => Err(unconvertible("a quotation", span.as_ref())),
         }

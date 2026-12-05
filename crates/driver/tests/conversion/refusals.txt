@@ -9,23 +9,15 @@
 # only shrinks.
 
 # Quotations: a quoted tree must read as the same tree in the target surface, and a kernel form
-# that a rule of the source surface built in it is not bound in the target's scope
+# that a rule of the source surface built in it is not bound in the target's scope.  The
+# fallback, a local open of the source surface's notation, holds one line, so it cannot hold a
+# quoted block, and the names that a macro's quotation builds resolve against the bindings at
+# the top level of its module, so a local open inside the macro would not keep what they mean.
 macros/features/forms.mlisp  unconvertible  the helper counter quotes a block, which the standard rules built of %let and %define
 macros/hygiene/logic.mlisp  unconvertible  or quotes a block, which the standard rules built of %let and %define
-macros/lisp-quotes/quoting.mlisp  unconvertible  debug quotes a call of the Lisp layer's variadic ⧺, which the standard surface reads as part of an operator
-
-# Macro calls: kernel terms hold only a call's expansion, whose names mean what they meant in the
-# macro's module, and the expander keeps no tree of the call to print in its place
-macros/debug/main.mlisp  convert-macro  calls debug, a macro of the program
-macros/features/main.mlisp  convert-macro  calls counted, backwards and place, macros of the program
-macros/hygiene/main.mlisp  convert-macro  calls or, shown and withValue, macros of the program
-macros/lisp-quotes/main.mlisp  convert-macro  calls debug and swapped, macros of the program
+macros/lisp-quotes/quoting.mlisp  unconvertible  debug quotes a call of the Lisp layer's variadic ⧺, which the standard surface reads as part of an operator and its prelude does not bind
 
 # Files that convert, but whose program cannot be read in the other surface without a refused file
-macros/debug/debugging.mlisp  unchecked  converts, but main.mlisp, which calls its macro, is refused
-
-# Syntax rules: the printers write neither a program's syntax rule nor a use of one
-modules/hidden-helper/main.mlisp  convert-rule  uses twice, a syntax rule of twice.mlisp
-modules/hidden-helper/twice.mlisp  unconvertible  defines the syntax rule twice
-modules/stack/main.mlisp  convert-rule  uses single, a syntax rule of stack.mlisp
-modules/stack/stack.mlisp  unconvertible  defines the syntax rule single
+macros/features/main.mlisp  unchecked  converts, but forms.mlisp, which defines its macros, is refused
+macros/hygiene/main.mlisp  unchecked  converts, but logic.mlisp, which defines its macros, is refused
+macros/lisp-quotes/main.mlisp  unchecked  converts, but quoting.mlisp, which defines its macros, is refused

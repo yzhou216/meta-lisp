@@ -15,8 +15,8 @@ use std::{
     sync::Arc,
 };
 
-use meta_lisp_diagnostics::{Outcome, SourceFile, Span};
-use meta_lisp_expander::ExpandedModule;
+use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
+use meta_lisp_expander::{ExpandedModule, Expansion};
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, DataDeclaration, Expression, Fragment, Guard, Identifier,
     KernelConstructor, ModuleId, Pattern, Target, TypeSyntax,
@@ -32,10 +32,15 @@ use crate::{
         Comment, Origin, after_leading, blank_line_before, leading_lines, place, rendered,
         start_in, with_unplaced,
     },
-    cond, grouped, guard_condition, hole_count, is_arrow, is_bindings_record, is_comment_rule,
-    local_open, macro_clause, macro_functions, macro_parameter, operator, print_module, spelling,
-    splice_index, surface_step, target, type_spelling, unconvertible, unquoted,
-    without_empty_blocks, written_as_local_open, written_as_value, written_as_where,
+    cond, defined_rule, grouped, guard_condition, hole_count, is_arrow, is_bindings_record,
+    is_comment_rule, local_open, macro_clause, macro_functions, macro_parameter,
+    opaque::{
+        Opaque, UsePiece, Written, fallback_text, notation_module, opaque_nodes, placeholder,
+        replaced, use_pieces, within_rule_use,
+    },
+    operator, print_module, spelling, splice_index, surface_step, target, type_spelling,
+    unconvertible, unquoted, without_empty_blocks, written_as_local_open, written_as_value,
+    written_as_where,
 };
 
 /// Marker of the standard surface's line comments
@@ -370,6 +375,11 @@ struct Printer<'module> {
     /// can only be written as a name bound to a lambda, so that each is written clause by
     /// clause
     in_kernel: bool,
+    /// The module printed, whose text a fallback writes as it is
+    module: &'module ExpandedModule,
+    /// The calls of the program's macros and the uses of its syntax rules, which a conversion
+    /// writes as calls and uses
+    opaque: &'module [Opaque<'module>],
 }
 
 pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
@@ -388,6 +398,11 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         .chain(parts_of_operators)
         .collect::<HashSet<_>>();
     let macros = macro_functions(module);
+    // Formatting keeps the program's calls and rule uses as written
+    let opaque = match mode {
+        Mode::Convert => opaque_nodes(module),
+        Mode::Format => Vec::new(),
+    };
     let printer = Printer {
         bindings,
         reserved: &reserved,
@@ -397,11 +412,14 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         mode,
         own_boolean: binds_own_boolean(module),
         in_kernel: mode == Mode::Convert && module.starts_in_kernel(),
+        module,
+        opaque: &opaque,
     };
     print_module(
         module,
         Surface::Standard,
         mode,
+        &opaque,
         printer,
         Printer::after,
         |printer, unit, comments| printer.unit(unit, comments),
@@ -469,6 +487,167 @@ impl Printer<'_> {
                 let (lines, unplaced) = self.lines(&body, 0, comments)?;
                 Ok(Some(with_unplaced(lines.join("\n"), &unplaced, 0, MARKER)))
             }
+            (Unit::Call(expansion), _) => Ok(Some(with_unplaced(
+                self.call_line(expansion, 0)?,
+                comments,
+                0,
+                MARKER,
+            ))),
+        }
+    }
+
+    /// A call of one of the program's macros on a line of its own, which the macro expanded to
+    /// bindings: its head and its arguments, with a last argument that is a binding, such as a
+    /// type declaration, on an indented line of its own, as the call was written.
+    fn call_line(&self, expansion: &Expansion, indent: usize) -> Outcome<String> {
+        let span = Some(&expansion.call);
+        let head = self.tree(&expansion.head, &[], span, Position::Argument, indent)?;
+        let inline = |arguments: &[Syntax]| {
+            arguments
+                .iter()
+                .map(|argument| self.tree(argument, &[], span, Position::Argument, indent))
+                .collect::<Outcome<Vec<_>>>()
+        };
+        match inline(&expansion.arguments) {
+            Ok(arguments) if !arguments.is_empty() => {
+                Ok(spaced(std::iter::once(head).chain(arguments)))
+            }
+            Ok(_) => Err(unconvertible("a call of a macro without arguments", span)),
+            Err(refusal) => match expansion.arguments.split_last() {
+                Some((last, before)) => {
+                    let line = self.binding_line(last, span).map_err(|_| refusal)?;
+                    Ok(format!(
+                        "{}\n{}{line}",
+                        spaced(std::iter::once(head).chain(inline(before)?)),
+                        indentation(indent + 2)
+                    ))
+                }
+                None => Err(refusal),
+            },
+        }
+    }
+
+    /// A tree that a binding line of the standard surface reads, written as that line: a data
+    /// type `(type (Name parameter ...) constructor ...)` as its declaration.
+    fn binding_line(&self, tree: &Syntax, span: Option<&Span>) -> Outcome<String> {
+        let refused = || unconvertible("this binding as the argument of a macro call", span);
+        let names = |items: &[Syntax]| {
+            items
+                .iter()
+                .map(|item| item.as_name().map(|name| name.to_string()))
+                .collect::<Option<Vec<_>>>()
+        };
+        fn field(tree: &Syntax, nested: bool) -> Option<String> {
+            match (&tree.kind, tree.as_group()) {
+                (SyntaxKind::Name(name), _) if !name.starts_with('%') => Some(name.to_string()),
+                (_, Some(items @ [_, _, ..])) => {
+                    let text = items
+                        .iter()
+                        .map(|item| field(item, true))
+                        .collect::<Option<Vec<_>>>()?
+                        .join(" ");
+                    Some(wrapped(text, nested))
+                }
+                _ => None,
+            }
+        }
+        match tree.as_group() {
+            Some([head, header, constructors @ ..])
+                if head.is_name("type") && !constructors.is_empty() =>
+            {
+                let header = header.as_group().and_then(names).ok_or_else(refused)?;
+                let constructors = constructors
+                    .iter()
+                    .map(|constructor| match constructor.as_group() {
+                        Some([name, fields @ ..]) if !fields.is_empty() => {
+                            std::iter::once(name.as_name().map(|name| name.to_string()))
+                                .chain(fields.iter().map(|tree| field(tree, true)))
+                                .collect::<Option<Vec<_>>>()
+                                .map(spaced)
+                        }
+                        _ => field(constructor, false).filter(|_| constructor.as_name().is_some()),
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(refused)?;
+                Ok(format!(
+                    "type {} = | {}",
+                    header.join(" "),
+                    constructors.join(" | ")
+                ))
+            }
+            _ => Err(refused()),
+        }
+    }
+
+    /// A call or a use that a placeholder stands for, as the standard surface writes it.  A call
+    /// is its head and its arguments, each a tree, and a use is its rule's pieces, each hole
+    /// the term the template put it in.  What the standard surface cannot write that way stays
+    /// as the source surface wrote it, in a local open of that surface's notation.
+    fn written(&self, node: &Opaque, position: Position, indent: usize) -> Outcome<String> {
+        let span = Some(node.span());
+        let printed = match node.written {
+            Written::Call(_) if within_rule_use(self.module, node.span()) => Err(unconvertible(
+                "a macro call whose arguments use a syntax rule of the program",
+                span,
+            )),
+            Written::Call(expansion) => {
+                let words = std::iter::once(&expansion.head)
+                    .chain(&expansion.arguments)
+                    .map(|tree| self.tree(tree, &[], span, Position::Argument, indent))
+                    .collect::<Outcome<Vec<_>>>();
+                match words {
+                    Ok(words) if words.len() > 1 => {
+                        Ok(wrapped(spaced(words), position == Position::Argument))
+                    }
+                    Ok(_) => Err(unconvertible("a call of a macro without arguments", span)),
+                    Err(refusal) => Err(refusal),
+                }
+            }
+            // The other surface's notation hides the program's syntax rules, so a use has no
+            // fallback
+            Written::Rule(used) => {
+                return match node
+                    .term
+                    .as_ref()
+                    .and_then(|term| use_pieces(&used.rule, term))
+                {
+                    Some(pieces) => pieces
+                        .into_iter()
+                        .map(|piece| match piece {
+                            UsePiece::Literal(text) => Ok(text.to_string()),
+                            UsePiece::Hole(term) => self.expression(
+                                &self.in_standard_forms(&replaced(&term, self.opaque)),
+                                Position::Argument,
+                                indent,
+                            ),
+                        })
+                        .collect::<Outcome<Vec<_>>>()
+                        .map(|words| wrapped(spaced(words), position != Position::Line)),
+                    None => Err(unconvertible(
+                        "a use of a syntax rule whose template the printer cannot read backward",
+                        span,
+                    )),
+                };
+            }
+        };
+        printed.or_else(|refusal| self.fallback(span, refusal, position))
+    }
+
+    /// A call that the standard surface cannot write as a head and trees, as the source surface
+    /// wrote it, inside a local open of that surface's notation, as the fallback of the surfaces
+    /// document keeps conversion total, or as it is when the standard surface read it, as it
+    /// does inside such a local open.  The text must be one line without comments, or else the
+    /// refusal stands.
+    fn fallback(
+        &self,
+        span: Option<&Span>,
+        refusal: Box<Diagnostic>,
+        position: Position,
+    ) -> Outcome<String> {
+        match span.and_then(|span| fallback_text(self.module, span)) {
+            Some((Surface::Standard, text)) => Ok(wrapped(text, position != Position::Line)),
+            Some((surface, text)) => Ok(format!("{}.({text})", notation_module(surface))),
+            None => Err(refusal),
         }
     }
 
@@ -670,6 +849,14 @@ impl Printer<'_> {
             Fragment::Step {
                 form,
                 syntax,
+                notation,
+                ..
+            } if &**form == "%syntax" && self.mode == Mode::Convert => {
+                Some(self.syntax_rule(syntax, notation)?)
+            }
+            Fragment::Step {
+                form,
+                syntax,
                 module,
                 span,
                 ..
@@ -680,6 +867,30 @@ impl Printer<'_> {
             None if comments.is_empty() => None,
             None => Some(comment_lines(comments).join(&format!("\n{}", indentation(indent)))),
         })
+    }
+
+    /// A syntax rule of the program, `syntax category piece ... = template`, with each piece as
+    /// written, since the kernel reads pieces by their spelling in every surface, and the
+    /// template as a tree that the standard surface reads the same.
+    fn syntax_rule(&self, syntax: &Syntax, notation: &NotationScope) -> Outcome<String> {
+        let span = syntax.span.as_ref();
+        let (category, level, pieces) = match syntax.as_group().unwrap_or_default() {
+            [_, category, pieces, _] => (category, None, pieces),
+            [_, category, level, pieces, _] => (category, Some(level), pieces),
+            _ => return Err(unconvertible("this syntax rule", span)),
+        };
+        let template = defined_rule(notation, span)
+            .map(|rule| rule.template.clone())
+            .ok_or_else(|| unconvertible("this syntax rule", span))?;
+        Ok(format!(
+            "syntax {}{} {} = {}",
+            raw(category),
+            level
+                .map(|level| format!(" level {}", raw(level)))
+                .unwrap_or_default(),
+            spaced(pieces.as_group().unwrap_or_default().iter().map(raw)),
+            self.tree(&template, &[], span, Position::Line, 0)?
+        ))
     }
 
     /// A macro definition, `macro name (tree : Syntax) : Syntax = body`, from the function that
@@ -722,16 +933,21 @@ impl Printer<'_> {
         ))
     }
 
-    /// A quoted tree, written so that the standard surface reads the same tree: a group of
-    /// several items in parentheses, and a placeholder as `unquote` or `unquoteSplice` of the
-    /// expression whose value fills it.  A tree that the standard surface reads otherwise, such
-    /// as a group of one item or a part of an operator, is refused.  So is a kernel form that a
-    /// rule of the source surface built, which the target's scope does not bind.
-    fn quoted(
+    /// A tree written so that the standard surface reads the same tree, as a quotation and the
+    /// arguments of a macro call need it: a name or a literal as it is, a list in brackets, a
+    /// projection with `.`, an operator that has a fixity here in its mixfix form, any other
+    /// group of several items as an application, and a placeholder of a quotation as `unquote`
+    /// or `unquoteSplice` of the expression whose value fills it.  The operands of an operator
+    /// and the items of an application are atoms or in parentheses, so the parser groups them as
+    /// the tree does.  A tree that the standard surface reads otherwise, such as a group of one
+    /// item or a part of an operator, is refused.  So is a kernel form that a rule of the source
+    /// surface built, which the target's scope does not bind.
+    fn tree(
         &self,
         tree: &Syntax,
         splices: &[Expression],
         span: Option<&Span>,
+        position: Position,
         indent: usize,
     ) -> Outcome<String> {
         if let Some(spliced) = splice_index(tree).and_then(|index| splices.get(index)) {
@@ -743,39 +959,80 @@ impl Printer<'_> {
             ));
         }
         let refused = |what: &str| Err(unconvertible(what, span));
+        let item =
+            |tree: &Syntax, position: Position| self.tree(tree, splices, span, position, indent);
         match &tree.kind {
             SyntaxKind::Name(name) if name.starts_with('%') => {
-                refused("a quoted kernel form, which a rule of the source surface wrote")
+                refused("a kernel form in a tree, which a rule of the source surface wrote")
             }
             SyntaxKind::Name(name) if self.reserved.contains(name) => refused(&format!(
-                "the quoted name `{name}`, which the standard surface reads as part of a rule"
+                "the name `{name}` in a tree, which the standard surface reads as part of a rule"
             )),
             SyntaxKind::Name(name) => Ok(name.to_string()),
             SyntaxKind::Integer(_) | SyntaxKind::Float(_) | SyntaxKind::Text(_) => {
                 let literal = tree.to_string();
                 if literal.starts_with('-') {
                     refused(
-                        "a quoted negative number, which the standard surface reads as a negation",
+                        "a negative number in a tree, which the standard surface reads as a negation",
                     )
                 } else {
                     Ok(literal)
                 }
             }
             SyntaxKind::Group(_) => match tree.as_group().unwrap_or_default() {
-                items @ [_, _, ..] => Ok(format!(
-                    "({})",
-                    items
+                [head, elements @ ..] if head.is_name("%list") => Ok(format!(
+                    "[{}]",
+                    elements
                         .iter()
-                        .map(|item| self.quoted(item, splices, span, indent))
+                        .map(|element| item(element, Position::Delimited))
                         .collect::<Outcome<Vec<_>>>()?
-                        .join(" ")
+                        .join(", ")
+                )),
+                [head, record, label] if head.is_name("%field") && label.as_name().is_some() => {
+                    Ok(format!(
+                        "{}.{}",
+                        item(record, Position::Argument)?,
+                        label
+                            .as_name()
+                            .map(|name| name.to_string())
+                            .unwrap_or_default()
+                    ))
+                }
+                [head, operands @ ..]
+                    if !operands.is_empty()
+                        && head
+                            .as_name()
+                            .is_some_and(|name| self.fixity(name, operands.len()).is_some()) =>
+                {
+                    let elements = head
+                        .as_name()
+                        .and_then(|name| self.fixity(name, operands.len()))
+                        .map(|(_, elements)| elements)
+                        .unwrap_or_default();
+                    let operands = operands
+                        .iter()
+                        .map(|operand| item(operand, Position::Argument))
+                        .collect::<Outcome<Vec<_>>>()?;
+                    Ok(wrapped(
+                        mixfix(&elements, operands),
+                        position != Position::Line,
+                    ))
+                }
+                items @ [_, _, ..] => Ok(wrapped(
+                    spaced(
+                        items
+                            .iter()
+                            .map(|element| item(element, Position::Argument))
+                            .collect::<Outcome<Vec<_>>>()?,
+                    ),
+                    position != Position::Line,
                 )),
                 _ => refused(
-                    "a quoted group of fewer than two items, which the standard surface reads as \
-                     its item",
+                    "a group of fewer than two items in a tree, which the standard surface reads \
+                     as its item",
                 ),
             },
-            SyntaxKind::Block(_) => refused("a quoted block"),
+            SyntaxKind::Block(_) => refused("a block in a tree"),
         }
     }
 
@@ -1482,7 +1739,10 @@ impl Printer<'_> {
             return Ok(format!("[{}]", elements.join(", ")));
         }
         match without_empty_blocks(expression) {
-            Expression::Name(name) => Ok(self.name(name)),
+            Expression::Name(name) => match placeholder(name, self.opaque) {
+                Some(node) => self.written(node, position, indent),
+                None => Ok(self.name(name)),
+            },
             Expression::Literal(literal, _) => Ok(literal.to_string()),
             Expression::Apply {
                 function,
@@ -1501,6 +1761,32 @@ impl Printer<'_> {
                 // A lambda's body runs as far right as it can, so only a line of its own
                 // leaves it bare
                 Ok(wrapped(text, position != Position::Line))
+            }
+            // A conversion leaves out a switch of surfaces, as it does at the top level, since
+            // the whole output is in one surface
+            Expression::Let {
+                fragments,
+                body,
+                span,
+            } if self.mode == Mode::Convert && fragments.iter().any(is_surface_switch) => {
+                let kept = fragments
+                    .iter()
+                    .filter(|fragment| !is_surface_switch(fragment))
+                    .cloned()
+                    .collect::<Arc<[_]>>();
+                if kept.is_empty() {
+                    self.expression(body, position, indent)
+                } else {
+                    self.expression(
+                        &Expression::Let {
+                            fragments: kept,
+                            body: body.clone(),
+                            span: span.clone(),
+                        },
+                        position,
+                        indent,
+                    )
+                }
             }
             Expression::Let {
                 fragments, body, ..
@@ -1555,7 +1841,7 @@ impl Printer<'_> {
             } if self.mode == Mode::Convert => Ok(wrapped(
                 format!(
                     "quote {}",
-                    self.quoted(template, splices, span.as_ref(), indent)?
+                    self.tree(template, splices, span.as_ref(), Position::Argument, indent)?
                 ),
                 position == Position::Argument,
             )),
@@ -1983,6 +2269,15 @@ impl Printer<'_> {
             .collect::<Outcome<Vec<_>>>()?;
         Ok(wrapped(mixfix(&elements, operands), needs))
     }
+}
+
+/// Whether a fragment opens the notation of one of the bundled surfaces, which a conversion
+/// leaves out.
+fn is_surface_switch(fragment: &Fragment) -> bool {
+    matches!(fragment, Fragment::Step { form, module, span, .. }
+        if &**form == "%open"
+            && surface_step(Surface::Standard, module.as_ref(), Mode::Convert, span.as_ref())
+                .is_some_and(|outcome| outcome.is_ok()))
 }
 
 /// A step in the standard surface's spelling.  Opening the Lisp notation is left out, since

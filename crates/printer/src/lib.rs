@@ -17,6 +17,7 @@
 
 mod comments;
 mod lisp;
+mod opaque;
 mod standard;
 
 use std::{collections::HashMap, sync::Arc};
@@ -25,7 +26,7 @@ use comments::{
     Comment, Origin, after_leading, blank_line_before, module_comments, place, rendered,
 };
 use meta_lisp_diagnostics::{Diagnostic, Outcome, SourceFile, Span};
-use meta_lisp_expander::{ExpandedModule, is_macro_function, macro_function_name};
+use meta_lisp_expander::{ExpandedModule, Expansion, is_macro_function, macro_function_name};
 use meta_lisp_kernel::{
     BindingTable, Clause, ConstructorId, Expression, Fragment, Guard, Identifier,
     KernelConstructor, Literal, ModuleId, Pattern, Resolution, Target, TypeSyntax, TypeTarget,
@@ -33,6 +34,7 @@ use meta_lisp_kernel::{
 use meta_lisp_tree::{
     MixfixElement, ScopeSet, Symbol, Syntax, SyntaxKind, SyntaxRule, mixfix_elements,
 };
+use opaque::{Opaque, replaced};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Surface {
@@ -481,11 +483,14 @@ pub(crate) fn joined(items: &[(bool, String)]) -> String {
         + "\n"
 }
 
-/// One top-level item of a module: a fragment, or the expression the module ends with.
+/// One top-level item of a module: a fragment, the expression the module ends with, or, in a
+/// conversion, a call of one of the program's macros on a line of its own, which stands for
+/// the items that it expands to.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Unit<'module> {
     Fragment(&'module Fragment),
     Body(&'module Expression),
+    Call(&'module Expansion),
 }
 
 impl Unit<'_> {
@@ -496,6 +501,11 @@ impl Unit<'_> {
             Unit::Fragment(Fragment::Define { name, .. }) if is_macro_function(&name.name) => None,
             Unit::Fragment(fragment) => Origin::of_fragment(source, fragment),
             Unit::Body(body) => Origin::of_expression(source, body),
+            Unit::Call(expansion) => Some(Origin::new(
+                source,
+                expansion.call.start(),
+                expansion.call.end(),
+            )),
         }
     }
 }
@@ -647,7 +657,7 @@ pub(crate) fn with_children(
 }
 
 /// An expression and every expression inside it.
-fn descendants(expression: &Expression) -> Vec<&Expression> {
+pub(crate) fn descendants(expression: &Expression) -> Vec<&Expression> {
     std::iter::once(expression)
         .chain(children(expression).into_iter().flat_map(descendants))
         .collect()
@@ -751,6 +761,7 @@ pub(crate) fn print_module<P: Clone>(
     module: &ExpandedModule,
     surface: Surface,
     mode: Mode,
+    opaque: &[Opaque],
     printer: P,
     after: impl Fn(&P, &Fragment) -> P,
     print: impl Fn(&P, Unit, &[Comment]) -> Outcome<Option<String>>,
@@ -761,6 +772,25 @@ pub(crate) fn print_module<P: Clone>(
     };
     let source = &*module.source;
     let (fragments, body) = parts(module);
+    // A conversion prints the program's own macro calls and rule uses as written, so the terms
+    // they expanded to stand for them
+    let (fragments, body) = match mode {
+        Mode::Format => (fragments, body),
+        Mode::Convert => (
+            fragments
+                .iter()
+                .map(|fragment| match fragment {
+                    Fragment::Define { name, value, span } => Fragment::Define {
+                        name: name.clone(),
+                        value: replaced(value, opaque),
+                        span: span.clone(),
+                    },
+                    other => other.clone(),
+                })
+                .collect(),
+            body.map(|body| replaced(&body, opaque)),
+        ),
+    };
     let units = fragments
         .iter()
         .map(Unit::Fragment)
@@ -768,15 +798,14 @@ pub(crate) fn print_module<P: Clone>(
         .collect::<Vec<_>>();
     // The items that one macro call expands to, as a call on a line of its own can expand to
     // several, are that call: the first stands at the call, and the others leave nothing
-    let call_at = |origin: &Origin| {
-        module
-            .program_calls()
-            .map(|expansion| &expansion.call)
-            .find(|call| {
-                call.source().path() == source.path()
-                    && (call.start()..call.end().max(call.start() + 1)).contains(&origin.start)
-            })
+    let expansion_at = |origin: &Origin| {
+        module.program_calls().find(|expansion| {
+            let call = &expansion.call;
+            call.source().path() == source.path()
+                && (call.start()..call.end().max(call.start() + 1)).contains(&origin.start)
+        })
     };
+    let call_at = |origin: &Origin| expansion_at(origin).map(|expansion| &expansion.call);
     let (origins, repeated): (Vec<Option<Origin>>, Vec<bool>) = units
         .iter()
         .scan(None::<usize>, |previous_call, unit| {
@@ -831,7 +860,7 @@ pub(crate) fn print_module<P: Clone>(
     let rule_name = |index: usize| match units[index] {
         Unit::Fragment(Fragment::Define { value, .. }) => introducing_rule(value, &rules),
         Unit::Body(body) => introducing_rule(body, &rules),
-        Unit::Fragment(_) => None,
+        Unit::Fragment(_) | Unit::Call(_) => None,
     };
     // A line that uses a syntax rule of the program, which a rule that builds shared forms
     // shows only by the names of its use before expansion
@@ -842,6 +871,55 @@ pub(crate) fn print_module<P: Clone>(
             .iter()
             .map(|used| &used.line)
             .find(|line| within(index, line))
+    };
+    // In a conversion, the call that an item stands for, when its first term is located at a
+    // call of one of the program's macros on a line of its own
+    let stands_at = |index: usize| origins[index].as_ref().and_then(expansion_at);
+    // A conversion prints a call or a use that a placeholder stands for, the call an item
+    // stands for, and anything inside a call it prints
+    let printed_call = |index: usize, span: &Span| {
+        stands_at(index).is_some_and(|expansion| opaque::same_place(&expansion.call, span))
+            || opaque.iter().any(|node| {
+                node.term.is_some()
+                    && matches!(node.written, opaque::Written::Call(_))
+                    && opaque::same_place(node.span(), span)
+            })
+    };
+    let inside_printed_call = |index: usize, span: &Span| {
+        module.program_calls().any(|expansion| {
+            let call = &expansion.call;
+            printed_call(index, call)
+                && call.source().path() == span.source().path()
+                && call.start() <= span.start()
+                && span.end() <= call.end()
+        })
+    };
+    // The first call of the program's macros within an item that a conversion cannot print,
+    // since the item's terms hold its expansion at no place the expander located
+    let unprinted_call = |index: usize| {
+        extent(index)?;
+        module
+            .program_calls()
+            .map(|expansion| &expansion.call)
+            .find(|call| {
+                within(index, call)
+                    && !printed_call(index, call)
+                    && !inside_printed_call(index, call)
+            })
+    };
+    // The first use of the program's syntax rules within an item that a conversion cannot
+    // print, since the item's terms hold no term with its span
+    let unprinted_rule_use = |index: usize| {
+        extent(index)?;
+        module.rule_uses.iter().find(|used| {
+            within(index, &used.span)
+                && !inside_printed_call(index, &used.span)
+                && !opaque.iter().any(|node| {
+                    node.term.is_some()
+                        && matches!(node.written, opaque::Written::Rule(_))
+                        && opaque::same_place(node.span(), &used.span)
+                })
+        })
     };
     // An item follows a blank line where the source has one before it or its comments
     let separated = |index: usize, first: Option<usize>| {
@@ -882,7 +960,7 @@ pub(crate) fn print_module<P: Clone>(
                     Ok(printed) => (printed, false),
                     Err(_) => (as_written(index), true),
                 },
-                Mode::Convert => match (macro_call(index), rule_name(index)) {
+                Mode::Convert => match (unprinted_call(index), rule_name(index)) {
                     (Some(call), _) => {
                         return Err(Box::new(
                             Diagnostic::error(
@@ -909,22 +987,25 @@ pub(crate) fn print_module<P: Clone>(
                             })),
                         ));
                     }
-                    (None, None) if rule_use(index).is_some() => {
+                    (None, None) if unprinted_rule_use(index).is_some() => {
                         return Err(Box::new(
                             Diagnostic::error(
                                 "convert-rule",
                                 "conversion cannot print what a syntax rule of the program builds \
                                  in another surface yet",
                             )
-                            .at_optional(rule_use(index).cloned()),
+                            .at_optional(unprinted_rule_use(index).map(|used| used.span.clone())),
                         ));
                     }
-                    (None, None) => (print(&printer, *unit, &placed.inner[index])?, false),
+                    (None, None) => {
+                        let unit = stands_at(index).map_or(*unit, Unit::Call);
+                        (print(&printer, unit, &placed.inner[index])?, false)
+                    }
                 },
             };
             let fragment = match unit {
                 Unit::Fragment(fragment) => Some(*fragment),
-                Unit::Body(_) => None,
+                Unit::Body(_) | Unit::Call(_) => None,
             };
             let leading = &placed.leading[index];
             let start = origins[index].map_or(0, |origin| origin.start);
@@ -1003,6 +1084,25 @@ pub fn comments(module: &ExpandedModule) -> Outcome<Vec<String>> {
     let (fragments, _) = parts(module);
     module_comments(module, &fragments)
         .map(|found| found.into_iter().map(|comment| comment.body).collect())
+}
+
+/// The syntax rule that a `%syntax` step defined, from the notation after the step, which holds
+/// the rule with the step's form as its origin.
+pub(crate) fn defined_rule(
+    notation: &meta_lisp_tree::NotationScope,
+    span: Option<&Span>,
+) -> Option<Arc<SyntaxRule>> {
+    let span = span?;
+    notation
+        .rules
+        .iter()
+        .rev()
+        .find(|rule| {
+            rule.origin
+                .as_ref()
+                .is_some_and(|origin| opaque::same_place(origin, span))
+        })
+        .cloned()
 }
 
 /// Whether a step only tells the reader how the source writes comments: a `%token comment`
