@@ -18,11 +18,11 @@ target, and the entries below say what the code does today.
 
 | Milestone | Criteria that are not met |
 |---|---|
-| M0 | What `mlisp expand` prints for 13 of the 55 files under `tests/` that expand does not read back to the same kernel terms in the kernel's starting scope: the 6 that define macros, whose `%macro` steps print the form as it was written, and the 7 that open a module through the standard surface's `import` or the prelude's `Float`, which the kernel's scope does not bind (see [tests](#tests)) |
+| M0 | What `mlisp expand` prints for 2 of the 55 files under `tests/` that expand does not read back to the same kernel terms in the kernel's starting scope: `macros/features/forms.mlisp` and `macros/hygiene/logic.mlisp`, which quote a block of two lines, whose tree holds a group of one item that is itself a group, which no kernel text gives back (see [tests](#tests)) |
 | M1 | None |
 | M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows.  `mlisp types` prints the row variable of `greet` as `a`, not `rest` (see [types and evaluation](#types-and-evaluation)) |
 | M3 | None |
-| M4 | `mlisp convert` refuses 11 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 3 that define macros whose quotations the other surface cannot write as the same trees, the 4 that call the program's macros, and the 2 that define syntax rules and the 2 that use them.  It converts a 12th, `tests/macros/debug/debugging.mlisp`, but the program cannot be checked without the file that calls its macro (see [surface conversion](#surface-conversion-and-formatting)).  The property tests generate programs of 16 rules of each syntax layer, 10,000 for each, but none of the layers' other rules (see [testing](#testing)) |
+| M4 | `mlisp convert` refuses 3 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 2 that define macros which quote a block, which the Lisp surface cannot write as the same tree and the fallback cannot hold, and `macros/lisp-quotes/quoting.mlisp`, whose quotation names the Lisp layer's variadic `⧺`, which the standard surface can neither write nor bind.  It converts the 3 files that call those macros, but their programs cannot be checked without the refused files (see [surface conversion](#surface-conversion-and-formatting)).  The property tests generate programs of 16 rules of each syntax layer, 10,000 for each, but none of the layers' other rules (see [testing](#testing)) |
 | M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
 | M6 | None |
 | L1, L2, L3 | None |
@@ -41,7 +41,7 @@ target, and the entries below say what the code does today.
 | Modules | `import`, `open`, notation export, cycle detection, compilation in parallel of the files that `mlisp check` is given, and a cache of interfaces and code under `build/` that later commands load imported modules from |
 | Macros | `macro` definitions with `Context`, `Syntax` and `List Syntax` parameters, qualified calls such as `Debugging.debug`, an indented block as an argument and an expansion of several lines, `quote`, `unquote` and `unquoteSplice`, syntax trees as values that keep their scopes, `Syntax.location`, `Syntax.introduceAtUseSite`, `Context.isBound`, `isConstructor` and `sameBinding`, `...` in templates and the `Form` module for programs' rules |
 | Evaluation | A CEK-style machine with proper tail calls, arbitrary-precision integers through malachite, memoized thunks |
-| Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them, of every file under `tests/` that expands, programs in raw kernel forms and macro definitions among them, but the 12 that `crates/driver/tests/conversion/refusals.txt` lists |
+| Conversion | `mlisp convert --to standard` and `--to lisp`, with comments, and with parentheses only where the fixities in scope need them, of every file under `tests/` that expands, programs in raw kernel forms, macro definitions, calls of a program's macros, printed unexpanded, and a program's syntax rules and their uses among them, but the 3 that `crates/driver/tests/conversion/refusals.txt` lists as refused |
 | Formatting | `mlisp format`, which prints, rewrites with `--write` or checks with `--check`, and refuses any result that expands to different kernel terms; the files in `library/` are formatted |
 | Native code | `mlisp build`, which lowers a program to LLVM IR and compiles it with `clang` and the runtime library; native programs print the same output and exit with the same status as `mlisp run` |
 | Tooling | `mlisp run`, `check`, `expand`, `types`, `convert`, `format`, `build` and `language-server`, with the manual pages mlisp(1) and mlisp.toml(5), and completions for bash, zsh, fish, Elvish, PowerShell and Nushell, which the build renders from the definition of the command line |
@@ -100,16 +100,21 @@ stretches, read with the rules of the stretch after it, as the language server
 reads it; this is the check of the reader fuzz targets, made with the token
 rules that each part of a file is read with.  What `mlisp expand` prints for a
 file then reads back, as a module that starts in the kernel's scope at the
-file's place, to the same kernel terms for 42 of the 55 files.  The test lists
-the other 13 and fails when one of them reads back.  The 6 that define macros
-print each definition as its `%macro` step, the form as it was written, which
-can hold a body on lines of its own as `(%block at n)`, and then as the hidden
-function `%macro:name`, which reading the step defines a second time.  The 7
-that open a module through the standard surface's `import` or the prelude's
-`Float` print those names, which the kernel's starting scope does not bind.
-`mlisp expand` prints a quote with each unquote where it was, and a clause whose
-one pattern is a group without the parentheses around it that the reader drops,
-so that both read back as printed.
+file's place, to the same kernel terms for 53 of the 55 files.  `mlisp expand`
+prints a macro definition as `(%macro name function)`, with the function in
+kernel terms, which is the hidden function that the expander binds after the
+step, and an `%open` with its module in kernel terms: `%import` and `%field` by
+their kernel names, and a module that the module's starting scope binds, such as
+the prelude's `Float`, as an import of its library path or of a path relative to
+the file.  The test lists the other 2, `macros/features/forms.mlisp` and
+`macros/hygiene/logic.mlisp`, and fails when one of them reads back.  Each
+quotes a block of two lines, whose tree `(%let ((line)) last)` holds a group of
+one item that is itself a group.  The kernel's reader reads parentheses around
+one group as that group, so the quotation reads back as `(%let (line) last)`,
+which expands to the same terms but is another tree.  `mlisp expand` prints a
+quote with each unquote where it was, and a clause whose one pattern is a group
+without the parentheses around it that the reader drops, so that both read back
+as printed.
 
 The checks of the documentation and of the nothing-reserved rule in
 [implementation](implementation.md#testing) are tests of the driver crate.
@@ -948,6 +953,20 @@ corpus test compares the abort messages of the native programs too.
 - **Quoted blocks.** `quote` takes a block.  Its lines are read when the quote
   is expanded, so that the unquotes in them can be found, and every line is read
   with the notation at the start of the block.
+- **An expansion is located at its call.** The kernel term that the expansion of
+  a call of the program's own macro becomes takes the span of the call, while
+  the terms inside it keep the places of the trees they come from, so a printer
+  finds each call's expansion, and an error in that outermost term points at the
+  call.  An error in a term inside it that the macro built points into the
+  macro's source, where [macros](macros.md#errors-through-expansion) points at
+  the call and names the place in the macro's source in a note.
+- **Built names resolve against the top-level bindings.** Only the bindings at
+  the top level of a macro's module, and those of the modules it imports, are
+  kept for the trees that its macros build, so a name that a quotation writes
+  inside a block that opens a module, such as `pi` after `open Float` in the
+  macro's function, is unbound at the call, where
+  [kernel](kernel.md#quotation) has the names of a quoted tree carry the scopes
+  of the place where the quote appears.
 - **Expansion limits.** The `[expansion]` table of `mlisp.toml` sets
   `depth-limit` (1000 by default) and `step-limit` (100,000,000 machine steps in
   one macro run); `0` turns a limit off.  An exceeded depth names the last five
@@ -962,18 +981,19 @@ shared form tree.  `mlisp convert` prints in the other surface, and
 `mlisp format` prints in the surface of the project's prelude.
 `crates/driver/tests/conversion.rs` converts every file under `tests/` that
 expands to the other surface, back, and to the other surface again.  Every
-version must compute the value of the original or fail with the same error, the
-third conversion must give the text of the first, and every version must keep
-the comments of the original, written with its own surface's marker.  A debug
-build converts `tests/kernel/even-odd.mlisp` without running it.  The printer
-refuses 11 files for the reasons below, and converts
-`tests/macros/debug/debugging.mlisp`, whose program cannot be read in the other
-surface without the file that calls its macro; the test lists these 12 in
-`crates/driver/tests/conversion/refusals.txt`, which may only shrink.  The same
-test formats every file under `tests/` that the formatter accepts and checks
-that formatting the result changes nothing.  The test suite converts smaller
-programs the same way, and the property tests of [testing](#testing) do so for
-random well-typed programs.
+version must compute the value of the original, apart from the places in files
+that `Syntax.location` gives, which [macros](macros.md#surface-conversion) lets
+conversion change, or fail with the same error, the third conversion must give
+the text of the first, and every version must keep the comments of the original,
+written with its own surface's marker.  A debug build converts
+`tests/kernel/even-odd.mlisp` without running it.  The printer refuses 3 files
+for the reasons below, and converts the 3 files that call their macros, whose
+programs cannot be read in the other surface without the refused files; the test
+lists these 6 in `crates/driver/tests/conversion/refusals.txt`, which may only
+shrink.  The same test formats every file under `tests/` that the formatter
+accepts and checks that formatting the result changes nothing.  The test suite
+converts smaller programs the same way, and the property tests of
+[testing](#testing) do so for random well-typed programs.
 
 - **Kernel shapes, not source rules.** The printers recognize the shapes that
   the standard rules produce: clause definitions, `if` chains, `match`, blocks,
@@ -1006,27 +1026,44 @@ random well-typed programs.
   conversion writes a macro definition from the function that the expander
   binds to its hidden name, with each parameter as its annotation says, and a
   quotation with its tree written so that the target surface reads the same
-  tree, each placeholder as `unquote` or `unquoteSplice` of its expression.  It
-  refuses a quoted tree that the target reads otherwise, and so cannot write as
-  the same value: a group of one item, such as `(result)`, a negative number, or
-  a part of an operator, such as the Lisp layer's `⧺`, in the standard surface,
-  and a group led by one of the Lisp layer's forms in the Lisp surface.  It
-  refuses a kernel form in a quoted tree, such as the `%let` and `%define` that
-  the standard rules build of a quoted block, since the form's name means the
-  kernel's only in the scope of the rule that wrote it.  Formatting keeps
-  macro definitions and quotations as written.
-- **The program's own macros and rules stay as written.** A line that calls a
-  macro from outside the bundled library, or uses a syntax rule the program
-  defines, is printed as written when formatting, once for all the items that a
-  call expands to, and conversion refuses it,
-  since its expansion's names resolve where the macro or rule is defined and
-  printing them would change what they mean.  The expander records where each
-  call is but not its tree, and the terms of every call of one macro have the
-  places of the macro's quotation, so the printers cannot find a call's
-  expansion among an item's terms to print the call there, as
-  [surfaces](surfaces.md#printers-come-from-rules) does with a macro call or a
-  use of a program's rule.  The printer finds such a rule's names by their
-  introduction scope, which it recomputes from each name's span.
+  tree: a list in brackets or as `list`, a projection with `.`, an operator that
+  has a fixity in its mixfix form in the standard surface, any other group as an
+  application, and each placeholder as `unquote` or `unquoteSplice` of its
+  expression.  It refuses a quoted tree that the target reads otherwise, and so
+  cannot write as the same value: a group of one item, such as `(result)`, a
+  negative number, or a part of an operator, such as the Lisp layer's `⧺`, in
+  the standard surface, and a group led by one of the Lisp layer's expression
+  forms, or the name `quote`, `unquote` or `unquoteSplice`, in the Lisp surface.
+  It refuses any other kernel form in a quoted tree, such as the `%let` and
+  `%define` that the standard rules build of a quoted block, since the form's
+  name means the kernel's only in the scope of the rule that wrote it.
+  Formatting keeps macro definitions and quotations as written.
+- **The program's own macros and rules are printed as calls and uses.** A line
+  that calls a macro from outside the bundled library, or uses a syntax rule the
+  program defines, is printed as written when formatting, once for all the items
+  that a call expands to.  A conversion cannot print the expansion, since its
+  names resolve where the macro or rule is defined, so it prints each call
+  unexpanded, as its head and the trees that the macro received, written as a
+  quotation's tree is, so that the macro sees the same trees.  The expander
+  records each call with those trees and locates its expansion at the call: the
+  kernel term that the expansion's tree becomes takes the call's span, so the
+  printer finds it among an item's terms by that span.  A call on a line of its
+  own whose expansion is bindings is printed as that line, with a last argument
+  that is a type declaration as its indented block in the standard surface.  A
+  syntax rule of the program converts with its pieces as written, since the
+  kernel reads pieces by their spelling, and its template as a tree that the
+  target reads the same.  The expander records each use of a program's rule with
+  its span, at which the template puts the term it builds, and a conversion
+  prints the use as the rule's pieces, each hole the term that the template put
+  it in, which the printer finds by matching the template against the use's
+  terms.  A rule with pieces other than literals and expression holes, or a
+  template with kernel forms other than lists, is refused, as is a call whose
+  arguments use a program's rule.
+  [Surfaces](surfaces.md#printers-come-from-rules) derives a printer from every
+  rule; the printers derive one only from the program's rules, and know the
+  shapes of the library's rules in code.  The printer finds the names that a
+  program's rule introduced by their introduction scope, which it recomputes
+  from each name's span, and refuses an item that still holds one.
   Where the source made a choice that kernel terms keep a trace of, the printers
   follow it: a function written as a name bound to a lambda stays one, a block
   written as a `where` or as a local open `M.( ... )` stays one, and a `cond`
@@ -1055,12 +1092,25 @@ random well-typed programs.
   notation stay as written. `mlisp format` expands its result again and
   refuses it if the kernel terms differ, which is the round-trip check that
   [surfaces](surfaces.md#the-round-trip-check) describes.
-- **No fallback.** A construct the target surface cannot write is reported with
-  the `unconvertible` error instead of being kept in a local open of the source
-  notation.  This covers syntax rules, token rules other than those of comments,
-  the quotations above, as-patterns in the standard surface, steps such as
-  `open` inside a block and record types in the Lisp surface, and anonymous
-  functions of several clauses and several parameters in the Lisp surface.
+- **A fallback for macro calls only.** A call of a program's macro with a tree
+  that the target cannot write stays in the surface that read it, inside a local
+  open of that surface's notation, as in
+  `Standard.Notation.(debug ((x ⇒ x) 3))`, or is written as it is when the
+  target surface read it, as it does inside such a local open, when its text is
+  one line without comments.  [Surfaces](surfaces.md#fallback) keeps any node in
+  its source surface this way.  A local open is a parenthesized group, inside
+  which newlines are whitespace, so it cannot hold text with an indented block,
+  such as a quoted block or a block argument.  The other surface's notation
+  hides the program's syntax rules, so a use of one has no fallback, and the
+  names that a macro's quotation builds resolve against its module's top-level
+  bindings (see [macros](#macros)), so a local open around a quotation inside a
+  macro would not keep what they mean.  Every other construct that the target
+  surface cannot write is reported with the `unconvertible` error.  This covers
+  syntax rules with a level in the Lisp surface, uses of rules that the printer
+  cannot read backward, token rules other than those of comments, the quotations
+  above, as-patterns in the standard surface, steps such as `open` inside a
+  block and record types in the Lisp surface, and anonymous functions of several
+  clauses and several parameters in the Lisp surface.
 - **Clashing names are parenthesized, and renamed only in Lisp patterns.** A
   name spelled like a literal of the standard rules or a part of an operator is
   written `(then)`.  A pattern variable spelled like one of the Lisp layer's
