@@ -22,7 +22,7 @@ target, and the entries below say what the code does today.
 | M1 | None |
 | M2 | Two examples of [types](types.md#version-1) do not type check, since type members are [not started](#not-started), and one of [types](types.md#functions-with-lazy-parameters-as-values) fails with another error than the one it shows (see [types and evaluation](#types-and-evaluation)) |
 | M3 | None |
-| M4 | `mlisp convert` refuses 3 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 2 that define macros which quote a block, which the Lisp surface cannot write as the same tree and the fallback cannot hold, and `macros/lisp-quotes/quoting.mlisp`, whose quotation names the Lisp layer's variadic `⧺`, which the standard surface can neither write nor bind.  It converts the 3 files that call those macros, but their programs cannot be checked without the refused files (see [surface conversion](#surface-conversion-and-formatting)).  The property tests generate programs of 16 rules of each syntax layer, 10,000 for each, but none of the layers' other rules (see [testing](#testing)) |
+| M4 | `mlisp convert` refuses 3 of the 55 files under `tests/` that expand, which `crates/driver/tests/conversion/refusals.txt` lists: the 2 that define macros which quote a block, which the Lisp surface cannot write as the same tree and the fallback cannot hold, and `macros/lisp-quotes/quoting.mlisp`, whose quotation names the Lisp layer's variadic `⧺`, which the standard surface can neither write nor bind.  It converts the 3 files that call those macros, but their programs cannot be checked without the refused files (see [surface conversion](#surface-conversion-and-formatting)).  The property tests convert programs of every rule of both layers but the 8 whose forms the other surface cannot write, which they check are refused instead (see [testing](#testing)) |
 | M5 | `crates/driver/tests/documentation/known-failures.txt` lists 6 examples, which [tests](#tests) accounts for |
 | M6 | None |
 | L1, L2, L3 | None |
@@ -1135,8 +1135,16 @@ converts smaller programs the same way, and the property tests of
   syntax rules with a level in the Lisp surface, uses of rules that the printer
   cannot read backward, token rules other than those of comments, the quotations
   above, as-patterns in the standard surface, steps such as `open` inside a
-  block and record types in the Lisp surface, and anonymous functions of several
-  clauses and several parameters in the Lisp surface.
+  block, record types and annotated patterns in the Lisp surface, whose layer
+  has a rule for neither, and anonymous functions of several clauses and several
+  parameters in the Lisp surface.  The table of patterns in
+  [surfaces](surfaces.md#patterns) has no annotated pattern, though the standard
+  surface has one.  It covers as well a name of the Lisp layer's that the
+  standard surface does not bind, such as `-` for the prelude's `_-_`, where
+  what the name stands for has another meaning, as the integers' `-` has inside
+  `Float.( ... )`.  The Lisp printer writes `-`, `negate`, `pair` and `Cons`
+  only where the operator or constructor means what the layer binds them to,
+  and its mixfix name, such as `_-_`, elsewhere.
 - **Clashing names are parenthesized, and renamed only in Lisp patterns.** A
   name spelled like a literal of the standard rules or a part of an operator is
   written `(then)`.  A pattern variable spelled like one of the Lisp layer's
@@ -1513,22 +1521,40 @@ query framework and parses nothing incrementally.
   and schemes of the programs under `tests/`, the decision trees of a few
   matches in `crates/lowering`, and the IR and the typed terms of a few small
   programs in `crates/driver`.
-- **Property tests of 16 rules.** The design generates shared forms from the
+- **Property tests of every rule.** The design generates shared forms from the
   pieces of every syntax rule of both layers and reads them back, and M4 asks
   for 10,000 cases per rule.  `crates/driver/src/tests/properties.rs` generates
-  random well-typed programs whose outermost form is one of 16 rules, the
-  arithmetic and logical operators, negation, comparisons, `if`, local bindings,
-  lambdas, pairs, lists, records and guarded clauses, written in either layer,
+  random well-typed programs around each of 54 rules, written in either layer,
   and converts each to the other surface, back and to the other surface again,
-  as [surface conversion](#surface-conversion-and-formatting) describes.  It
-  generates none of the layers' other rules, such as those of definitions, data
-  types, signatures, `match`, `cond`, record updates, strings and floats.
-  `PROPTEST_CASES` sets the number of programs for each rule and layer, 32 by
-  default.  On 2026-12-04 an optimized build on the development machine ran
-  10,000 for each rule and layer, 320,000 programs, in 8 minutes on 20 threads,
-  without a failure.  That reading any text gives it back from its tokens is
-  checked by the fuzz targets instead, and on every file under `tests/` that
-  expands by `expansions.rs` (see [tests](#tests)).
+  as [surface conversion](#surface-conversion-and-formatting) describes.  The
+  rules are the operators of the operator table, the Lisp layer's variadic `+`,
+  `*`, `⧺`, `and` and `or`, `if` and `cond`, local bindings of one name and of
+  several, lambdas of one parameter and of several, pairs, lists and `∷`,
+  records, record updates and punned fields, guarded clauses, `match` of
+  integers with or-patterns, of pairs, of lists with list and cons patterns and
+  of options, `▷`, `∘` and `⨾`, annotations with function, pair, list and alias
+  types, floats in a local open, strings with escapes, quotations with `unquote`
+  and `unquoteSplice` in both spellings of the Lisp layer, definitions by
+  clauses with guards, signatures, data types, type aliases, operators of each
+  of the five fixities at levels 0 to 10, macros with a context and remaining
+  arguments, syntax rules of one and two holes and their uses, and `alias`,
+  `hide` and `open`.  A rule that one layer lacks is written there as the forms
+  it means, as `cond` is written as an `if` chain.  A rule's template is made of
+  applications of names, since a conversion writes it as a quoted tree, and uses
+  each hole, since the printers read a use back from where its holes are.  For
+  the 8 rules whose forms the other surface cannot write, as
+  [surface conversion](#surface-conversion-and-formatting) lists them, the test
+  checks that conversion is refused with `unconvertible`: token rules, syntax
+  rules with a level, annotated patterns, record types, anonymous functions of
+  several clauses and several parameters, and quoted binding lines in the
+  standard layer, and as-patterns and quoted parts of operators in the Lisp
+  layer.  `PROPTEST_CASES` sets the number of programs for each rule and layer,
+  16 by default.  On 2026-12-04 an optimized build on the development machine
+  ran 10,000 for each rule and layer, 1,080,000 programs, and 10,000 for each
+  refused rule, in 55 minutes on 10 threads and at most 1.5 GB, without a
+  failure.  That reading any text gives it back from its tokens is checked by
+  the fuzz targets instead, and on every file under `tests/` that expands by
+  `expansions.rs` (see [tests](#tests)).
 - **No continuous integration.** The milestones, and
   [implementation](implementation.md#calls) for native tail calls on every
   target, assume continuous integration, which the repository does not have.
