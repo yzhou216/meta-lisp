@@ -27,15 +27,6 @@ implicits fit "modules are records" better, but they are less proven.  Either
 choice decides how the prelude is written, so it should be made before the value
 layer grows large.  It does not block M0 to M5.
 
-### How far procedural macros go
-
-Template `syntax` rules cover most notation and are simple to explain in error
-messages.  Procedural macros (`Syntax → Syntax` functions) are what make Meta
-Lisp a Lisp in practice, and they bring compile-time evaluation and phase
-separation with them.  The current plan is to include them, in M5.  Choosing
-templates only would remove the phase rules in
-[macros](macros.md#phase-separation) and weaken goal 6.
-
 ### Numeric or relative fixity
 
 Fixity uses numeric levels.  Third-party operators then have to fit between
