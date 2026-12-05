@@ -361,7 +361,7 @@ may only change fields the record already has ([types](types.md)).
 syntax expression record:expression "." field:name =
   Form.field record field
 
-syntax expression module:expression "." body:group =
+syntax expression module:expression "." body:deferred =
   Form.localOpen module body
 ```
 
@@ -372,9 +372,10 @@ with application.  Modules are records, so qualified names are projections:
 `Stack.push` projects the field `push` from the record `Stack`.
 
 When the part after `.` is a parenthesized group, the rule opens the module for
-that group only.  The reader starts reading the group with the module's notation
-in scope, which is possible because the group begins at a point the reader has
-already reached.
+that group only.  The `deferred` hole leaves the group unread, and the group is
+read after the module is open, with the module's notation in scope, which is
+possible because the group begins at a point the reader has already reached
+([notation](notation.md#categories)).
 
 <!-- example: skip -->
 ```haskell

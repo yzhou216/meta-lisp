@@ -49,6 +49,7 @@ A category names a kind of tree, and a hole of that category reads one of them.
 | `name` | One name token, including a mixfix name such as `_+_` |
 | `integer` | One integer literal |
 | `group` | One item, unread: a token, or a parenthesized or bracketed group |
+| `deferred` | One parenthesized group, left as text until the expander reaches it, which reads it with the notation in scope there |
 | Any other name | A category that rules create, such as the prelude's `field` |
 
 A rule whose category is not in this list creates that category in its scope.  A
@@ -57,10 +58,15 @@ other reading.  The standard prelude creates `field` for record literals, with
 one rule for `name = expression` and one for a punned `name`.
 
 `group` is a fallback.  When the same text matches a rule through a `group` hole
-and another rule through a more specific hole, the more specific rule wins.  The
-prelude's projection rule `record:expression "." field:name` and its local open
-rule `module:expression "." body:group` therefore read `Float.pi` as a
-projection and `Float.(a * b)` as a local open.
+and another rule through a more specific hole, the more specific rule wins.
+
+A `group` hole reads its item as a raw tree of tokens and groups, with the token
+rules in scope where the rule is used.  A `deferred` hole leaves its group as
+text instead, so the group can be read with other notation.  The prelude's local
+open rule `module:expression "." body:deferred` uses it, so the expander reads
+the group of `Float.(a * b)` after it opens `Float`, with the notation of
+`Float` in scope.  The projection rule `record:expression "." field:name` reads
+`Float.pi`, since `pi` is not a parenthesized group.
 
 ### Pieces
 
