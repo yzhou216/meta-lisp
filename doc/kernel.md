@@ -371,9 +371,10 @@ expression-before-end
    ╰────
 ```
 
-If the last line is a binding, the block must be a file (see
-[the file rule](#the-file-rule)).  A nested block that ends in a binding is an
-error.
+If the last line is a binding, the block's value is the record of its bindings,
+as [the file rule](#the-file-rule) describes for a file.  A block of lines `L1`
+to `Ln` then reads as `(%let (L1 ... Ln) (%record ...))`, so a nested block that
+ends in a binding is a nested module ([modules](modules.md#files-are-modules)).
 
 ### Recursive groups
 

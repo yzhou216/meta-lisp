@@ -755,13 +755,14 @@ corpus test compares the abort messages of the native programs too.
 - **Steps keep their notation.** Each step in the expanded module records the
   notation in effect after it, and the module records the notation it starts in,
   so that conversion knows the fixities and comment markers at every point.
-- **A nested block that ends in a binding is a module.** As
-  [modules](modules.md#files-are-modules) describes, an indented block whose
-  last line is a binding evaluates to the record of the values it still binds at
-  its end, as a file does, where [kernel](kernel.md#the-block-rule) calls such a
-  block an error.  A data type it declares is not a type member, since record
-  types have none yet: its constructors are fields, but no importer can name the
-  type.
+- **A nested module holds only values.** An indented block whose last line is
+  a binding evaluates to the record of the values it still binds at its end, as
+  [kernel](kernel.md#the-block-rule) and
+  [modules](modules.md#files-are-modules) describe, but the compiler does not
+  know it as a module: `open` of a name bound to one is the error
+  `not-a-module`, so its notation does not travel with it.  A data type it
+  declares is not a type member, since record types have none yet: its
+  constructors are fields, but no importer can name the type.
 - **The kernel module's record.** The kernel module has no code, so the
   resolver builds its record where it is used, from the kernel names that have a
   value: the primitives, the records `%integer`, `%float` and `%string`, and the
