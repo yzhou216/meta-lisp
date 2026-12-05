@@ -397,12 +397,12 @@ pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
         .map(|keyword| Symbol::from(*keyword))
         .chain(parts_of_operators)
         .collect::<HashSet<_>>();
-    let macros = macro_functions(module);
     // Formatting keeps the program's calls and rule uses as written
     let opaque = match mode {
         Mode::Convert => opaque_nodes(module),
         Mode::Format => Vec::new(),
     };
+    let macros = macro_functions(module, &opaque);
     let printer = Printer {
         bindings,
         reserved: &reserved,

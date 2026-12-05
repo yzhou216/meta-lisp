@@ -1123,14 +1123,18 @@ pub(crate) fn is_comment_rule(form: &str, syntax: &Syntax) -> bool {
 }
 
 /// The function of each macro that a module defines at its top level, by the hidden name that
-/// the expander binds it to.
-pub(crate) fn macro_functions(module: &ExpandedModule) -> HashMap<Symbol, Expression> {
+/// the expander binds it to, with each term that a call or a use of the program expanded to
+/// replaced by a placeholder for it, as the module's other terms are in a conversion.
+pub(crate) fn macro_functions(
+    module: &ExpandedModule,
+    opaque: &[Opaque],
+) -> HashMap<Symbol, Expression> {
     let (fragments, _) = parts(module);
     fragments
         .into_iter()
         .filter_map(|fragment| match fragment {
             Fragment::Define { name, value, .. } if is_macro_function(&name.name) => {
-                Some((name.name, value))
+                Some((name.name, replaced(&value, opaque)))
             }
             _ => None,
         })

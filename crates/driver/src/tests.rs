@@ -1369,6 +1369,33 @@ main = (debug (length [1, 2] * 2), swapped _-_ 1 10, declared, debug ((x ⇒ x) 
     );
 }
 
+/// A call of another module's macro inside a macro's function converts unexpanded too, since a
+/// conversion prints a macro definition from that function.
+#[test]
+fn macro_calls_in_macro_definitions_convert_unexpanded() {
+    let memory = Memory(HashMap::from([
+        (
+            PathBuf::from("/project/inner.mlisp"),
+            "macro treeOf (tree : Syntax) : Syntax = quote (quote (unquote tree))\n".to_owned(),
+        ),
+        (
+            PathBuf::from("/project/outer.mlisp"),
+            "open (import \"inner\")\n\nmacro answer (ignored : Syntax) : Syntax = treeOf 42\n"
+                .to_owned(),
+        ),
+    ]));
+    let session = Session::new("/project", Manifest::default(), &memory);
+    let expanded = session
+        .expand_file(Path::new("outer.mlisp"))
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    let lisp = convert(&expanded, Surface::Lisp)
+        .unwrap_or_else(|diagnostic| panic!("{}", diagnostic.render()));
+    assert!(
+        lisp.contains("(macro (answer ignored) (treeOf 42))"),
+        "{lisp}"
+    );
+}
+
 /// A quotation converts when the other surface reads its tree as the same tree, so that every
 /// version shows the same tree.
 #[test]

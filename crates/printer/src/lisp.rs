@@ -459,12 +459,12 @@ struct Printer<'module> {
 /// it follows.  The other comments inside the item go just before it, except a single comment
 /// at the end of its last line, which stays at the end of the item.
 pub(crate) fn module(module: &ExpandedModule, mode: Mode) -> Outcome<String> {
-    let macros = macro_functions(module);
     // Formatting keeps the program's calls and rule uses as written
     let opaque = match mode {
         Mode::Convert => opaque_nodes(module),
         Mode::Format => Vec::new(),
     };
+    let macros = macro_functions(module, &opaque);
     let printer = Printer {
         macros: &macros,
         bindings: &module.exports.bindings,
