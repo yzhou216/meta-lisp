@@ -1518,8 +1518,8 @@ below say what it does in more detail than the design.
   queue.
 - Dependencies between packages: the `library` key and the `[dependencies]`
   table of [modules](modules.md#the-manifest), and the Git dependencies that
-  [implementation](implementation.md#driver-and-the-mlisp-tool) checks out under
-  `build/dependencies/` (see [manifest](#manifest)).
+  [implementation](implementation.md#driver-and-the-mlisp-tool) plans to check
+  out under `build/dependencies/` (see [manifest](#manifest)).
 - `mlisp expand --scopes`, which
   [implementation](implementation.md#driver-and-the-mlisp-tool) plans for
   debugging hygiene.

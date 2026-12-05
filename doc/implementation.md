@@ -1092,20 +1092,20 @@ native milestone.
 
 The `runtime` crate is a Rust `staticlib` linked into every native program.  It
 exports C-ABI functions for allocation and freeing, bignum arithmetic (with
-`num-bigint`, as in the interpreter), strings, thunk forcing, the parts of
-application that inspect a function value or build a partial application,
-`%equal`, `%compare` and `%show` over the object layout, and `abort`.  Freeing
-uses an explicit work list, so dropping a long list does not recurse.  The
-runtime also provides the program's entry point, which runs the module
-initializers in import order and prints `main` in the main module's surface, as
-`mlisp run` does.  `mlisp build` finds the archive, `libmeta_lisp_runtime.a`,
-where the environment variable `MLISP_RUNTIME` says, or else next to the `mlisp`
-executable or in the `lib` directory beside the directory that holds it.  The
-Nix package installs the archive in its `lib` directory, and its wrapper sets
-`MLISP_CLANG` to the `clang` it was tested with unless the environment names
-another.  The objects and the archive are linked with
-`clang -lm -lpthread -ldl`.  `runtime` is the one crate allowed to use `unsafe`,
-and each `unsafe` block has a comment that says why it is sound.
+`num-bigint`), strings, thunk forcing, the parts of application that inspect a
+function value or build a partial application, `%equal`, `%compare` and `%show`
+over the object layout, and `abort`.  Freeing uses an explicit work list, so
+dropping a long list does not recurse.  The runtime also provides the program's
+entry point, which runs the module initializers in import order and prints
+`main` in the main module's surface, as `mlisp run` does.  `mlisp build` finds
+the archive, `libmeta_lisp_runtime.a`, where the environment variable
+`MLISP_RUNTIME` says, or else next to the `mlisp` executable or in the `lib`
+directory beside the directory that holds it.  The Nix package installs the
+archive in its `lib` directory, and its wrapper sets `MLISP_CLANG` to the
+`clang` it was tested with unless the environment names another.  The objects
+and the archive are linked with `clang -lm -lpthread -ldl`.  `runtime` is the
+one crate allowed to use `unsafe`, and each `unsafe` block has a comment that
+says why it is sound.
 
 ### Symbols and separate compilation
 
