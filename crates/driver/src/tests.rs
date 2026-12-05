@@ -1242,6 +1242,25 @@ fn constructs_without_a_spelling_are_reported() {
     );
 }
 
+/// The path that `mlisp expand` prints for a module that the starting scope names, when it is
+/// not one of the bundled library's, leads from the importing file's directory to the module.
+#[test]
+fn imports_are_relative_to_the_importing_file() {
+    let root = Path::new("/project");
+    let main = root.join("source").join("main.mlisp");
+    assert_eq!(
+        relative_import(&main, &root.join("source").join("helpers.mlisp")),
+        Some("./helpers".to_owned())
+    );
+    assert_eq!(
+        relative_import(
+            &main,
+            &root.join("library").join("tools").join("lists.mlisp")
+        ),
+        Some("../library/tools/lists".to_owned())
+    );
+}
+
 /// A program's own syntax rule converts with its pieces as written and its template as a tree
 /// that the other surface reads the same, and a use of it converts as its pieces, so that the
 /// template's names still mean what they mean where the rule is defined.
