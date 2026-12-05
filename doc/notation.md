@@ -132,6 +132,13 @@ then accepts only an atom or the result of another rule at that level.  The
 prelude's projection rule uses it, so `f record.field` means `f (record.field)`
 and `a.b.c` means `(a.b).c`.
 
+A prefix rule at `level application` is one argument of an application.  Its
+last hole reads one argument, an atom with the rules at `level application`
+after it, and more arguments may follow the rule.  The prelude's `quote`,
+`unquote` and `unquoteSplice` rules use it to take one operand each, so
+`quote (unquote function unquote argument)` applies one unquoted tree to
+another ([macros](macros.md#quote-and-unquote)).
+
 ### Templates
 
 A template is written in the surface in scope at the rule's line and is parsed

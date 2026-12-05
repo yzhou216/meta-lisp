@@ -814,15 +814,10 @@ corpus test compares the abort messages of the native programs too.
   `Syntax.render` writes it `< 1 2`.  A conversion writes a macro's argument
   with whole mixfix names, as in `(debug (_<_ 1 2))`, so that the macro sees the
   same tree.
-- **Prefix rules at `level application`.** A rule that starts with a literal
-  and ends with a hole may have `level application`, which
-  [notation](notation.md#levels) gives only to postfix rules.  Its last hole
-  then reads one argument of an application, an atom with the rules at
-  `level application` after it, and the rule's result is an argument too, so
-  more arguments may follow it.  The prelude's `quote`, `unquote` and
-  `unquoteSplice` use this to take one operand, so `unquote f unquote x` applies
-  one unquoted tree to another.  A closed rule that starts with a literal is an
-  argument in the same way.
+- **Closed rules are arguments.** A closed rule that starts with a literal is
+  one argument of an application, as a prefix rule at `level application` is
+  ([notation](notation.md#levels)), which
+  [notation](notation.md#one-table-of-rules) does not say.
 - **Quoted binding lines.** `quote (f x = 1)` quotes a definition: a second
   `quote` rule reads a binding line in parentheses, and is tried before the
   expression reading, in which `=` would be a name.  A quoted `(x : T)` is
