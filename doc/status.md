@@ -867,12 +867,9 @@ corpus test compares the abort messages of the native programs too.
   the lambda with the call's own arguments.
 - **Record updates keep the types of fields.** An update
   `{ record with field = value }` needs `value` to have the type of the field,
-  as [kernel](kernel.md#records) says of `%update`, where
-  [types](types.md#literals-projection-and-update) and
-  [implementation](implementation.md#rows) let an update change it.  So
-  `relabel label item = { item with label }` is inferred as
-  `a → { label : a | rest } → { label : a | rest }`, not as the
-  `a → { label : b | rest } → { label : a | rest }` that types shows.
+  as [kernel](kernel.md#records) and
+  [types](types.md#literals-projection-and-update) say, where
+  [implementation](implementation.md#rows) lets an update change it.
 - **One constraint for equality and ordering.** A scheme writes `Equatable` for
   a variable whose values are compared, for equality or for order, so
   `largest first second = if first < second then second else first` is

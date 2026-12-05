@@ -335,18 +335,19 @@ Under scoped labels, row variables have one kind, `Row`, and carry no side
 conditions.  Rémy's system tracks which labels a row variable lacks, through
 presence and absence flags or kinds indexed by label sets.  With scoped labels
 an inferred type lists exactly the fields a function uses and one row variable,
-and error messages have nothing extra to explain.  Type-changing update needs no
-extra machinery, and neither would record extension if a later version adds it,
-since extension is total under scoped labels and needs evidence of absence under
-Rémy's rows.  The system also has published soundness and principality results,
-and its algorithm is the ordinary unifier plus the step above.
+and error messages have nothing extra to explain.  Record extension, if a later
+version adds it, would need no extra machinery, since extension is total under
+scoped labels and needs evidence of absence under Rémy's rows.  The system also
+has published soundness and principality results, and its algorithm is the
+ordinary unifier plus the step above.
 
 In return the theory allows a row that contains a label twice, such as
 `{ x : Integer, x : String }`, where the first `x` shadows the second the way a
 later binding shadows an earlier one.  Version 1 has no construct that produces
 such a record: a literal or a written record type that repeats a label is an
-error, and update keeps a record's set of labels.  Programs never meet duplicate
-labels, and their meaning is already defined if extension is added later.
+error, and update keeps a record's labels and their types.  Programs never meet
+duplicate labels, and their meaning is already defined if extension is added
+later.
 
 ### Literals, projection and update
 
@@ -357,12 +358,13 @@ point), so equal types always print the same way.  Punning writes
 
 Projection `record.field` requires the record's type to unify with
 `{ field : a | rest }` and has type `a`.  Update `{ record with field = value }`
-requires every listed field to exist and may change a field's type: it has type
-`{ field : b | rest }` when `record` has type `{ field : a | rest }` and `value`
-has type `b`.  One update may list several fields, each once, and update fields
-can be punned.  Field names can be any names, including mixfix names such as
-`_+_`, which is how modules export operators (`Float._+_`).  The kernel has no
-record patterns, so programs take records apart by projection.
+requires every listed field to exist and keeps its type, as the kernel's
+`%update` does: when `record` has type `{ field : a | rest }`, `value` must have
+type `a`, and the update has the record's type.  One update may list several
+fields, each once, and update fields can be punned.  Field names can be any
+names, including mixfix names such as `_+_`, which is how modules export
+operators (`Float._+_`).  The kernel has no record patterns, so programs take
+records apart by projection.
 
 ```haskell
 horizontal point = point.x
@@ -372,7 +374,7 @@ moveRight distance point = { point with x = point.x + distance }
 -- moveRight : Integer → { x : Integer | rest } → { x : Integer | rest }
 
 relabel label item = { item with label }
--- relabel : a → { label : b | rest } → { label : a | rest }
+-- relabel : a → { label : a | rest } → { label : a | rest }
 
 summary list =
   count = length list
