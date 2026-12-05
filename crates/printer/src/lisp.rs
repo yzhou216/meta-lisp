@@ -24,8 +24,8 @@ use crate::{
         Opaque, UsePiece, Written, fallback_text, notation_module, opaque_nodes, placeholder,
         replaced, use_pieces, within_rule_use,
     },
-    operator, print_module, splice_index, surface_step, target, unconvertible, unquoted,
-    with_children, without_empty_blocks, written_as_value,
+    operator, print_module, splice_index, starting_target, surface_step, target, unconvertible,
+    unquoted, with_children, without_empty_blocks, written_as_value,
 };
 
 /// S-expression to lay out
@@ -346,7 +346,8 @@ const QUOTATIONS: &[&str] = &["quote", "unquote", "unquoteSplice"];
 /// Forms of the Lisp layer that hold only clauses after their head
 const CLAUSE_FORMS: &[&str] = &["cond", "match-lambda"];
 
-/// Names that the Lisp layer binds with an alias, because its first-part rule cannot
+/// Names that the Lisp layer binds with an alias, because its first-part rule cannot settle
+/// the operators and constructors they stand for
 const LAYER_ALIASES: &[&str] = &["-", "negate", "pair", "Cons"];
 
 /// The operators the Lisp layer writes as variadic macros, and the macros' names.  A call of
@@ -383,6 +384,25 @@ const FORMS: &[&str] = &[
     "open",
     "alias",
 ];
+
+/// Whether the Lisp layer's alias of a mixfix name means what the name means at an identifier.
+/// The layer binds the alias to what the name means in the scope that a module starts in, so
+/// it means the same wherever the name has kept that meaning.  `Cons` is the kernel's list
+/// constructor even in a module that starts without the prelude, which the conversion of a
+/// kernel program writes it for.
+fn layer_alias_means(
+    bindings: &BindingTable,
+    spelling: &Symbol,
+    identifier: &Identifier,
+    meaning: &Target,
+) -> bool {
+    let at = Identifier::new(spelling.clone(), identifier.scopes.clone(), None);
+    starting_target(bindings, &at).as_ref() == Some(meaning)
+        || matches!(
+            meaning,
+            Target::Constructor(info) if info.id == ConstructorId::Kernel(KernelConstructor::Cons)
+        )
+}
 
 /// How the Lisp surface spells a mixfix name: by its first part, as the Lisp layer's
 /// first-part rule reads it, except the names the layer settles with an alias.
@@ -516,9 +536,10 @@ impl Printer<'_> {
     /// A name in the Lisp spelling of what it refers to.  The short spelling of an operator,
     /// such as `+` for `_+_`, is kept only where it cannot mean anything else: where it is
     /// bound to the operator itself, or unbound and settled by the first-part rule or by one of
-    /// the Lisp layer's aliases.  Elsewhere, as where a program defines its own `pair`, the
-    /// operator keeps its mixfix name.  Formatting keeps each name as written, since the
-    /// aliases of the surface it was written in, such as `otherwise`, are in scope there.
+    /// the Lisp layer's aliases.  Elsewhere, as where a program defines its own `pair`, or
+    /// `Float`'s `_-_` is open where the layer's `-` names the integers' one, the operator keeps
+    /// its mixfix name.  Formatting keeps each name as written, since the aliases of the
+    /// surface it was written in, such as `otherwise`, are in scope there.
     fn name(&self, identifier: &Identifier) -> Sexp {
         if self.mode == Mode::Format {
             return atom(&*identifier.name);
@@ -543,7 +564,10 @@ impl Printer<'_> {
             Resolution::Found(binding) => Some(&binding.target) == meaning.as_ref(),
             Resolution::Ambiguous(_) => false,
             Resolution::Unbound => {
-                LAYER_ALIASES.contains(&short.as_str())
+                (LAYER_ALIASES.contains(&short.as_str())
+                    && meaning.as_ref().is_some_and(|meaning| {
+                        layer_alias_means(self.bindings, &spelling, identifier, meaning)
+                    }))
                     || matches!(
                         self.bindings.resolve_by_first_part(&at),
                         Resolution::Found(binding) if Some(&binding.target) == meaning.as_ref()

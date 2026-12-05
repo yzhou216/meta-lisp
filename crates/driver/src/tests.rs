@@ -1396,6 +1396,34 @@ fn macro_calls_in_macro_definitions_convert_unexpanded() {
     );
 }
 
+/// The Lisp layer's `-` and `negate` name the prelude's `_-_` and `-_`, so a conversion writes
+/// them only where the operators mean the prelude's, and not for a program's own `_-_` or for
+/// `Float`'s inside a local open.
+#[test]
+fn the_lisp_layers_aliases_are_written_only_for_what_they_name() {
+    assert_round_trip(Surface::Standard, "x - y = x + y\nmain = (3 - 1, - 2)");
+    assert_round_trip(
+        Surface::Standard,
+        "main = Float.(truncate (2.5 - 1.0 + - 0.5))",
+    );
+    assert_round_trip(
+        Surface::Lisp,
+        "(define main Float.(truncate (+ (_-_ 2.5 1.0) (-_ 0.5))))",
+    );
+    // The standard surface binds neither alias, so it has no way to name the integers' `_-_`
+    // where `Float`'s is open
+    let module = compiled_in(
+        Surface::Lisp,
+        "(define main Float.(truncate (fromInteger (- 3 (negate 1)))))",
+    );
+    assert_eq!(
+        convert(&module.expanded, Surface::Standard)
+            .map(|text| panic!("expected an error, got {text}"))
+            .unwrap_or_else(|diagnostic| diagnostic.code),
+        "unconvertible"
+    );
+}
+
 /// A quotation converts when the other surface reads its tree as the same tree, so that every
 /// version shows the same tree.
 #[test]

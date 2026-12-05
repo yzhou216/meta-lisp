@@ -350,6 +350,22 @@ pub(crate) fn is_arrow(head: &TypeSyntax) -> bool {
     matches!(head, TypeSyntax::Name(name) if matches!(&*name.name, "_→_" | "→" | "%arrow"))
 }
 
+/// Names that only the Lisp layer binds, each in the scope that a module starts in, to what
+/// the mixfix name or constructor it stands for means there: `-` and `negate` for the
+/// prelude's `_-_` and `-_`, `pair` and `Cons` for `_,_` and `_∷_`, and `otherwise` for `True`.
+pub(crate) const LISP_LAYER_ALIASES: &[&str] = &["-", "negate", "pair", "Cons", "otherwise"];
+
+/// What a name means in the scope that its module starts in: the first of its bindings that
+/// is visible where the identifier is.  A table holds each name's bindings in the order they
+/// were made, and those of the starting scope come before the module's own, so a module's
+/// definition of the name, or a local open of a module that has it, does not change this.
+pub(crate) fn starting_target(bindings: &BindingTable, identifier: &Identifier) -> Option<Target> {
+    bindings
+        .value_bindings(&identifier.name)
+        .find(|binding| binding.scopes.is_subset_of(&identifier.scopes))
+        .map(|binding| binding.target.clone())
+}
+
 /// What a name refers to, through the first-part rule when it is not bound itself.
 pub(crate) fn target(bindings: &BindingTable, identifier: &Identifier) -> Option<Target> {
     let found = match bindings.resolve(identifier) {
