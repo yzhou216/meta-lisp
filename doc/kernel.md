@@ -604,7 +604,13 @@ application.  The pieces use the piece notation of [notation](notation.md)
 from their spelling with that fixed grammar, so the token rules in scope do not
 change what a piece means.  The template is a tree in which hole names stand for
 the matched text; `(%each name template)` repeats `template` once for each match
-of a repeated or optional group named `name`.
+of a repeated or optional group named `name`.  An item of a group in the
+template that is followed by `...` is repeated too, once per match, in the style
+of Scheme's `syntax-rules`.  When the item uses holes that a repeated category
+or an unnamed repeated group bound to sequences, it repeats once per item of
+those sequences, taking one item of each every time.  Otherwise it repeats once
+per match of the innermost named repeated or optional group that holds every
+hole of a named group that the item uses.  One `...` repeats one level.
 
 `%fixity` declares the fixity of each listed mixfix spelling.  The associativity
 is one of `left`, `right`, `none`, `prefix` and `postfix`, and the level is a
@@ -924,12 +930,17 @@ The row for kernel primitives includes the shapes of their operands.  Those
 shapes use a few fixed words and marks that are read by position inside a form
 and bound in no scope: `_` as the wildcard in kernel patterns and as the hole
 marker in the mixfix names given to `%fixity`; the category names, the word
-`application` and the piece notation inside `%syntax`; `%each` inside templates;
-`left`, `right`, `none`, `prefix` and `postfix` inside `%fixity`; `comment`,
-`delimiter`, `bracket` and `alias` inside `%token`; `off` and `on` inside
-`%mixfix`; and the path `"kernel"` for `%import`.  It also includes application,
-the reading of a group whose first item is not a form.  A program can still use
-every one of these words as an ordinary name.
+`application` and the piece notation inside `%syntax`; `%each` and `...` inside
+templates; `left`, `right`, `none`, `prefix` and `postfix` inside `%fixity`;
+`comment`, `delimiter`, `bracket` and `alias` inside `%token`; `off` and `on`
+inside `%mixfix`; and the path `"kernel"` for `%import`.  It also includes
+application, the reading of a group whose first item is not a form.  A program
+can still use every one of these words as an ordinary name.  `...` needs no `%`
+for the same reason as `left` inside `%fixity`: it is bound in no scope and
+means something only after an item of a template, so it takes no name from
+programs.  It keeps the spelling of Scheme's `syntax-rules`, which the templates
+of [prelude](prelude.md#syntax-rules) are written in, and both preludes declare
+it a delimiter, so that it is one token.
 
 Everything else is a library binding that any scope can shadow, hide or replace:
 comment markers, `,`, `.`, `[`, `{`, `=`, `→`, `|`, `:`, `⇒`, every operator

@@ -780,15 +780,9 @@ corpus test compares the abort messages of the native programs too.
 ### Notation
 
 - **`...` is read by the compiler.** An item of a template's group followed by
-  `...` is repeated once per match, as
-  [prelude](prelude.md#syntax-rules) describes, next to the kernel's `%each`.
-  A hole that a repeated hole or an unnamed repeated group bound to a sequence
-  is repeated item by item; otherwise the repetition is the innermost named
-  group that holds every grouped hole the item uses.  One `...` repeats one
-  level.  Both preludes declare `...` a delimiter, so it is one token, and the
-  kernel recognizes it by position inside a template, as it does `%each`;
-  [kernel](kernel.md#what-the-kernel-fixes) lists `%each` among the words it
-  fixes, but not `...`.
+  `...` is repeated once per match, as [prelude](prelude.md#syntax-rules) and
+  [kernel](kernel.md#binding-fragments) describe, next to the kernel's `%each`,
+  where [notation](notation.md#templates) gives only `%each`.
 - **A repeated group's nodes are located at the group.** What a template builds
   for one match of a repeated group, such as one clause of a `|` lambda, has the
   span of that match.  The rest of an expansion has the span of the whole rule
