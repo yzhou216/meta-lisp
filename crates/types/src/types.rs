@@ -378,7 +378,7 @@ impl fmt::Display for Scheme {
         if equality.is_empty() {
             formatter.write_str(&body)
         } else {
-            write!(formatter, "Equatable {} => {body}", equality.join(" "))
+            write!(formatter, "Equatable {} ⇒ {body}", equality.join(" "))
         }
     }
 }
@@ -427,7 +427,7 @@ mod tests {
         };
         assert_eq!(
             scheme.to_string(),
-            "Equatable a rest => { key : a | rest } → Integer"
+            "Equatable a rest ⇒ { key : a | rest } → Integer"
         );
     }
 }
