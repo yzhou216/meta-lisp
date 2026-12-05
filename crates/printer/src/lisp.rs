@@ -19,7 +19,7 @@ use crate::{
     MacroParameter, Mode, Surface, Unit, WIDTH, binds_own_boolean, canonical,
     comments::{Comment, rendered, start_in, with_unplaced},
     cond, defined_rule, grouped, guard_condition, is_arrow, is_comment_rule, is_cond_fallthrough,
-    local_open, macro_clause, macro_functions, macro_parameter,
+    list_patterns, local_open, macro_clause, macro_functions, macro_parameter,
     opaque::{
         Opaque, UsePiece, Written, fallback_text, notation_module, opaque_nodes, placeholder,
         replaced, use_pieces, within_rule_use,
@@ -1370,6 +1370,13 @@ impl Printer<'_> {
     }
 
     fn unlocated_pattern(&self, pattern: &Pattern) -> Outcome<Sexp> {
+        if let Some(elements) = list_patterns(pattern) {
+            return Ok(list(
+                std::iter::once(Ok(atom("list")))
+                    .chain(elements.into_iter().map(|element| self.pattern(element)))
+                    .collect::<Outcome<Vec<_>>>()?,
+            ));
+        }
         match pattern {
             Pattern::Name(name) => Ok(self.name(name)),
             Pattern::Wildcard(_) => Ok(atom("_")),

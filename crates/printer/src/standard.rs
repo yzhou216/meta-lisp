@@ -33,7 +33,7 @@ use crate::{
         start_in, with_unplaced,
     },
     cond, defined_rule, grouped, guard_condition, hole_count, is_arrow, is_bindings_record,
-    is_comment_rule, local_open, macro_clause, macro_functions, macro_parameter,
+    is_comment_rule, list_patterns, local_open, macro_clause, macro_functions, macro_parameter,
     opaque::{
         Opaque, UsePiece, Written, fallback_text, notation_module, opaque_nodes, placeholder,
         replaced, use_pieces, within_rule_use,
@@ -254,28 +254,6 @@ fn list_elements(expression: &Expression) -> Option<Vec<&Expression>> {
             }
             _ => None,
         },
-        _ => None,
-    }
-}
-
-/// The elements of a list pattern that a chain of `%cons` ending in `%nil` matches.
-fn list_patterns(pattern: &Pattern) -> Option<Vec<&Pattern>> {
-    match pattern {
-        Pattern::Constructor(info, _, _)
-            if info.id == ConstructorId::Kernel(KernelConstructor::Nil) =>
-        {
-            Some(Vec::new())
-        }
-        Pattern::Constructor(info, arguments, _)
-            if info.id == ConstructorId::Kernel(KernelConstructor::Cons) =>
-        {
-            match &arguments[..] {
-                [head, tail] => {
-                    list_patterns(tail).map(|rest| std::iter::once(head).chain(rest).collect())
-                }
-                _ => None,
-            }
-        }
         _ => None,
     }
 }
